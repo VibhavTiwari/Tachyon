@@ -71,6 +71,19 @@ class Assembler:
         self._fixups.append((self.pos, target, opcode, kind))
         self._word(0)
 
+    def append_section(self, section):
+        """Merge a relocatable code section, deferring resolution until link time."""
+        if section is self:
+            raise AssemblyError("cannot append a section to itself")
+        offset = self.pos
+        for name, location in section.labels.items():
+            if name in self.labels:
+                raise AssemblyError(f"duplicate label '{name}'")
+            self.labels[name] = offset + location
+        self._fixups.extend((pc + offset, name, op, kind)
+                            for pc, name, op, kind in section._fixups)
+        self._buf.extend(section._buf)
+
     def finish(self) -> bytes:
         result = self._buf.copy()
         for pc, name, opcode, kind in self._fixups:
