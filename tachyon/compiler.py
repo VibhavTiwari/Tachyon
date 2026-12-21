@@ -16,4 +16,4 @@ def compile_source(source: str, *, release: bool = False) -> Image:
         return link(Function(key).lower(params, body)
                     for key, (_, params, body) in functions.items())
     except RecursionError as error:
-        raise CompileError("expression nesting limit exceeded") from error
+        raise CompileError("This expression is too deeply nested. Split it into smaller steps.") from error

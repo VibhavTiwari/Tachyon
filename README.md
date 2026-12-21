@@ -48,6 +48,21 @@ Double 5 to get 10, square 10 to get 100, then add 10 to get **110**. The same e
 
 A dot passes the value on its left as the first argument. Write `x.f()` for `f(x)` and `x.f(y)` for `f(x, y)`. Every call requires parentheses. To apply a call to a whole sum, use `(a + b).square()`. In `a + b.square()`, only `b` gets squared.
 
+## Reading an error
+
+Use `python3 -m tachyon tickets.ty --check` to check the code without creating an executable. For example, if you defined `price` but typed `prcie` on line 3, all three modes show the same problem.
+
+```text
+tickets.ty:3:5
+    prcie * 2
+    ^^^^^
+'prcie' isn't defined here. Did you mean 'price'?
+```
+
+The numbers identify the line and column. The marks point to the spelling to check. Tachyon only suggests a name when it finds one close match in scope. It leaves your code unchanged.
+
+Errors during execution, such as division by zero, explain what to check. The current runtime does not include source locations.
+
 ## What works
 
 - Braces define blocks. A block returns its final expression. Function parameters and results hold signed 64-bit integers. Comparisons produce booleans for conditions.

@@ -3,9 +3,7 @@
 from dataclasses import dataclass
 import re
 
-
-class CompileError(Exception):
-    pass
+from .diagnostics import CompileError, undefined, wrong_input_count
 
 
 @dataclass(frozen=True)
@@ -15,7 +13,7 @@ class Token:
     column: int
 
     def error(self, message):
-        raise CompileError(f"{self.line}:{self.column}: {message}")
+        raise CompileError(message, self)
 
 
 @dataclass(frozen=True)
@@ -36,7 +34,7 @@ def lex(source):
     for match in PATTERN.finditer(source):
         word = match.group()
         if word == "|":
-            Token(word, line, col).error("use f(x) or x.f() to call a function")
+            Token(word, line, col).error("Use 'f(x)' or 'x.f()' to call a function.")
         if not word.isspace() and not word.startswith("//"):
             yield Token(word, line, col)
         if "\n" in word:
@@ -56,28 +54,54 @@ class Parser:
     def take(self, expected=None):
         tok = self.here
         if expected is not None and tok.text != expected:
-            tok.error(f"expected {expected!r}, found {tok.text!r}")
+            if expected == "fn":
+                tok.error("Start each function with 'fn'. For example, 'fn main() { 42 }'.")
+            if expected == "else":
+                tok.error("This 'if' needs an 'else'. What should happen if the condition is false?")
+            if expected == "=":
+                tok.error("Use '=' to give a name a value. For example, 'let price = 100'.")
+            if expected == "{" and tok.text == "=":
+                tok.error("Use '==' to compare two values. A single '=' sets a value.")
+            if expected == "{":
+                tok.error("Start this block with '{' and close it with '}'.")
+            if expected == "(":
+                tok.error("Add parentheses after the function name. Use '()' if there are no inputs.")
+            tok.error(f"Add {expected!r} here.")
         if tok.text == "<end>":
-            tok.error("unexpected end of file")
+            tok.error("The file ends here. Finish the expression.")
         self.last_line = tok.line
         self.here = next(self.tokens)
         return tok
 
     def name(self):
         tok = self.take()
-        if not tok.text.isascii() or not tok.text.isidentifier() or tok.text in ("fn", "if", "else", "let"):
-            tok.error(f"expected a name, found {tok.text!r}")
+        if tok.text in ("fn", "if", "else", "let"):
+            tok.error(f"'{tok.text}' is part of the language. Pick a different name.")
+        if not tok.text.isascii() or not tok.text.isidentifier():
+            tok.error("Use a name like 'price' or 'ticket_count' here.")
         return tok
 
+    def close(self, opening, expected):
+        if self.here.text != expected:
+            opening.error(f"This '{opening.text}' has no matching '{expected}'. "
+                          f"Add '{expected}' to close it.")
+        self.take()
+
     def arguments(self, read):
-        self.take("(")
+        opening = self.take("(")
         items = []
         if self.here.text != ")":
+            if self.here.text in ("}", "{", "<end>"):
+                self.close(opening, ")")
             items.append(read())
             while self.here.text == ",":
-                self.take()
+                comma = self.take()
+                if self.here.text in (")", "}", ",", "<end>"):
+                    comma.error("Add an input after this comma or remove the comma.")
                 items.append(read())
-        self.take(")")
+            if self.here.text.isidentifier() or self.here.text.isdecimal():
+                self.here.error("Add a comma before this input.")
+        self.close(opening, ")")
         return tuple(items)
 
     def program(self):
@@ -86,13 +110,15 @@ class Parser:
             self.take("fn")
             name = self.name()
             if name.text in functions:
-                name.error(f"duplicate function '{name.text}'")
+                first = functions[name.text][0]
+                name.error(f"You already defined '{name.text}' on line {first.line}. "
+                           "Rename one of the functions.")
             params = self.arguments(self.name)
             functions[name.text] = (name, params, self.block())
         if "main" not in functions:
-            self.here.error("add a 'fn main()' entry point")
+            self.here.error("There's no 'main' function. Add 'fn main() { 42 }' to get started.")
         if functions["main"][1]:
-            functions["main"][0].error("main() takes no arguments")
+            functions["main"][0].error("Remove the inputs from 'main'. Start with 'fn main()'.")
         return functions
 
     def block(self):
@@ -101,26 +127,47 @@ class Parser:
         while self.here.text == "let":
             self.take()
             var = self.name()
-            self.take("=")
+            equals = self.take("=")
+            if self.here.text in ("}", ";", "let", "<end>"):
+                equals.error(f"Give '{var.text}' a value after '='.")
             bindings.append(Node("let", var, (self.expr(binding=True),)))
             if self.here.text == ";":
                 self.take()
+        if self.here.text == "<end>":
+            self.close(opening, "}")
+        if self.here.text == "}":
+            self.here.error("This block needs a result. Put a value or calculation before '}'.")
         result = self.expr()
-        self.take("}")
+        if self.here.text == ";":
+            self.here.error("Remove this semicolon. The last value is the result.")
+        if self.here.text == "=":
+            self.here.error("Use '==' to compare values. Use 'let' to define a new name.")
+        if self.here.text not in ("}", ")", "else", "fn", "<end>"):
+            if result.kind == "variable" and result.token.text in ("for", "while"):
+                result.token.error("This version of Tachyon doesn't support loops yet. "
+                                   "You can use a function that calls itself.")
+            self.here.error("This block already has a result. Check for a missing operator or '}'.")
+        self.close(opening, "}")
         return Node("block", opening, (*bindings, result))
 
     def expr(self, minimum=1, *, binding=False):
         tok = self.here
         if tok.text == "if":
             self.take()
+            if self.here.text == "{":
+                tok.error("What should 'if' check? Add a condition like 'count > 0'.")
             cond = self.expr()
             yes = self.block()
             self.take("else")
             left = Node("if", tok, (cond, yes, self.block()))
         elif tok.text == "(":
             self.take()
+            if self.here.text in ("}", "<end>"):
+                self.close(tok, ")")
+            if self.here.text == ")":
+                tok.error("Put a value or calculation inside these parentheses.")
             left = self.expr()
-            self.take(")")
+            self.close(tok, ")")
         elif tok.text == "-":
             self.take()
             operand = self.expr(PREFIX)
@@ -140,7 +187,11 @@ class Parser:
         # Desugar before checking types. A chain evaluates the receiver once,
         # then any other arguments, in the same order as an ordinary call.
         while self.here.text == ".":
-            self.take()
+            dot = self.take()
+            if left.kind == "integer" and self.here.text.isdecimal():
+                dot.error("This version only supports whole numbers. For money, try whole paise.")
+            if not self.here.text.isidentifier():
+                dot.error("Add a function name after the dot. For example, 'value.square()'.")
             function = self.name()
             extra = self.arguments(self.expr)
             left = Node("call", function, (left, *extra))
@@ -150,6 +201,8 @@ class Parser:
             if binding and self.here.text == "-" and self.here.line > self.last_line:
                 break
             op = self.take()
+            if self.here.text in ("}", ")", ",", ";", "let", "else", "<end>"):
+                op.error(f"Add a value after '{op.text}' or remove the operator.")
             right = self.expr(PREC[op.text] + 1)
             left = Node("binary", op, (left, right))
         return left
@@ -163,10 +216,10 @@ COMPARISONS = {"<", ">", "==", "!=", "<=", ">="}
 def integer_value(tok):
     digits = tok.text.lstrip("-").lstrip("0") or "0"
     if len(digits) > 19:
-        tok.error("integer exceeds the signed 64-bit range")
+        tok.error(f"This number is out of range. Use a whole number between {MIN} and {MAX}.")
     value = int(digits) * (-1 if tok.text.startswith("-") else 1)
     if not MIN <= value <= MAX:
-        tok.error("integer exceeds the signed 64-bit range")
+        tok.error(f"This number is out of range. Use a whole number between {MIN} and {MAX}.")
     return value
 
 
@@ -175,7 +228,9 @@ def check(functions):
     def expect(node, names, expected="integer"):
         actual = infer(node, names)
         if actual != expected:
-            node.token.error(f"expected {expected}, got {actual}")
+            if expected == "boolean":
+                node.token.error("This needs a yes or no answer. Try a comparison like 'count > 0'.")
+            node.token.error("This needs a whole number. The comparison gives a yes or no answer.")
 
     def infer(node, names):
         kind, tok, args = node.kind, node.token, node.args
@@ -189,24 +244,26 @@ def check(functions):
             for binding in args[:-1]:
                 key = binding.token.text
                 if key in local:
-                    binding.token.error(f"'{key}' is already defined in this scope")
+                    binding.token.error(f"'{key}' already has a value here. Pick a different name.")
                 local[key] = infer(binding.args[0], local)
             return infer(args[-1], local)
         if kind == "variable":
             if tok.text not in names:
-                tok.error(f"unknown variable '{tok.text}'")
+                undefined(tok, names)
             return names[tok.text]
         if kind == "if":
             expect(args[0], names, "boolean")
             branch = infer(args[1], names)
-            expect(args[2], names, branch)
+            if infer(args[2], names) != branch:
+                args[2].token.error("The 'if' and 'else' blocks give different kinds of answers. "
+                                    "Make both return numbers or both return comparisons.")
             return branch
         if kind == "call":
             if tok.text not in functions:
-                tok.error(f"unknown function '{tok.text}'")
-            count = len(functions[tok.text][1])
-            if len(args) != count:
-                tok.error(f"'{tok.text}' expects {count} arguments, got {len(args)}")
+                undefined(tok, functions, function=True)
+            params = functions[tok.text][1]
+            if len(args) != len(params):
+                wrong_input_count(tok, params, len(args))
         elif kind not in ("binary", "negate"):
             tok.error(f"invalid expression '{kind}'")
         for arg in args:
@@ -215,10 +272,10 @@ def check(functions):
 
     for name, params, body in functions.values():
         if len(params) > 8:
-            name.error("this backend currently supports at most eight parameters")
+            name.error("A function can take up to 8 inputs for now. Split this into smaller functions.")
         env = {}
         for p in params:
             if p.text in env:
-                p.error(f"duplicate parameter '{p.text}'")
+                p.error(f"Two inputs are called '{p.text}'. Rename one of them.")
             env[p.text] = "integer"
         expect(body, env)

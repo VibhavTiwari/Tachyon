@@ -36,7 +36,7 @@ def main():
             check(Parser(source).program())
             return 0
         if args.output.resolve() == args.source.resolve():
-            raise CompileError("output would overwrite your source. Choose a different -o path")
+            raise CompileError("This would overwrite your code. Use '-o' with a different filename.")
         image = compile_source(source, release=args.release)
         publish(args.output, image.binary)
         if args.stats:
@@ -44,9 +44,19 @@ def main():
             print(f"{mode_name} arm64-macos | {len(image.code)} bytes of code and literals | "
                   f"{len(image.binary)} bytes on disk", file=sys.stderr)
         return 0
-    except (OSError, CompileError, ValueError, RecursionError) as error:
-        print(f"{args.source}:{error}", file=sys.stderr)
-        return 1
+    except CompileError as error:
+        print(error.render(args.source, source), file=sys.stderr)
+    except RecursionError:
+        print(f"{args.source}: This expression is too deeply nested. Split it into smaller steps.",
+              file=sys.stderr)
+    except UnicodeDecodeError:
+        print(f"{args.source}: Save this file as UTF-8 and try again.", file=sys.stderr)
+    except OSError as error:
+        print(f"{error.filename or args.source}: {error.strerror}. Check the path and permissions.",
+              file=sys.stderr)
+    except ValueError as error:
+        print(f"{args.source}: Tachyon couldn't build the executable. {error}", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":

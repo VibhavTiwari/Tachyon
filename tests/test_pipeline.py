@@ -31,10 +31,10 @@ class PipelineTests(unittest.TestCase):
 
     def test_dot_calls_check_name_arity_and_type(self):
         for expression, error in [
-            ("4.missing()", "unknown function 'missing'"),
-            ("4.sub()", "'sub' expects 2 arguments, got 1"),
-            ("4.sub(2, 1)", "'sub' expects 2 arguments, got 3"),
-            ("(4 == 2).sub(1)", "expected integer, got boolean"),
+            ("4.missing()", "There's no function called 'missing'"),
+            ("4.sub()", "'sub' needs 2 inputs. You gave it 1"),
+            ("4.sub(2, 1)", "'sub' needs 2 inputs. You gave it 3"),
+            ("(4 == 2).sub(1)", "This needs a whole number"),
         ]:
             source = f"fn sub(a,b) {{ a - b }} fn main() {{ {expression} }}"
             for release in (False, True):
@@ -108,5 +108,6 @@ class PipelineTests(unittest.TestCase):
             path.write_text("fn main() { wrong }", encoding="utf-8")
             result = subprocess.run(command, capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 1)
-            self.assertIn(":1:13: unknown variable 'wrong'", result.stderr)
+            self.assertIn(":1:13\nfn main() { wrong }\n            ^^^^^", result.stderr)
+            self.assertIn("'wrong' isn't defined here.", result.stderr)
             self.assertEqual(target.read_bytes(), previous)

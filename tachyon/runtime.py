@@ -10,9 +10,11 @@ from .arm64 import Assembler, AssemblyError
 
 STACK_BUDGET = 512 * 1024
 _ERRORS = {
-    "err_overflow": b"integer overflow\n",
-    "err_divzero": b"division by zero\n",
-    "err_stack": b"stack limit exceeded\n",
+    "err_overflow": (b"The result is out of range. Keep each step between "
+                     b"-9223372036854775808 and 9223372036854775807.\n"),
+    "err_divzero": b"You can't divide by zero. Check the value after / or %.\n",
+    "err_stack": (b"Too many calls are waiting to finish. "
+                  b"Check when the function stops calling itself.\n"),
 }
 
 

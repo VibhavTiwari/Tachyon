@@ -13,6 +13,10 @@ from tests.emulator import run
 APPLE_SILICON = platform.system() == "Darwin" and platform.machine() == "arm64"
 MIN = -(1 << 63)
 MAX = (1 << 63) - 1
+OVERFLOW = f"The result is out of range. Keep each step between {MIN} and {MAX}.\n".encode()
+DIV_ZERO = b"You can't divide by zero. Check the value after / or %.\n"
+STACK_LIMIT = (b"Too many calls are waiting to finish. "
+               b"Check when the function stops calling itself.\n")
 
 
 def native(binary):
@@ -63,9 +67,9 @@ class ProgramTests(unittest.TestCase):
     def test_dot_calls_evaluate_receiver_before_arguments(self):
         prefix = "fn first(a, b) { a } fn main() { "
         for a, b, error in [
-            ("1 / 0", f"{MAX} + 1", b"division by zero\n"),
-            (f"{MAX} + 1", "1 / 0", b"integer overflow\n"),
-            ("9", "1 / 0", b"division by zero\n"),
+            ("1 / 0", f"{MAX} + 1", DIV_ZERO),
+            (f"{MAX} + 1", "1 / 0", OVERFLOW),
+            ("9", "1 / 0", DIV_ZERO),
         ]:
             self.check_program(prefix + f"({a}).first({b}) }}", (1, b"", error),
                                equivalent=prefix + f"first({a}, {b}) }}")
@@ -94,26 +98,24 @@ class ProgramTests(unittest.TestCase):
             self.check_program(source, (0, f"{value}\n".encode(), b""))
 
     def test_traps_and_evaluation_order(self):
-        overflow = b"integer overflow\n"
-        zero = b"division by zero\n"
         for expr, message in [
-            (f"{MAX} + 1", overflow),
-            (f"{MIN} - 1", overflow),
-            (f"-({MIN})", overflow),
-            ("4611686018427387904 * 2", overflow),
-            (f"{MIN} / -1", overflow),
-            ("1 / 0", zero),
-            ("1 % 0", zero),
-            ("0 * (1 / 0)", zero),
-            ("let unused = 1 / 0 7", zero),
-            (f"(1 / 0) + ({MAX} + 1)", zero),
-            (f"({MAX} + 1) + (1 / 0)", overflow),
+            (f"{MAX} + 1", OVERFLOW),
+            (f"{MIN} - 1", OVERFLOW),
+            (f"-({MIN})", OVERFLOW),
+            ("4611686018427387904 * 2", OVERFLOW),
+            (f"{MIN} / -1", OVERFLOW),
+            ("1 / 0", DIV_ZERO),
+            ("1 % 0", DIV_ZERO),
+            ("0 * (1 / 0)", DIV_ZERO),
+            ("let unused = 1 / 0 7", DIV_ZERO),
+            (f"(1 / 0) + ({MAX} + 1)", DIV_ZERO),
+            (f"({MAX} + 1) + (1 / 0)", OVERFLOW),
         ]:
             self.check_program(f"fn main() {{ {expr} }}", (1, b"", message))
 
     def test_stack_guard(self):
         source = "fn deep(n) { if n == 0 { 0 } else { deep(n - 1) + 1 } } fn main() { deep(50000) }"
-        self.check_program(source, (1, b"", b"stack limit exceeded\n"))
+        self.check_program(source, (1, b"", STACK_LIMIT))
 
     def test_interrupted_and_short_writes(self):
         for release in (False, True):
@@ -121,3 +123,6 @@ class ProgramTests(unittest.TestCase):
                 program = compile_source(f"fn main() {{ {MIN} }}", release=release)
                 actual = run(program.code, interrupt_once=True, write_limit=2)
                 self.assertEqual(actual, (0, f"{MIN}\n".encode(), b""))
+                error = compile_source("fn main() { 1 / 0 }", release=release)
+                self.assertEqual(run(error.code, interrupt_once=True, write_limit=2),
+                                 (1, b"", DIV_ZERO))

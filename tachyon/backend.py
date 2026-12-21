@@ -40,7 +40,7 @@ class Function:
         a = self.a
         frame = (8 * (len(params) + slots(body)) + 15) & ~15
         if frame > 4080:
-            body.token.error("too many live values for one stack frame")
+            body.token.error("This function needs too many values at once. Split it into smaller functions.")
         a.label("fn_" + self.name)
         # Check the proposed stack pointer before writing to the new frame.
         a.sub_imm(9, SP, frame)
