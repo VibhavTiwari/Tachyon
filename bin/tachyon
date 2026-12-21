@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Run the compiler or the Mac tests from this source checkout."""
+from pathlib import Path
+import os
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    if sys.argv[1:2] == ["test"]:
+        runner = str(ROOT / "tools" / "test_mac.py")
+        os.execv(sys.executable, [sys.executable, "-E", "-s", "-B", runner, *sys.argv[2:]])
+
+    # Keep source and output paths relative to the caller's directory.
+    sys.path.insert(0, str(ROOT))
+    from tachyon.__main__ import main as compile_program
+    return compile_program()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

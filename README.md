@@ -4,16 +4,34 @@ Tachyon is an experimental functional language for Apple Silicon. Its compiler g
 
 [Read the syntax guide](docs/syntax.md) for complete programs, their output and a separate section for proposals.
 
+## Set up local testing on a Mac
+
+Run this once in a new Terminal window on an Apple Silicon Mac. You need Git, native ARM64 Python 3.9 or newer and macOS `codesign`.
+
+```sh
+git clone https://github.com/VibhavTiwari/Tachyon.git
+cd Tachyon
+./tools/setup-mac
+```
+
+If you already have a clone, open it on the main branch and run `git pull --ff-only && ./tools/setup-mac`. Setup checks the prerequisites, installs a Git pre-push hook for this clone and tests the current commit without pushing it. It leaves any existing custom hook or hooks folder alone.
+
+For later pushes, Git runs the full suite on a temporary copy of each distinct branch or tag tip you are sending. A failed test, skipped test or missing runner blocks the push. Uncommitted files stay untouched. Deleting a branch or tag sends no code to test. Only push revisions you trust, since the hook runs their test code on your Mac.
+
+Run `./bin/tachyon test` to check your current files, including uncommitted changes. It also builds six programs in both modes, verifies all 12 signatures, runs the binaries and checks their output. Tests run locally without network access. Only the initial clone and normal Git synchronisation need GitHub.
+
+Each clone needs its own setup. GitHub edits, API writes and clients that skip Git hooks bypass these checks. To uninstall, remove the installed copy of `pre-push` from this clone's Git hooks folder and run `git config --local --unset tachyon.python`.
+
 ## Run your first program
 
 On an Apple Silicon Mac with Python 3.9 or newer, run these commands in the repository root.
 
 ```sh
-python3 -m tachyon examples/factorial.ty -o factorial
+./bin/tachyon examples/factorial.ty -o factorial
 ./factorial
 ```
 
-The result is `120`. The compiler uses only the Python standard library. It invokes no C compiler, LLVM, external assembler, linker or signing tool. The resulting executable runs without Python. You can build on Linux, but running these Mach-O executables requires an ARM64 Mac.
+The result is `120`. Git downloads the source. Both `./bin/tachyon` and `python3 -m tachyon` run the same compiler, currently written in Python using its standard library. It invokes no C compiler, LLVM, external assembler, linker or signing tool. The resulting executable runs without Python. You can build on Linux, but running these Mach-O executables requires an ARM64 Mac.
 
 ```
 fn factorial(n) {
@@ -128,7 +146,7 @@ Tensor cells currently occupy one 64-bit word each. Narrow numeric types control
 
 ## Verification
 
-Run `python3 -m unittest discover -v`. The tests check instruction encodings, relocations, signed pages, diagnostics, arithmetic boundaries and emitted code in a test-only ARM64 simulator. On Apple Silicon, the suite also launches generated programs and verifies the signature with the operating system. Treat native execution as the deciding test for compatibility.
+Run `./bin/tachyon test` on Apple Silicon for the full check. For the portable suite alone, run `python3 -m unittest discover -v` with Git installed. The tests check instruction encodings, relocations, signed pages, diagnostics, arithmetic boundaries and emitted code in a test-only ARM64 simulator. On Apple Silicon, the suite also launches generated programs and verifies the signature with the operating system. Treat native execution as the deciding test for compatibility.
 
 ## Scope and direction
 

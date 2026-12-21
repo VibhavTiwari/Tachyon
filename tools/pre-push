@@ -1,0 +1,43 @@
+#!/bin/sh
+# Installed by tools/setup-mac. Test the pushed tips, not the working tree.
+set -eu
+umask 077
+python=$(git config --local --get tachyon.python || printf '%s' python3)
+git_vars=$(git rev-parse --local-env-vars)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-push.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+while read -r local_ref oid remote_ref old_oid; do
+    # Git reports an all-zero object ID when a ref is being deleted.
+    case "$oid" in
+        *[!0]*) ;;
+        *) continue ;;
+    esac
+    commit=$(git rev-parse --verify "$oid^{commit}") || {
+        echo "Cannot test $remote_ref. It needs to point to a commit." >&2
+        exit 1
+    }
+    snapshot="$tmp/$commit"
+    if [ -d "$snapshot" ]; then
+        continue
+    fi
+    echo "Testing $remote_ref at $(git rev-parse --short "$commit") before push." >&2
+    mkdir "$snapshot"
+    git archive --format=tar --output="$tmp/source.tar" "$commit"
+    tar -xf "$tmp/source.tar" -C "$snapshot"
+    if [ ! -f "$snapshot/tools/test_mac.py" ]; then
+        echo "Push stopped. This commit is missing tools/test_mac.py." >&2
+        exit 1
+    fi
+    # Keep the other ref updates on stdin out of the tests. Commands in
+    # the snapshot must not inherit the source repository's Git settings.
+    if ! (
+        unset $git_vars
+        cd "$snapshot" || exit 1
+        exec "$python" -E -s -B tools/test_mac.py
+    ) </dev/null; then
+        echo "Push stopped. Fix the failing checks for $remote_ref and push again." >&2
+        exit 1
+    fi
+done

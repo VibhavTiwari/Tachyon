@@ -1,0 +1,39 @@
+#!/bin/sh
+# Install only in this clone. Never replace someone else's hook.
+set -eu
+cd "$(dirname "$0")/.."
+if [ ! -e .git ] || [ "$(git rev-parse --show-toplevel)" != "$(pwd -P)" ]; then
+    echo "Open a Git clone of Tachyon and run ./tools/setup-mac there." >&2
+    exit 1
+fi
+if git config --get core.hooksPath >/dev/null; then
+    echo "You have a custom Git hooks folder. Nothing was changed." >&2
+    echo "Call tools/pre-push from your existing pre-push hook and pass along Git's input." >&2
+    exit 1
+fi
+hook=$(git rev-parse --git-path hooks/pre-push)
+if [ -L "$hook" ] || { [ -e "$hook" ] && ! cmp -s tools/pre-push "$hook"; }; then
+    echo "You already have a different hook at $hook. Nothing was changed." >&2
+    exit 1
+fi
+python=$(command -v python3) || {
+    echo "Install Apple Silicon Python 3.9 or newer, then run ./tools/setup-mac again." >&2
+    exit 1
+}
+"$python" -E -s -B tools/test_mac.py --check
+commit=$(git rev-parse --verify HEAD)
+git cat-file -e HEAD:tools/test_mac.py || {
+    echo "Your current commit needs tools/test_mac.py. Update this checkout before setup." >&2
+    exit 1
+}
+mkdir -p "$(dirname "$hook")"
+if [ ! -e "$hook" ]; then
+    install -m 755 tools/pre-push "$hook"
+elif [ ! -x "$hook" ]; then
+    chmod u+x "$hook"
+fi
+git config --local tachyon.python "$python"
+echo "Installed the pre-push check in $(pwd -P). Testing your current commit now."
+# Feed the installed hook one update locally. Nothing is sent to GitHub.
+printf 'HEAD %s HEAD %s\n' "$commit" "$commit" | "$hook"
+echo "Setup complete. Git will run these checks before each push from this clone."
