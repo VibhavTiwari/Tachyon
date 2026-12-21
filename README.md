@@ -14,11 +14,11 @@ python3 -m tachyon examples/factorial.ty -o factorial
 The result is `120`. The compiler uses only the Python standard library. It invokes no C compiler, LLVM, external assembler, linker or signing tool. The resulting executable runs without Python. You can build on Linux, but running these Mach-O executables requires an ARM64 Mac.
 
 ```
-factorial(n) {
+fn factorial(n) {
     if n <= 1 { 1 } else { n * factorial(n - 1) }
 }
 
-main() { 5 |> factorial }
+fn main() { factorial(5) }
 ```
 
 Use `--check` for diagnostics without an output file. Compare the two modes on the same input with these commands.
@@ -32,11 +32,27 @@ python3 -m tachyon examples/fold.ty --production --stats -o prod
 
 Both print `930`. Vulcan folds constant arithmetic and removes the unused branch. The executable can remain the same size because macOS uses aligned segments. Successful builds replace the selected output file. An unsuccessful build leaves the previous output untouched.
 
+## Calling functions
+
+Start each function definition with `fn`. Use an ordinary call like `factorial(5)` for a single step. For a sequence, read [chains.ty](examples/chains.ty) from left to right.
+
+```
+fn double(x) { x * 2 }
+fn square(x) { x * x }
+fn add(x, y) { x + y }
+
+fn main() { 5.double().square().add(10) }
+```
+
+Double 5 to get 10, square 10 to get 100, then add 10 to get **110**. The same expression written with ordinary calls is `add(square(double(5)), 10)`.
+
+A dot passes the value on its left as the first argument. Write `x.f()` for `f(x)` and `x.f(y)` for `f(x, y)`. Every call requires parentheses. To apply a call to a whole sum, use `(a + b).square()`. In `a + b.square()`, only `b` gets squared.
+
 ## What works
 
 - Braces define blocks. A block returns its final expression. Function parameters and results hold signed 64-bit integers. Comparisons produce booleans for conditions.
-- Bind local values with `let`. Evaluation is eager and left to right. Names are immutable, and there is no shadowing. A semicolon after a binding can separate a following negative expression. Indentation has no effect.
-- Write `x |> f` for `f(x)`. Functions can call later declarations. Self calls in tail position reuse their frame. See [sum.ty](examples/sum.ty).
+- Bind local values with `let`. Evaluation is eager and left to right. Names are immutable, and there is no shadowing. A leading dot continues a chain. After a complete binding, a minus on the next line starts a negative result. Put the subtraction sign on the previous line or use parentheses to continue the calculation. Indentation has no effect.
+- Functions can call later declarations. Self calls in tail position reuse their frame. See [sum.ty](examples/sum.ty).
 - Both builds trap on arithmetic overflow, zero divisors and excess stack consumption. Division truncates toward zero. Only the selected branch of an `if` executes.
 
 ## Compiler design

@@ -1,5 +1,5 @@
 // Euclid's algorithm on positive integers.
-gcd(a, b) {
+fn gcd(a, b) {
     if b == 0 {
         a
     } else {
@@ -7,4 +7,4 @@ gcd(a, b) {
     }
 }
 
-main() { gcd(252, 105) }
+fn main() { gcd(252, 105) }

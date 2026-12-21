@@ -25,15 +25,18 @@ class Node:
     args: tuple = ()
 
 
-PATTERN = re.compile(r"\s+|//[^\n]*|[A-Za-z_]\w*|[0-9]+|\|>|==|!=|>=|<=|.", re.ASCII)
-PREC = {"|>": 1, "==": 2, "!=": 2, "<": 2, "<=": 2, ">": 2, ">=": 2,
-        "+": 3, "-": 3, "*": 4, "/": 4, "%": 4}
+PATTERN = re.compile(r"\s+|//[^\n]*|[A-Za-z_]\w*|[0-9]+|==|!=|>=|<=|.", re.ASCII)
+PREC = {"==": 1, "!=": 1, "<": 1, "<=": 1, ">": 1, ">=": 1,
+        "+": 2, "-": 2, "*": 3, "/": 3, "%": 3}
+PREFIX = 4
 
 
 def lex(source):
     line, col = 1, 1
     for match in PATTERN.finditer(source):
         word = match.group()
+        if word == "|":
+            Token(word, line, col).error("use f(x) or x.f() to call a function")
         if not word.isspace() and not word.startswith("//"):
             yield Token(word, line, col)
         if "\n" in word:
@@ -48,6 +51,7 @@ class Parser:
     def __init__(self, source):
         self.tokens = iter(lex(source))
         self.here = next(self.tokens)
+        self.last_line = 0
 
     def take(self, expected=None):
         tok = self.here
@@ -55,12 +59,13 @@ class Parser:
             tok.error(f"expected {expected!r}, found {tok.text!r}")
         if tok.text == "<end>":
             tok.error("unexpected end of file")
+        self.last_line = tok.line
         self.here = next(self.tokens)
         return tok
 
     def name(self):
         tok = self.take()
-        if not tok.text.isascii() or not tok.text.isidentifier() or tok.text in ("if", "else", "let"):
+        if not tok.text.isascii() or not tok.text.isidentifier() or tok.text in ("fn", "if", "else", "let"):
             tok.error(f"expected a name, found {tok.text!r}")
         return tok
 
@@ -78,13 +83,14 @@ class Parser:
     def program(self):
         functions = {}
         while self.here.text != "<end>":
+            self.take("fn")
             name = self.name()
             if name.text in functions:
                 name.error(f"duplicate function '{name.text}'")
             params = self.arguments(self.name)
             functions[name.text] = (name, params, self.block())
         if "main" not in functions:
-            self.here.error("add a main() function")
+            self.here.error("add a 'fn main()' entry point")
         if functions["main"][1]:
             functions["main"][0].error("main() takes no arguments")
         return functions
@@ -96,14 +102,14 @@ class Parser:
             self.take()
             var = self.name()
             self.take("=")
-            bindings.append(Node("let", var, (self.expr(),)))
+            bindings.append(Node("let", var, (self.expr(binding=True),)))
             if self.here.text == ";":
                 self.take()
         result = self.expr()
         self.take("}")
         return Node("block", opening, (*bindings, result))
 
-    def expr(self, minimum=1):
+    def expr(self, minimum=1, *, binding=False):
         tok = self.here
         if tok.text == "if":
             self.take()
@@ -117,11 +123,12 @@ class Parser:
             self.take(")")
         elif tok.text == "-":
             self.take()
-            if self.here.text == "9223372036854775808":
-                self.take()
+            operand = self.expr(PREFIX)
+            # The one magnitude that fits only after applying the minus sign.
+            if operand.kind == "integer" and operand.token.text == "9223372036854775808":
                 left = Node("minimum", tok)
             else:
-                left = Node("negate", tok, (self.expr(5),))
+                left = Node("negate", tok, (operand,))
         elif tok.text.isascii() and tok.text.isdecimal():
             left = Node("integer", self.take())
         else:
@@ -130,13 +137,21 @@ class Parser:
                 left = Node("call", name, self.arguments(self.expr))
             else:
                 left = Node("variable", name)
+        # Desugar before checking types. A chain evaluates the receiver once,
+        # then any other arguments, in the same order as an ordinary call.
+        while self.here.text == ".":
+            self.take()
+            function = self.name()
+            extra = self.arguments(self.expr)
+            left = Node("call", function, (left, *extra))
         while PREC.get(self.here.text, 0) >= minimum:
+            # After a complete binding, a minus on a new line can start
+            # the block's result. Parenthesised expressions continue normally.
+            if binding and self.here.text == "-" and self.here.line > self.last_line:
+                break
             op = self.take()
-            if op.text == "|>":
-                left = Node("call", self.name(), (left,))
-            else:
-                right = self.expr(PREC[op.text] + 1)
-                left = Node("binary", op, (left, right))
+            right = self.expr(PREC[op.text] + 1)
+            left = Node("binary", op, (left, right))
         return left
 
 

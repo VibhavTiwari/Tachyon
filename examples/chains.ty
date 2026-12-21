@@ -1,0 +1,5 @@
+fn double(x) { x * 2 }
+fn square(x) { x * x }
+fn add(x, y) { x + y }
+
+fn main() { 5.double().square().add(10) }

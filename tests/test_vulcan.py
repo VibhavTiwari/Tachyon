@@ -11,7 +11,7 @@ MAX = (1 << 63) - 1
 
 
 def folded(expr):
-    return optimise(Parser(f"main() {{ {expr} }}").program())["main"][2]
+    return optimise(Parser(f"fn main() {{ {expr} }}").program())["main"][2]
 
 
 class VulcanTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class VulcanTests(unittest.TestCase):
                 self.assertEqual(folded(expr).token.text, "9" if op in ("==", "<=", ">=") else "6")
 
     def test_identity_rules_keep_only_input(self):
-        program = Parser("f(x) { 1 * (0 + x + 0 - 0) * 1 / 1 } main() { f(2) }").program()
+        program = Parser("fn f(x) { 1 * (0 + x + 0 - 0) * 1 / 1 } fn main() { f(2) }").program()
         node = optimise(program)["f"][2]
         self.assertEqual((node.kind, node.token.text), ("variable", "x"))
 
@@ -51,10 +51,10 @@ class VulcanTests(unittest.TestCase):
 
     def test_reachable_calls_after_folding(self):
         program = Parser("""
-            a(x) { if x == 0 { 0 } else { b(x - 1) } }
-            dead() { dead() }
-            main() { let unused = if 1 > 2 { dead() } else { a(2) } 7 }
-            b(x) { a(x) }
+            fn a(x) { if x == 0 { 0 } else { b(x - 1) } }
+            fn dead() { dead() }
+            fn main() { let unused = if 1 > 2 { dead() } else { a(2) } 7 }
+            fn b(x) { a(x) }
         """).program()
         live = optimise(program)
         self.assertEqual(list(live), ["a", "main", "b"])

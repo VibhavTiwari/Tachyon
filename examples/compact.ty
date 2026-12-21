@@ -1,2 +1,2 @@
-// Same result as factorial.demo. Braces determine where blocks end.
-factorial(n){if n<=1{1}else{n*factorial(n-1)}}main(){5|>factorial}
+// Same result as factorial.ty. Braces determine where blocks end.
+fn factorial(n){if n<=1{1}else{n*factorial(n-1)}}fn main(){factorial(5)}
