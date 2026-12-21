@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from .frontend import Node, Token
+from .numeric import DTYPE
 
 
 @dataclass(frozen=True)
@@ -15,13 +16,26 @@ class Type:
         return self.name
 
 
-INT, BOOL, TEXT, UNIT, BYTES, TENSOR = map(Type, ("Int", "Bool", "String", "Unit", "Bytes", "Tensor"))
-SCALARS = (INT, BOOL, TEXT)
+INT, BOOL, TEXT, UNIT, BYTES = map(Type, ("Int", "Bool", "String", "Unit", "Bytes"))
+TENSOR = Type("Tensor", (INT,))
+ALIASES = {"Int64": "Int", "Float": "Float64"}
+NUMERIC = tuple(Type(name) for name in DTYPE)
+FLOATS = tuple(kind for kind in NUMERIC if "Float" in kind.name)
+INTEGERS = tuple(kind for kind in NUMERIC if kind not in FLOATS)
+# Maps and sets compare bits. That is not numeric equality for floating point.
+SCALARS = (*INTEGERS, BOOL, TEXT)
+PRINTABLE = (*SCALARS, *FLOATS)
 SEQUENCES = {"List", "Array", "Slice", "Deque", "Bytes"}
 ELEMENTS = SEQUENCES | {"Heap", "Set"}
 ARITIES = {k: 1 for k in ELEMENTS - {"Bytes"}}
 ARITIES.update({"Map": 2, "Option": 1, "Result": 2, "Tuple": None})
-BUILTINS = {t.name for t in (*SCALARS, UNIT, BYTES, TENSOR)} | set(ARITIES)
+BUILTINS = {t.name for t in (*PRINTABLE, UNIT, BYTES, TENSOR)} | set(ARITIES) | set(ALIASES)
+
+
+def scalar_output(kind):
+    if kind in NUMERIC and kind != INT:
+        return DTYPE[kind.name]
+    return {INT: True, TEXT: "text", BOOL: "bool", UNIT: False}[kind]
 
 
 def ty(name, *args):
@@ -82,6 +96,7 @@ def bind(env, name, typ, mutable=False):
 def annotation(src, at, spelling):
     """Resolve canonical type names, including nested collection types."""
     name, bracket, tail = spelling.partition("[")
+    name = ALIASES.get(name, name)
     if name not in BUILTINS and name not in src.records and name not in src.enums:
         at.error(f"There's no type called '{name}'. Check the spelling or define it first.")
     parts = []
@@ -89,9 +104,24 @@ def annotation(src, at, spelling):
         start = depth = 0
         for i, c in enumerate(tail):
             if depth == 0 and c in ",]":
-                parts.append(annotation(src, at, tail[start:i]))
+                part = tail[start:i]
+                if name == "Tensor" and parts:
+                    if not part.isdecimal():
+                        at.error("Give each tensor axis a size, like Tensor[Float32, 2, 3].")
+                    parts.append(int(part))
+                elif part.isdecimal():
+                    at.error("Put the type first, like Tensor[Int, 2, 3].")
+                else:
+                    parts.append(annotation(src, at, part))
                 start = i + 1
             depth += (c == "[") - (c == "]")
+    if name == "Tensor":
+        # Preserve the earlier spelling for a tensor with integer elements.
+        if not parts:
+            return TENSOR
+        if parts[0] == UNIT:
+            at.error("A tensor needs an element type with a value. Try Tensor[Int].")
+        return Type(name, tuple(parts))
     arity = ARITIES.get(name, 0)
     if name == "Tuple" and len(parts) < 2:
         at.error("A tuple needs at least two types. Try Tuple[Int, String].")

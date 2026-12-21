@@ -1,5 +1,7 @@
 # Tachyon syntax guide
 
+Edition 04 contains 109 runnable programs and 22 proposals. Jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors) or [tensor arithmetic](#tensor-arithmetic).
+
 Each runnable example is a complete program. Save it as `demo.ty`. From the repository root on an Apple Silicon Mac with Python 3.9 or newer, run the following commands.
 
 ```sh
@@ -266,6 +268,130 @@ fn main() {
 
 ```text
 -1
+```
+
+## Numbers and precision
+
+A number without a decimal point starts as `Int`. A decimal starts as `Float64`. Smaller types limit the allowed range or round the answer. In this build each numeric value still takes one 64-bit slot, including each number in a tensor.
+
+### Decimal arithmetic
+
+Multiply 2.5 by 1.5 to get 3.75. Floating-point values can approximate fractions. For exact rupee amounts, use whole paise.
+
+```tachyon
+fn main() {
+    let width = 2.5
+    let height = 1.5
+    width * height
+}
+```
+
+**Output**
+
+```text
+3.75
+```
+
+### Signed whole numbers
+
+A signed number can be negative. The digits in the type give its bit width. `Int64` is another spelling of `Int`. The smallest type, `Int8`, accepts −128 through 127.
+
+```tachyon
+fn main() {
+    print(Int8(-128))
+    print(Int16(-1000))
+    print(Int32(70000))
+    print(Int64(5000000000))
+}
+```
+
+**Output**
+
+```text
+-128
+-1000
+70000
+5000000000
+```
+
+### Unsigned whole numbers
+
+Unsigned numbers start at zero. Each line shows the largest value allowed for that type. Going outside the range causes an error.
+
+```tachyon
+fn main() {
+    print(UInt8(255))
+    print(UInt16(65535))
+    print(UInt32(4294967295))
+}
+```
+
+**Output**
+
+```text
+255
+65535
+4294967295
+```
+
+### Choose a floating-point type
+
+All five types can represent 1.5 exactly. `BFloat16` covers a wider range than `Float16` with less precision. `Float8` uses the E5M2 format. `Float` means `Float64`.
+
+```tachyon
+fn main() {
+    print(Float64(1.5))
+    print(Float32(1.5))
+    print(Float16(1.5))
+    print(BFloat16(1.5))
+    print(Float8(1.5))
+}
+```
+
+**Output**
+
+```text
+1.5
+1.5
+1.5
+1.5
+1.5
+```
+
+### See rounding happen
+
+Near 1, adjacent Float8 values include 1 and 1.25. The halfway value 1.125 rounds to 1. Float32 keeps 1.125 exactly.
+
+```tachyon
+fn main() {
+    print(Float32(1.125))
+    print(Float8(1.125))
+}
+```
+
+**Output**
+
+```text
+1.125
+1.0
+```
+
+### Convert decimals to integers
+
+Conversion to an integer drops the fractional part towards zero. The resulting number has to fit in the chosen type.
+
+```tachyon
+fn main() {
+    print(Int8(2.75))
+    print(Int8(-2.75))
+}
+```
+
+**Output**
+
+```text
+2
+-2
 ```
 
 ## Calls and types
@@ -978,6 +1104,91 @@ fn main() {
 9
 ```
 
+## Memory and ownership
+
+Tachyon asks macOS for memory as needed. The compiler inserts instructions to release temporary results, replaced values and local values when their block ends. The runtime reuses small blocks and can return unused pages to macOS. There is no garbage collector. This version only supports immutable, acyclic shared data.
+
+### Share a list safely
+
+The two names initially share one list. Updating scores creates a new list. Tachyon counts the owners of shared storage, much like `Rc` in Rust. The old list stays alive for saved. The last owner releases it automatically. If scores is the only owner, replacing one number this way can reuse the same buffer.
+
+```tachyon
+fn main() {
+    var scores = [10, 20, 30]
+    let saved = scores
+    scores = scores.update(1, 50)
+    print(saved.at(1))
+    print(scores.at(1))
+}
+```
+
+**Output**
+
+```text
+20
+50
+```
+
+### Return a slice from a function
+
+The local name xs goes away when middle finishes. The slice still needs the original storage for 20 and 30, so it keeps that storage alive. Even a small view can keep a large list in memory.
+
+```tachyon
+fn middle() -> Slice[Int] {
+    let xs = [10, 20, 30, 40]
+    xs[1 until 3]
+}
+
+fn main() {
+    let part = middle()
+    part.sum()
+}
+```
+
+**Output**
+
+```text
+50
+```
+
+### Release temporary work in a loop
+
+Each turn needs one pair. Its storage becomes available for reuse when that turn ends. Only the running total carries over. You can also leave a loop with break or skip ahead with continue.
+
+```tachyon
+fn main() {
+    var total = 0
+    for n in 1 to 3 {
+        let pair = [n, n + 1]
+        total = total + pair.sum()
+    }
+    total
+}
+```
+
+**Output**
+
+```text
+15
+```
+
+### Allocate a large tensor
+
+The 100,000 numbers alone occupy 800,000 bytes. This fits because collections can grow beyond the old 384 KiB limit. Programs still need enough available memory. A failed allocation stops the program with an error.
+
+```tachyon
+fn main() {
+    let values = fill(7, [100000])
+    values.at(99999)
+}
+```
+
+**Output**
+
+```text
+7
+```
+
 ## Maps, sets and queues
 
 Choose a map to find values by key, a set to avoid duplicates, a deque for either end, and a heap for the lowest value first. Map keys and set members can be whole numbers, strings or booleans.
@@ -1534,13 +1745,53 @@ fn main() {
 50
 ```
 
-## Tensors
+## Tensors and shapes
 
-A tensor here is a nonempty rectangular grid of whole numbers. Rows and columns start at 0. The current version supports two dimensions and checks dimensions, indices and arithmetic.
+A tensor holds values of one type. Its rank counts the axes. Its shape lists the sizes of those axes. A table with two rows and three columns has rank 2 and shape `[2, 3]`. Positions and axes start at zero.
+
+### A scalar has rank zero
+
+A single value has no axes. It needs no index, so the call to at has empty parentheses.
+
+```tachyon
+fn main() {
+    let ready = tensor(true)
+    print(ready.rank())
+    print(ready.at())
+}
+```
+
+**Output**
+
+```text
+0
+true
+```
+
+### A vector has one axis
+
+There is one axis of length three. Index 1 selects the second score. A vector of length one still has one axis.
+
+```tachyon
+fn main() {
+    let scores = tensor([8, 4, 3])
+    print(scores.rank())
+    print(scores.dim(0))
+    print(scores.at(1))
+}
+```
+
+**Output**
+
+```text
+1
+3
+4
+```
 
 ### Build a grid
 
-There are two rows and three columns. The second row starts with 4.
+There are two rows and three columns. The second row starts with 4. Every row must have the same number of values.
 
 ```tachyon
 fn main() {
@@ -1559,9 +1810,104 @@ fn main() {
 4
 ```
 
+### Read a three-dimensional tensor
+
+Think of two tables. Pick a table, a row and a column. You can pass the positions separately or in a list. Each axis needs one valid index.
+
+```tachyon
+fn main() {
+    let a = tensor([
+        [[1, 2], [3, 4]],
+        [[5, 6], [7, 8]]
+    ])
+    print(a.rank())
+    print(a.at(1, 0, 1))
+    print(a.at([0, 1, 0]))
+}
+```
+
+**Output**
+
+```text
+3
+6
+3
+```
+
+### Build a shape at runtime
+
+A four-axis tensor has 2 × 3 × 4 × 5 cells. Fill puts 9 in each cell. The shape is a list you can loop over. For more axes, add sizes to the list.
+
+```tachyon
+fn main() {
+    let sizes = [2, 3, 4, 5]
+    let data = fill(9, sizes)
+    print(data.rank())
+    print(data.len())
+    for size in data.shape() {
+        print(size)
+    }
+}
+```
+
+**Output**
+
+```text
+4
+120
+2
+3
+4
+5
+```
+
+### Choose the number of axes in a loop
+
+Each turn adds one axis of length 1 and one index of 0. The tensor has 12 axes and still contains just one value. A list lets you pass many positions in one function input.
+
+```tachyon
+fn main() {
+    var sizes: List[Int] = []
+    var index: List[Int] = []
+    for n in 1 to 12 {
+        sizes = sizes.push(1)
+        index = index.push(0)
+    }
+    let a = fill(42, sizes)
+    print(a.rank())
+    print(a.at(index))
+}
+```
+
+**Output**
+
+```text
+12
+42
+```
+
+### An empty axis
+
+This table has zero rows and three columns. It has two axes and no elements. There is no valid index to read.
+
+```tachyon
+fn main() {
+    let data = fill(1, [0, 3])
+    print(data.rank())
+    print(data.len())
+}
+```
+
+**Output**
+
+```text
+2
+0
+```
+
 ### Reshape a list
 
-Fill a two-by-two grid row by row. The number of values must equal rows times columns.
+A plain `Tensor` holds Int values. Fill a two-by-two grid row by row. The number of values must equal rows times columns.
 
 ```tachyon
 fn main() {
@@ -1576,9 +1922,29 @@ fn main() {
 3
 ```
 
+### Rearrange an existing tensor
+
+Reshape changes the way you index the same six values. The data stays in the same order. The original tensor remains usable.
+
+```tachyon
+fn main() {
+    let a = tensor([1, 2, 3, 4, 5, 6])
+    let b = a.reshape([2, 3])
+    print(b.at(1, 0))
+    print(a.at(3))
+}
+```
+
+**Output**
+
+```text
+4
+4
+```
+
 ### Transpose and flatten
 
-Transpose swaps rows and columns. Flatten reads the new rows into the list [1, 3, 2, 4].
+Transpose reverses the axes. On a table, it swaps rows and columns. Flatten gives a list in the new order, [1, 3, 2, 4].
 
 ```tachyon
 fn main() {
@@ -1593,6 +1959,216 @@ fn main() {
 ```text
 3
 ```
+
+### Move an axis
+
+The last axis comes first. The new shape is [4, 2, 3]. List each original axis number exactly once.
+
+```tachyon
+fn main() {
+    let a = fill(1, [2, 3, 4])
+    let b = a.permute([2, 0, 1])
+    for size in b.shape() { print(size) }
+}
+```
+
+**Output**
+
+```text
+4
+2
+3
+```
+
+## Typed tensors
+
+Put the element type first and optional sizes after it. `Tensor[Float32]` allows different shapes. `Tensor[Float32, 2, 2]` requires two rows and two columns. Sizes are checked when the tensor is built or passed to a typed function.
+
+### Specify the type and shape
+
+The last cell contains 4.5. Float32 specifies the precision of every entry. A different shape would fail the check.
+
+```tachyon
+fn main() {
+    let a: Tensor[Float32, 2, 2] = tensor([
+        [1.5, 2.0],
+        [3.0, 4.5]
+    ])
+    a.at(1, 1)
+}
+```
+
+**Output**
+
+```text
+4.5
+```
+
+### Require a particular input shape
+
+This function expects one axis containing exactly two Int values. Passing a tensor with three entries would fail the shape check.
+
+```tachyon
+fn total(pair: Tensor[Int, 2]) -> Int {
+    pair.sum()
+}
+
+fn main() {
+    let row = tensor([40, 60])
+    total(row)
+}
+```
+
+**Output**
+
+```text
+100
+```
+
+### Check the range of every entry
+
+Every value must fit in Int8. Replacing 127 with 128 would fail the range check. An Int8 cast alone does no automatic scaling or calibration.
+
+```tachyon
+fn main() {
+    let a: Tensor[Int8, 2, 2] = reshape(
+        [-3, 0, 7, 127], [2, 2]
+    )
+    a.at(1, 1)
+}
+```
+
+**Output**
+
+```text
+127
+```
+
+### Convert a tensor
+
+The dot call converts every number. You can also write `Float32(a)`. Narrower types apply rounding or range checks. Every numeric cell still uses eight bytes.
+
+```tachyon
+fn main() {
+    let a = tensor([1, 2, 3])
+    let b = a.Float32()
+    print(b.at(1))
+    print(a.at(1))
+}
+```
+
+**Output**
+
+```text
+2.0
+2
+```
+
+### Store text
+
+The final position in the second row of the first table holds the same text as the other 23 cells.
+
+```tachyon
+fn main() {
+    let labels: Tensor[String] = fill(
+        "ready", [2, 3, 4]
+    )
+    labels.at(0, 1, 3)
+}
+```
+
+**Output**
+
+```text
+ready
+```
+
+### Store records
+
+Each cell holds a Point. Read the second one and then its x field. You can store, reshape and index records. Numeric operations require numbers.
+
+```tachyon
+type Point { x: Int, y: Int }
+
+fn main() {
+    let data: Tensor[Point] = tensor([
+        Point(x: 3, y: 4),
+        Point(x: 5, y: 6)
+    ])
+    data.at(1).x
+}
+```
+
+**Output**
+
+```text
+5
+```
+
+### Store a whole list in a cell
+
+Use fill to repeat a list as a single value. The three cells share the same immutable list. Passing nested lists to tensor would describe several axes instead.
+
+```tachyon
+fn main() {
+    let a: Tensor[List[Int]] = fill(
+        [10, 20], [3]
+    )
+    a.at(2).sum()
+}
+```
+
+**Output**
+
+```text
+30
+```
+
+### Quantise model weights
+
+Divide by the positive scale 0.5, round to the nearest whole number and add the zero point 1. The first weight becomes −4. Zero becomes 1. Reuse both settings to recover an approximate Float64 value. Keep those settings alongside the Int8 tensor.
+
+```tachyon
+fn main() {
+    let t = tensor([-2.5, 0.0, 4.5])
+    let q = t.quantize(0.5, 1)
+    print(q.at(0))
+    print(q.at(1))
+    q.dequantize(0.5, 1).at(2)
+}
+```
+
+**Output**
+
+```text
+-4
+1
+4.5
+```
+
+### Understand lost precision
+
+The zero point defaults to 0. At a tie, rounding chooses the even neighbour, so 2.5 becomes 2 and 3.5 becomes 4. Values outside the Int8 range stop at −128 or 127. This illustrates quantisation error. Each cell still occupies eight bytes.
+
+```tachyon
+fn main() {
+    let t = tensor([1.25, 1.75, 100.0])
+    let q = t.quantize(0.5)
+    for n in q.flatten() { print(n) }
+}
+```
+
+**Output**
+
+```text
+2
+4
+127
+```
+
+## Tensor arithmetic
+
+Add numbers at matching positions, sum a tensor or multiply matrices. The operation checks its inputs. Keep the same numeric type on both sides or convert one side first.
 
 ### Add matching cells
 
@@ -1612,9 +2188,26 @@ fn main() {
 10
 ```
 
+### Add up a tensor
+
+The grid has 24 cells. Each holds 2, so the sum is 48.
+
+```tachyon
+fn main() {
+    let a = fill(2, [2, 3, 4])
+    a.sum()
+}
+```
+
+**Output**
+
+```text
+48
+```
+
 ### Multiply matrices
 
-Multiply each row by the column and add the products. The first result is 1 × 5 + 2 × 6. The left column count must equal the right row count.
+Matrix multiplication takes two rank-2 tensors. Multiply each row by the column and add the products. The first result is 1 × 5 + 2 × 6. The left column count must equal the right row count.
 
 ```tachyon
 fn main() {
@@ -1633,17 +2226,27 @@ fn main() {
 39
 ```
 
+### Score two inputs
+
+This small model gives 2 a weight of 0.5 and 3 a weight of 0.25. Multiply and add to get 1 + 0.75. You can choose different inputs or weights and run it again.
+
+```tachyon
+fn main() {
+    let inputs = tensor([[2.0, 3.0]])
+    let weights = tensor([[0.5], [0.25]])
+    inputs.matmul(weights).at(0, 0)
+}
+```
+
+**Output**
+
+```text
+1.75
+```
+
 ## Future language ideas (proposed)
 
 These partial examples describe ideas for future versions. The current compiler does not implement these features.
-
-### Decimal values
-
-Represent a number with a fractional part. Whole paise are safer for exact prices.
-
-```text
-let width: Float = 2.5
-```
 
 ### Text interpolation
 

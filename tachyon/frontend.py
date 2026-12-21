@@ -33,10 +33,14 @@ class Program(dict):
         self.records = {}
         self.enums = {}
         self.annotations = {}
+        # The first check records expressions whose numeric or shape context
+        # affects execution, so optimisation can preserve conversions.
+        self.preserve = set()
 
 
 PATTERN = re.compile(
-    r'\s+|//[^\n]*|"(?:[^"\\\n]|\\[^\n])*"|[A-Za-z_]\w*|[0-9]+|'
+    r'\s+|//[^\n]*|"(?:[^"\\\n]|\\[^\n])*"|[A-Za-z_]\w*|'
+    r'[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|'
     r'==|!=|>=|<=|->|=>|\.\.|.', re.ASCII,
 )
 PREC = {"or": 1, "and": 2, "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3,
@@ -141,7 +145,15 @@ class Parser:
     def type_name(self):
         ty = self.name().text
         if self.here.text == "[":
-            args = self.items("[", self.type_name)
+            def argument():
+                if ty == "Tensor" and self.here.text.isdecimal():
+                    tok = self.take()
+                    return str(integer_value(tok))
+                if ty == "Tensor" and self.here.text == "-":
+                    self.here.error("A tensor dimension can't be negative.")
+                return self.type_name()
+
+            args = self.items("[", argument)
             if not args:
                 self.here.error("Add the type of the items between '[' and ']'.")
             ty += "[" + ",".join(args) + "]"
@@ -359,8 +371,8 @@ class Parser:
             return Node("boolean", Token("1" if tok.text == "true" else "0", tok.line, tok.column))
         if tok.text.startswith('"'):
             return Node("string", self.take())
-        if tok.text.isascii() and tok.text.isdecimal():
-            return Node("integer", self.take())
+        if tok.text[0].isascii() and tok.text[0].isdecimal():
+            return Node("integer" if tok.text.isdecimal() else "decimal", self.take())
         if tok.text in PREC and self.new_line():
             tok.error("Put this operator at the end of the previous line or use parentheses.")
         name = self.name()
@@ -374,8 +386,8 @@ class Parser:
         while True:
             if self.here.text == ".":
                 dot = self.take()
-                if left.kind == "integer" and self.here.text.isdecimal():
-                    dot.error("This version only supports whole numbers. For money, try whole paise.")
+                if left.kind in ("integer", "decimal") and self.here.text[0].isdecimal():
+                    dot.error("Check this decimal. Write one point with digits on both sides, like 3.5.")
                 if not self.here.text.isidentifier() or self.here.text in KEYWORDS:
                     dot.error("Add a function name after the dot. For example, 'value.square()'.")
                 name = self.name()

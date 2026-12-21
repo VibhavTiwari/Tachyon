@@ -50,7 +50,7 @@ class StructureTests(unittest.TestCase):
         self.check_program("[2, 3][0..0].sum()", 0)
 
     def test_slices_share_the_backing_store(self):
-        # Copying 128 words 500 times would exhaust the 384 KiB arena.
+        # Revisit 128 shared words through 500 short-lived views.
         self.check_program(f"""
             let items = {list(range(128))}
             var total = 0

@@ -2,11 +2,13 @@
 
 Arguments arrive in x0..x7 and results in x0. Each value occupies one word.
 Stack slots hold values live across calls. x9..x12 are scratch, x18 is reserved
-by Apple, x26..x27 bound the arena, x28 is the stack floor and x29/x30 form
+by Apple, x24 preserves drop results, x27 anchors the heap, x28 is the stack floor and x29/x30 form
 the frame record. SP stays 16-byte aligned.
 """
 
 from .arm64 import Assembler
+from .ownership import Ownership
+from .drop import SEQUENCE
 from .frontend import COMPARISONS, MIN, integer_value
 
 
@@ -36,16 +38,17 @@ def slots(node):
         # Start, end and step are evaluated once. The body uses the next slot.
         return max(i + slots(child) for i, child in enumerate(args))
     if kind == "for_in":
-        return max(slots(args[0]), 3 + slots(args[1]))
+        return max(slots(args[0]), 4 + slots(args[1]))
     if kind in ("map", "filter", "fold"):
-        # Cursor, remaining length, result. The initial accumulator is
-        # evaluated with the first two slots already occupied.
-        return max(slots(args[0]), 3, 2 + slots(args[1]) if kind == "fold" else 0)
+        # Cursor, remaining length, result, and original sequence owner.
+        # Evaluating a fold initializer must not overwrite the owner.
+        return max(slots(args[0]), 4, 4 + slots(args[1]) if kind == "fold" else 0)
     return max(map(slots, args), default=0)
 
 
-class Function:
-    def __init__(self, name):
+class Function(Ownership):
+    def __init__(self, name, checked=None):
+        super().__init__(checked)
         self.name = name
         self.a = Assembler()
         self.serial = 0
@@ -76,11 +79,15 @@ class Function:
         for i, param in enumerate(params):
             a.str(i, SP, 8 * i)
             env[param.text] = i
+            if self.enabled and self.arguments[self.name][i] >= 0:
+                self.live.append(i)
         self.expr(body, env, len(params), tail=True)
+        self.finish_scope(0)
         if frame:
             a.add_imm(SP, SP, frame)
         a.ldp_post(FP, LR, SP, 16)
         a.ret()
+        self.emit_tables()
         return a
 
     def expr(self, node, env, free, tail=False):
@@ -94,20 +101,37 @@ class Function:
             a.adr(0, tok.text)
         elif kind == "variable":
             a.ldr(0, SP, 8 * env[tok.text])
+            if self.owns(node):
+                if tail and env[tok.text] in self.live:
+                    # Move this final result out of its owner slot. Other
+                    # paths still execute the same cleanup with a null slot.
+                    a.str(ZR, SP, 8 * env[tok.text])
+                else:
+                    a.bl("rt_retain")
         elif kind == "block":
+            marker = len(self.live)
             local = env.copy()
             for i, child in enumerate(args):
                 if child.kind in ("let", "var"):
                     self.expr(child.args[0], local, free)
                     a.str(0, SP, 8 * free)
                     local[child.token.text] = free
+                    if self.owns(child.args[0]):
+                        self.live.append(free)
                     free += 1
                 else:
                     self.expr(child, local, free, tail and i == len(args) - 1)
+                    if i != len(args) - 1 and self.owns(child):
+                        a.bl("rt_drop")
+            self.finish_scope(marker)
             if not args or args[-1].kind in ("let", "var"):
                 a.mov_imm(0, 0)
         elif kind == "assign":
+            if self.update_in_place(tok, args[0], env, free):
+                return
             self.expr(args[0], env, free)
+            if self.owns(args[0]):
+                self.release([env[tok.text]])
             a.str(0, SP, 8 * env[tok.text])
             a.mov_imm(0, 0)
         elif kind in ("for_to", "for_until"):
@@ -127,14 +151,30 @@ class Function:
         elif kind in ("continue", "break"):
             if not self.loop_targets:
                 tok.error(f"Use '{kind}' inside a loop.")
-            advance, done = self.loop_targets[-1]
+            advance, done, marker = self.loop_targets[-1]
+            self.release(self.live[marker:], save=False)
             a.b(advance if kind == "continue" else done)
         elif kind == "pack":
             self.pack(args, env, free)
         elif kind == "read":
-            self.expr(args[0], env, free)
-            a.ldr(9, 0, 8)  # payload address
+            # A direct field read borrows the binding until the load.
+            parent = args[0]
+            borrowed = parent.kind == "variable"
+            if borrowed:
+                a.ldr(0, SP, 8 * env[parent.token.text])
+            else:
+                self.expr(parent, env, free)
+                if self.owns(parent):
+                    a.mov(25, 0)
+            a.ldr(9, 0, 8)
             a.ldr(0, 9, self.offset(9, 8 * int(tok.text)))
+            if self.owns(node):
+                a.bl("rt_retain")
+            if not borrowed and self.owns(parent):
+                a.mov(24, 0)
+                a.mov(0, 25)
+                a.bl("rt_drop")
+                a.mov(0, 24)
         elif kind == "negate":
             self.expr(args[0], env, free)
             a.subs(0, ZR, 0)
@@ -170,19 +210,37 @@ class Function:
             self.operands(args, env, free)
             self.binary(tok.text)
         elif kind in ("call", "native"):
-            # Stage evaluated arguments so nested calls cannot clobber earlier
-            # values. For tail recursion, rebind them together in the same frame.
+            # Every staged argument is an owner until transferred to a
+            # callee or dropped after a native operation borrows it.
+            marker = len(self.live)
             for i, arg in enumerate(args):
-                self.expr(arg, env, free + i)
-                a.str(0, SP, 8 * (free + i))
+                slot = free + i
+                # Native calls may borrow stable locals. No later expression
+                # may overwrite the source while a borrowed input is live.
+                if (kind == "native" and arg.kind == "variable" and
+                        all(x.kind in ("integer", "boolean", "variable", "text")
+                            for x in args[i + 1:])):
+                    a.ldr(0, SP, 8 * env[arg.token.text])
+                else:
+                    self.expr(arg, env, slot)
+                    if self.owns(arg):
+                        self.live.append(slot)
+                a.str(0, SP, 8 * slot)
+            again = kind == "call" and tail and tok.text == self.name
+            if again:
+                self.release(self.live[:marker], save=False)
             for i in range(len(args)):
                 a.ldr(i, SP, 8 * (free + i))
             if kind == "native":
                 a.bl(tok.text)
-            elif tail and tok.text == self.name:
-                a.b(self.loop)
+                self.native_result(node, free)
+                self.finish_scope(marker)
             else:
-                a.bl("fn_" + tok.text)
+                del self.live[marker:]  # user functions take ownership
+                if again:
+                    a.b(self.loop)
+                else:
+                    a.bl("fn_" + tok.text)
         else:
             raise AssertionError(kind)
 
@@ -205,14 +263,19 @@ class Function:
         a.str(9, 0, 8)
         a.str(ZR, 0, 16)
         a.str(0, SP, 8 * free)
+        self.pack_layout(args)
+        if self.enabled:
+            self.live.append(free)
         for i, child in enumerate(args):
             self.expr(child, env, free + 1)
             a.ldr(9, SP, 8 * free)
             a.str(0, 9, self.offset(9, 24 + 8 * i))
         a.ldr(0, SP, 8 * free)
+        if self.enabled:
+            self.live.pop()  # new aggregate moves into the result register
 
     def loop_body(self, body, env, free, advance, done):
-        self.loop_targets.append((advance, done))
+        self.loop_targets.append((advance, done, len(self.live)))
         self.expr(body, env, free)
         self.loop_targets.pop()
 
@@ -263,12 +326,16 @@ class Function:
         width = 1 if packed else 8
         load = a.ldrb if packed else a.ldr
         self.expr(source.args[0] if packed else source, env, free)
+        marker = len(self.live)
+        if self.owns(source.args[0] if packed else source):
+            a.str(0, SP, 8 * (free + 3))
+            self.live.append(free + 3)
         a.ldr(9, 0, 0)
         a.ldr(10, 0, 8)
         a.str(9, SP, remaining)
         a.str(10, SP, cursor)
         if node.kind == "fold":
-            self.expr(node.args[1], env, free + 2)
+            self.expr(node.args[1], env, free + 4)
             a.str(0, SP, state)
         elif node.kind in ("map", "filter"):
             # Capacity is the input length. Filtering can only shorten it.
@@ -281,6 +348,8 @@ class Function:
             a.str(9, 0, 8)
             a.str(ZR, 0, 16)
             a.str(0, SP, state)
+            if self.layout(node) == SEQUENCE:
+                self.set_layout(SEQUENCE)
         a.label(test)
         a.ldr(9, SP, remaining)
         a.cmp(9, ZR)
@@ -295,14 +364,19 @@ class Function:
         if node.kind == "for_in":
             a.str(11, SP, state)
             local = {**env, node.token.text: free + 2}
-            self.loop_body(node.args[1], local, free + 3, test, done)
+            self.loop_body(node.args[1], local, free + 4, test, done)
         elif node.kind == "fold":
-            a.ldr(0, SP, state)
+            if self.enabled and self.arguments[node.token.text][1] >= 0:
+                a.mov(0, 11)
+                a.bl("rt_retain")
+            a.ldr(0, SP, state)  # move the current accumulator
             a.mov(1, 11)
             a.bl("fn_" + node.token.text)
             a.str(0, SP, state)
         else:
             a.mov(0, 11)
+            if self.enabled and self.arguments[node.token.text][0] >= 0:
+                a.bl("rt_retain")
             a.bl("fn_" + node.token.text)
             if node.kind == "filter":
                 a.cmp(0, ZR)
@@ -311,6 +385,8 @@ class Function:
                 a.ldr(10, SP, cursor)
                 a.sub_imm(10, 10, width)
                 load(0, 10)
+                if self.layout(node) == SEQUENCE:
+                    a.bl("rt_retain")
             a.ldr(9, SP, state)
             a.ldr(10, 9)
             a.mov_imm(11, 8)
@@ -325,6 +401,7 @@ class Function:
             a.mov_imm(0, 0)
         else:
             a.ldr(0, SP, state)
+        self.finish_scope(marker)
 
     def operands(self, args, env, free):
         self.expr(args[0], env, free)

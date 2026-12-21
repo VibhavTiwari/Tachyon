@@ -43,17 +43,17 @@ class ByteTests(unittest.TestCase):
         for i, b in enumerate(payload):
             a.mov_imm(2, b)
             a.str(2, 1, i * 8)
-        a.mov(19, 26)
         a.bl("rt_bytes")
-        a.sub(19, 26, 19)
         a.ldr(1, 0, 8)
         a.ldr(0, 1)
         a.bl("rt_print")
-        a.mov(0, 19)
         a.ldp_post(29, 30, 31, 16)
         a.ret()
-        expected = f"{int.from_bytes(payload, 'little')}\n32\n".encode()
-        self.assertEqual(run(a.finish()), (0, expected, b""))
+        expected = f"{int.from_bytes(payload, 'little')}\n0\n".encode()
+        stats = {}
+        self.assertEqual(run(a.finish(), symbols=a.labels, stats=stats), (0, expected, b""))
+        # Payload sizes exclude the allocator's private metadata and padding.
+        self.assertEqual(stats["live_bytes"], 24 + len(payload) * 8 + 24 + len(payload))
 
     def test_checked_reads_and_optional_indexing(self):
         for i, expected in [(-1, 999), (0, 0), (1, 255), (2, 128), (3, 999), (MAX, 999)]:

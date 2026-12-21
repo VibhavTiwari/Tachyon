@@ -88,15 +88,43 @@ This adds 1, 3, 5, 7 and 9 to get 25. Use `to` to include the end and `until` to
 - [collections.ty](examples/collections.ty) looks up a price. For lists and maps, `items[key]` and `items.get(key)` return an option. Match `Some(value)` or `None`. Use `get_or` with a fallback or `at` to stop on a missing value. Map keys and set members can be whole numbers, text or booleans.
 - Arrays keep a fixed length. A slice such as `xs[1 until 3]` shares entries 1 and 2 for a list, array or deque. Packed bytes accept values from 0 to 255. A byte slice widens the selected values into a new `Slice[Int]`.
 - [orders.ty](examples/orders.ty) filters a list of records and totals the paid orders. Tuples group values by position. Enums, `Option` and `Result` support exhaustive matching. [jobs.ty](examples/jobs.ty) uses a set and a min-heap to process jobs in order.
-- [tensor.ty](examples/tensor.ty) multiplies two nonempty rectangular grids of integers. Tensors support two dimensions, checked indexing, addition, multiplication, transposition, reshaping and flattening.
+- [tensor.ty](examples/tensor.ty) multiplies two nonempty rectangular grids of integers. Tensors support arbitrary rank, checked indexing, reshaping, axis permutations, addition, summation and two-dimensional matrix multiplication.
 - Both modes check overflow, zero divisors, bounds, shape, byte values and storage limits. Integer division rounds towards zero. Direct self calls in tail position reuse the current frame. See [sum.ty](examples/sum.ty).
+
+## Memory and ownership
+
+Tachyon requests storage from macOS on demand. The compiler moves owned values and inserts cleanup at scope exits and reassignments, including exits via `break` and `continue`. A function can return a view safely. Shared immutable values use local owner counts similar to Rust’s `Rc`. The final owner releases the value and any children it owns. Published objects are immutable, so the language cannot build a reference cycle. There is no tracing collector, background scan or pause for cycle collection.
+
+The [allocator](tachyon/allocator.py) reuses small slots and returns large allocations directly to the OS. It can cache one idle 16 KiB slab per size class. A replaced list, array, deque or byte buffer can reuse storage for scalar updates when it has a single owner. Other updates can copy data. [ownership.ty](examples/ownership.ty) keeps an old slice alive, replaces a score 100 times and reads a tensor larger than the previous 384 KiB limit.
+
+## Typed tensors
+
+```tachyon
+fn main() {
+    let image: Tensor[Float32, 3, 224, 224] = fill(1.25, [3, 224, 224])
+    print(image.rank())
+    image.at(2, 223, 223)
+}
+```
+
+This prints 3 and 1.25. Use `Tensor[T]` for shapes known at runtime or include dimensions in the type to check a particular shape. Bare `Tensor` still means `Tensor[Int]`. A shape can be an ordinary list, so the rank has no fixed compiler limit. A scalar has rank zero. An axis of length zero gives an empty tensor.
+
+Cells can contain any storable Tachyon value, including booleans, strings and user-defined records. Arithmetic requires compatible numeric types. [typed_tensors.ty](examples/typed_tensors.ty) converts a 3D tensor to Int8 codes and back with an explicit scale.
+
+| Element type | Behaviour |
+| --- | --- |
+| Int8, Int16, Int32, Int64 (Int), UInt8, UInt16, UInt32 | Checked integer operations and conversions |
+| Float8 (E5M2), Float16, BFloat16, Float32, Float64 (Float) | Finite values with rounding to the requested precision |
+| Other storable types | Shape, access, reshape, flatten and permutation |
+
+Tensor cells currently occupy one 64-bit word each. Narrow numeric types control precision and range. They do not yet reduce the storage cost of a tensor. Float output uses up to 15 significant decimal digits. Arithmetic runs on the CPU.
 
 ## Compiler design
 
 1. [The parser](tachyon/frontend.py) builds a syntax tree. [The checker](tachyon/checker.py) checks every definition, including unreachable code. It rejects unknown names, wrong arity and inconsistent branch types.
 2. [Vulcan](tachyon/vulcan.py) propagates constants, simplifies identities, evaluates constant branches and removes unreachable functions. It preserves observable errors, even in unused bindings. The compiler checks the resulting program again.
 3. [The backend](tachyon/backend.py) lowers functions into independent, relocatable [ARM64 sections](tachyon/arm64.py). It reserves a fixed frame for each call and keeps the stack aligned.
-4. [The linker](tachyon/linker.py) lays out the runtime, required collection and tensor routines, functions and UTF-8 strings. It resolves PC-relative references, and constructs a [Mach-O image](tachyon/macho.py) with a local ad-hoc signature. It only links Tachyon sections. The image declares Apple's dyld and libSystem for startup. It imports no external functions. The small [runtime](tachyon/runtime.py) uses Darwin system calls for output and exit. Those calls are platform-specific and may change.
+4. [The linker](tachyon/linker.py) lays out the runtime, required collection and tensor routines, functions and UTF-8 strings. It resolves PC-relative references, and constructs a [Mach-O image](tachyon/macho.py) with a local ad-hoc signature. It only links Tachyon sections. The image declares Apple's dyld and libSystem for startup. It imports no external functions. The small [runtime](tachyon/runtime.py) uses Darwin system calls for mapping memory, releasing it, output and exit. Those calls are platform-specific and may change.
 
 ## Verification
 
@@ -104,6 +132,6 @@ Run `python3 -m unittest discover -v`. The tests check instruction encodings, re
 
 ## Scope and direction
 
-This bootstrap supports up to eight parameters per function, up to 4,080 bytes of frame slots, a 512 KiB stack budget and direct branches within ARM64 encoding ranges. Programs that allocate have a 384 KiB storage area. Objects live until exit. Repeated immutable updates can exhaust that space. Maps and sets currently scan entries linearly. Growing collections can copy their contents. There is no general object-file linker, garbage collector or external dependency. Use this build for small experiments.
+This bootstrap supports up to eight parameters per function, up to 4,080 bytes of frame slots, a 512 KiB stack budget and direct branches within ARM64 encoding ranges. Collection capacity depends on available memory and checked 64-bit sizes. A failed allocation ends the program with a diagnostic. A small slice may keep a large backing buffer alive. Maps and sets currently scan entries linearly. Growing collections can copy their contents. There is no general object-file linker, garbage collector or external dependency. Use this build for small experiments.
 
-The design priorities are readable functional syntax, fast edits, predictable performance and identical safety rules in both modes. Next steps include measurements on real workloads, ownership checks for heap values, isolated workers with supervision, compatible live upgrades, machine-checked contracts and numerical libraries for parallel and ML workloads. Those remain future work. Current tests do not establish formal correctness or performance parity with other compilers.
+The design priorities are readable functional syntax, fast edits, predictable performance and identical safety rules in both modes. Next steps include measurements on real workloads, more static ownership analysis, isolated workers with supervision, compatible live upgrades, machine-checked contracts and numerical libraries for parallel and ML workloads. Those remain future work. Current tests do not establish formal correctness or performance parity with other compilers.

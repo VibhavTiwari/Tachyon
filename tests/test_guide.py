@@ -20,7 +20,11 @@ class GuideTests(unittest.TestCase):
                 image = compile_source(program, release=release)
                 expected = (0, (output + "\n").encode(), b"")
                 limit = 6_000_000 if name == "sum" else 1_000_000
-                self.assertEqual(run(image.code, max_steps=limit), expected)
+                stats = {}
+                result = run(image.code, max_steps=limit, symbols=image.symbols, stats=stats)
+                self.assertEqual(result, expected)
+                self.assertEqual(stats["live_objects"], 0, stats)
+                self.assertEqual(stats["live_bytes"], 0, stats)
                 if APPLE_SILICON:
                     self.assertEqual(native(image.binary), expected)
 
@@ -35,7 +39,7 @@ class GuideTests(unittest.TestCase):
             self.assertEqual([kind for kind, _ in blocks], ["tachyon", "text"], title)
             self.check_output(title, blocks[0][1], blocks[1][1])
             count += 1
-        self.assertGreaterEqual(count, 80)
+        self.assertGreaterEqual(count, 109)
         self.assertEqual(count, text.count(FENCE + "tachyon"))
 
     def test_examples(self):
@@ -43,6 +47,7 @@ class GuideTests(unittest.TestCase):
             "chains": "110", "factorial": "120", "compact": "120", "fold": "930",
             "sum": "5000050000", "tickets": "960", "orders": "300", "gcd": "21",
             "loops": "25\n3\n2\n1", "jobs": "1\n2\n3",
+            "typed_tensors": "9\n22.0", "ownership": "1\n100\n7",
             "collections": "Missing price\nwater\n50", "tensor": "130\n140",
         }
         self.assertEqual(set(answers), {p.stem for p in (ROOT / "examples").glob("*.ty")})

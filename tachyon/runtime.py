@@ -1,23 +1,27 @@
 """Position-independent Darwin/arm64 entry point, allocation, output and errors.
 
-The reserved registers x26 and x27 delimit free collection storage. The call
-stack grows down from the low end of that arena, towards its floor in x28.
+Register x27 anchors print scratch and the heap free lists. The call stack
+grows down from that frame towards its floor in x28.
 Direct Darwin syscalls are a platform-specific bootstrap dependency.
 """
 
+from .allocator import RUNTIME_BYTES, emit_allocator, init_heap
 from .arm64 import Assembler, AssemblyError
 
 
 STACK_BUDGET = 512 * 1024
-ARENA_SIZE = 384 * 1024
 _ERRORS = {
     "err_overflow": (b"The result is out of range. Keep each step between "
                      b"-9223372036854775808 and 9223372036854775807.\n"),
     "err_divzero": b"You can't divide by zero. Check the value after / or %.\n",
     "err_stack": (b"Too many calls are waiting to finish. "
                   b"Check when the function stops calling itself.\n"),
-    "err_arena": (b"Your program used up its 384 KiB of collection storage. "
-                  b"Try creating fewer copies.\n"),
+    "err_arena": (b"There isn't enough memory for this value. "
+                  b"Try a smaller collection or tensor.\n"),
+    "err_free": b"macOS couldn't release this memory block.\n",
+    "err_numeric": b"This number does not fit the chosen numeric type. Try a wider type.\n",
+    "err_quant": (b"Use a positive scale and a whole-number zero point "
+                  b"between -128 and 127.\n"),
     "err_bounds": (b"This index or slice is out of bounds. "
                    b"The first item is at 0. Check the length.\n"),
     "err_missing": b"That key is missing from the map. Check the key or provide a default.\n",
@@ -28,30 +32,24 @@ _ERRORS = {
 }
 
 
-def emit_runtime(a: Assembler, *, print_result=True, use_arena=True) -> None:
-    """Print main's integer, 'bool' or 'text' result, or pass False for no output."""
+def emit_runtime(a: Assembler, *, print_result=True, use_heap=True) -> None:
+    """Print main's result by numeric type ID, True (Int), bool, text, or False (silent)."""
     if a.pos:
         raise AssemblyError("runtime entry must start at byte zero")
     a.label("entry")
-    # Reserve one decimal buffer above the arena. Printing never needs a
-    # temporary frame, even when called from the bottom of the call stack.
-    a.sub_imm(31, 31, 32)
+    # Keep runtime scratch above user frames so allocator calls work even
+    # when a function has used the last byte of its allowed stack.
+    a.sub_imm(31, 31, RUNTIME_BYTES if use_heap else 32)
     a.add_imm(27, 31, 0)
-    if use_arena:
-        # Probe in 4 KiB increments rather than skipping stack guard pages.
-        a.mov_imm(9, ARENA_SIZE // 4096)
-        a.mov_imm(10, 1)
-        a.label("rt_probe")
-        a.sub_imm(31, 31, 4080)
-        a.sub_imm(31, 31, 16)
-        a.str(31, 31)
-        a.subs(9, 9, 10)
-        a.b_cond("ne", "rt_probe")
-    a.add_imm(26, 31, 0)
+    if use_heap:
+        init_heap(a)
     a.mov_imm(9, STACK_BUDGET)
-    a.sub(28, 26, 9)
+    a.sub(28, 27, 9)
     a.bl("fn_main")
-    if print_result == "text":
+    if type(print_result) is int:  # Numeric dtype. True still means signed Int.
+        a.mov_imm(1, print_result)
+        a.bl("rt_num_print")
+    elif print_result == "text":
         a.bl("rt_print_text")
     elif print_result == "bool":
         a.bl("rt_print_bool")
@@ -61,20 +59,8 @@ def emit_runtime(a: Assembler, *, print_result=True, use_arena=True) -> None:
     a.mov_imm(0, 0)
     a.b("rt_terminate")
 
-    # Inputs and outputs use x0. Check available space before adding, so
-    # negative or overflowing sizes cannot wrap around the limit. Both
-    # arena boundaries are word aligned. Allocations last until exit.
-    a.label("rt_alloc")
-    a.sub(16, 27, 26)
-    a.cmp(0, 16)
-    a.b_cond("hi", "err_arena")
-    a.add_imm(16, 0, 7)
-    a.asr(16, 16, 3)
-    a.mov_imm(17, 8)
-    a.mul(16, 16, 17)
-    a.mov(0, 26)
-    a.add(26, 26, 16)
-    a.ret()
+    if use_heap:
+        emit_allocator(a)
 
     # Static text contains a length word followed by UTF-8 including newline.
     a.label("rt_print_text")

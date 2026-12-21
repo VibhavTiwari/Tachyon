@@ -190,7 +190,7 @@ class ValueTests(unittest.TestCase):
                         compile_source(source, release=release)
 
     def test_repeated_byte_iteration_is_allocation_free(self):
-        # Unpacking a list on each pass would fill the arena.
+        # Revisit the same packed bytes and exit before reading a second item.
         self.program("""
             fn main() {
                 let data = bytes([1, 2, 3, 4, 5, 6, 7, 8])
@@ -205,7 +205,7 @@ class ValueTests(unittest.TestCase):
     def test_linker_selects_only_required_libraries(self):
         for release in (False, True):
             scalar = compile_source('fn main() { "hello" }', release=release)
-            self.assertNotIn("rt_probe", scalar.symbols)
+            self.assertNotIn("rt_alloc", scalar.symbols)
             self.assertNotIn("rt_matmul", scalar.symbols)
             self.assertNotIn("rt_heap", scalar.symbols)
             seq = compile_source("fn main() { [1].sum() }", release=release)

@@ -6,6 +6,8 @@ is used more than once by the target instruction sequence.
 from dataclasses import dataclass
 import json
 
+from .tensor_types import contextual, decimal, numeric_binary, numeric_negate, tensor_hints
+from .typesystem import NUMERIC, INTEGERS, PRINTABLE, scalar_output
 from .diagnostics import undefined, wrong_input_count
 from .frontend import Node, integer_value, COMPARISONS
 from .typesystem import (BOOL, BYTES, INT, TEXT, UNIT, BUILTINS, ELEMENTS, SCALARS,
@@ -19,6 +21,8 @@ class Checked:
     strings: dict
     output: object
     results: dict
+    layouts: dict
+    arguments: dict
 
 
 class Checker:
@@ -33,6 +37,8 @@ class Checker:
         self.enums = {}
         self.variants = {}
         self.params = {}
+        self.layouts = {}
+        self.marked = []
         self.serial = 0
         self.active = set()
         self.recursive = set()
@@ -73,11 +79,31 @@ class Checker:
         if result.name == "Option":
             self.src["main"][0].error("This lookup may find nothing. Use 'match' to handle "
                                       "Some(value) and None, or use get_or with a fallback.")
-        if result not in (*SCALARS, UNIT):
+        if result not in (*PRINTABLE, UNIT):
             self.src["main"][0].error(f"Main returns {result}. Return a single value or print the items in a loop.")
         ordered = {key: self.functions[key] for key in self.src}
-        output = {INT: True, TEXT: "text", BOOL: "bool", UNIT: False}[result]
-        return Checked(ordered, self.strings, output, self.types)
+        arguments = {k: tuple(self.layout(typ) for typ in types)
+                     for k, types in self.params.items()}
+        return Checked(ordered, self.strings, scalar_output(result), self.types,
+                       self.layouts, arguments)
+
+    def managed(self, typ):
+        return typ not in (*PRINTABLE, UNIT) and not self.simple_enum(typ)
+
+    def layout(self, typ):
+        """-1 is an immediate or static value. Other layouts own storage."""
+        if not self.managed(typ):
+            return -1
+        if typ.name == "Map" and self.managed(typ.args[1]):
+            return 2
+        if typ.name in (*ELEMENTS, "Tensor") and self.managed(item_type(typ)):
+            return 1
+        return 0
+
+    def mark(self, node, typ):
+        self.marked.append(node)  # Keep node identities stable through lowering.
+        self.layouts[id(node)] = self.layout(typ)
+        return node
 
     def function(self, key):
         if key in self.functions:
@@ -110,7 +136,10 @@ class Checker:
         self.serial += 1
         name = token(at, "$" + str(self.serial))
         steps.append(Node("let", name, (value,)))
-        return Node("variable", name)
+        obj = Node("variable", name)
+        self.layouts[id(obj)] = self.layouts[id(value)]
+        self.marked.append(obj)
+        return obj
 
     def block(self, block, env, depth, *, expected=None, discard=False):
         local = env.copy()
@@ -143,7 +172,7 @@ class Checker:
                 for j, (var, field) in enumerate(zip(args[:-1], typ.args)):
                     if var.token.text != "_":
                         bind(local, var.token, field)
-                        steps.append(Node("let", var.token, (read(t, obj, j),)))
+                        steps.append(Node("let", var.token, (self.mark(read(t, obj, j), field),)))
             elif kind in ("continue", "break"):
                 if depth == 0:
                     t.error(f"Use '{kind}' inside a loop.")
@@ -180,11 +209,28 @@ class Checker:
         return Node("text", token(at, label))
 
     def expr(self, node, env, depth, expected=None, *, discard=False):
+        kind, value = self._expr(node, env, depth, expected, discard=discard)
+        if ((kind in NUMERIC and kind != INT) or
+                (expected is not None and expected != kind and
+                 (kind in NUMERIC or kind.name == "Tensor"))):
+            self.src.preserve.add(id(node))
+        self.mark(value, kind)
+        kind, value = contextual(node.token, kind, value, expected)
+        self.mark(value, kind)
+        if discard and self.managed(kind):
+            # Each discarded branch releases its own final value, including
+            # branches returning different types.
+            return UNIT, Node("block", node.token, (value, Node("unit", node.token)))
+        return kind, value
+
+    def _expr(self, node, env, depth, expected=None, *, discard=False):
         k, t, xs = node.kind, node.token, node.args
 
         def child(n, hint=None):
             return self.expr(n, env, depth, hint)
 
+        if k == "decimal":
+            return decimal(t)
         if k == "integer":
             integer_value(t)
             return INT, node
@@ -204,11 +250,15 @@ class Checker:
             return self.block(node, env, depth, expected=expected, discard=discard)
         if k in ("negate", "not"):
             kind, operand = child(xs[0])
+            if k == "negate" and kind in NUMERIC and kind != INT:
+                return numeric_negate(t, kind, operand)
             require(kind, INT if k == "negate" else BOOL, t)
             return kind, Node(k, t, (operand,))
         if k == "binary":
             a, left = child(xs[0])
-            b, right = child(xs[1], a)
+            b, right = child(xs[1], None if a in NUMERIC else a)
+            if a in NUMERIC and b in NUMERIC and (a != INT or b != INT):
+                return numeric_binary(t, a, left, b, right)
             if t.text in ("==", "!=") and (a in SCALARS or self.simple_enum(a)):
                 require(b, a, xs[1].token)
             else:
@@ -315,7 +365,7 @@ class Checker:
             if key in replacements:
                 values.append(replacements[key])
             elif base is not None:
-                values.append(read(at, base, j))
+                values.append(self.mark(read(at, base, j), fields[key]))
             else:
                 at.error(f"Give '{key}' a value when creating {at.text}.")
         steps.append(pack(at, values))
@@ -392,7 +442,7 @@ class Checker:
                     key = tag.token.text
                 elif typ == BOOL and key in ("true", "false"):
                     tag = integer(pattern, int(key == "true"))
-                elif typ == INT and key.lstrip("-").isdecimal():
+                elif typ in INTEGERS and key.lstrip("-").isdecimal():
                     number = integer_value(pattern)
                     key = str(number)
                     tag = integer(pattern, number)
@@ -405,7 +455,7 @@ class Checker:
             for j, (var, field) in enumerate(zip(arm.args[:-1], choices), 1):
                 if var.token.text != "_":
                     bind(scope, var.token, field)
-                    pre.append(Node("let", var.token, (read(pattern, obj, j),)))
+                    pre.append(Node("let", var.token, (self.mark(read(pattern, obj, j), field),)))
             k, body = self.expr(arm.args[-1], scope, depth, expected or result, discard=discard)
             if not discard and result and k != result:
                 pattern.error(f"The earlier case returns {result}. This one returns {k}. Make them agree.")
@@ -482,7 +532,7 @@ class Checker:
             xs = xs[1:]
         # An explicit result type supplies missing information in e.g.
         # set([]), Ok([]), Some(None), and enum cases with empty payloads.
-        hints = ()
+        hints = tensor_hints(name, xs, expected)
         if owner or name in self.variants:
             hints = self.enums[owner or self.variants[name]].get(name, ())
         elif expected and name in ("Ok", "Err", "Some"):

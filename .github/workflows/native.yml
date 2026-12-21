@@ -30,4 +30,10 @@ jobs:
             python3 -m tachyon examples/tensor.ty --"$mode" -o tensor --stats
             /usr/bin/codesign --verify --strict tensor
             test "$(./tensor)" = "$(printf '130\n140')"
+            python3 -m tachyon examples/typed_tensors.ty --"$mode" -o typed --stats
+            /usr/bin/codesign --verify --strict typed
+            test "$(./typed)" = "$(printf '9\n22.0')"
+            python3 -m tachyon examples/ownership.ty --"$mode" -o ownership --stats
+            /usr/bin/codesign --verify --strict ownership
+            test "$(./ownership)" = "$(printf '1\n100\n7')"
           done

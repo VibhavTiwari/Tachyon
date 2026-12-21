@@ -6,8 +6,10 @@ No user-supplied name is passed to the assembler as an unchecked label.
 """
 
 from .frontend import Node
+from .tensor_types import tensor_call
+from .numeric import DTYPE
 from .typesystem import (
-    BOOL, BYTES, ELEMENTS, INT, SCALARS, SEQUENCES, TENSOR, TEXT, UNIT,
+    BOOL, BYTES, ELEMENTS, INT, NUMERIC, SCALARS, SEQUENCES, TEXT, UNIT,
     inputs, integer, item_type, native, pack, require, token, ty,
 )
 
@@ -17,20 +19,6 @@ _CONSTRUCTORS = {
     "bytes": "Bytes", "heap": "Heap", "set": "Set",
 }
 _PRINTERS = {INT: "print", BOOL: "print_bool", TEXT: "print_text"}
-_INT_LIST = ty("List", INT)
-# Fixed signatures are intentionally separate from operations whose result
-# type depends on the collection's keys, values or elements.
-_TENSORS = {
-    "tensor": ((ty("List", _INT_LIST),), TENSOR, "tensor"),
-    "reshape": ((_INT_LIST, INT, INT), TENSOR, "reshape"),
-    "matmul": ((TENSOR, TENSOR), TENSOR, "matmul"),
-    "add": ((TENSOR, TENSOR), TENSOR, "tensor_add"),
-    "tensor_add": ((TENSOR, TENSOR), TENSOR, "tensor_add"),
-    "rows": ((TENSOR,), INT, "rows"),
-    "cols": ((TENSOR,), INT, "cols"),
-    "transpose": ((TENSOR,), TENSOR, "transpose"),
-    "flatten": ((TENSOR,), _INT_LIST, "flatten"),
-}
 _ARITIES = {
     "print": 1, "len": 1, "sum": 1, "first": 1, "front": 1, "peek": 1,
     "last": 1, "back": 1, "pop": 1, "pop_back": 1, "pop_front": 1,
@@ -89,24 +77,14 @@ def library(at, values, temp):
     name = at.text
     if name in _CONSTRUCTORS:
         return _convert(at, values)
-    if name not in _ARITIES and name not in _TENSORS:
+    result = tensor_call(at, values)
+    if result is not None:
+        return result
+    if name not in _ARITIES:
         return None
 
     nodes = tuple(node for _, node in values)
     types = tuple(t for t, _ in values)
-    if name in _TENSORS:
-        params, result, label = _TENSORS[name]
-        inputs(at, values, len(params))
-        for actual, expected in zip(types, params):
-            require(actual, expected, at)
-        return result, native(at, label, *nodes)
-
-    if name == "at" and types and types[0] == TENSOR:
-        inputs(at, values, 3)
-        require(types[1], INT, at)
-        require(types[2], INT, at)
-        return INT, native(at, "at", *nodes)
-
     inputs(at, values, _ARITIES[name])
     src = types[0]
     domain = src.name
@@ -116,15 +94,19 @@ def library(at, values, temp):
     prefix = "byte_" if src == BYTES else ""
 
     if name == "print":
+        if src in NUMERIC and src != INT:
+            return UNIT, native(at, "num_print", nodes[0], integer(at, DTYPE[src.name]))
         if src not in _PRINTERS:
-            at.error(f"Print a whole number, a string or a boolean. You gave it {src}.")
+            at.error(f"Print a number, a string or a boolean. You gave it {src}.")
         return UNIT, native(at, _PRINTERS[src], *nodes)
 
     if name == "len" and (elements or mapping or domain in ("Tuple", "Tensor")):
         return INT, native(at, "len", *nodes)
-    if name == "sum" and (elements or src == TENSOR):
-        if elements:
-            require(item_type(src), INT, at)
+    if name == "sum" and elements:
+        item = item_type(src)
+        if item in NUMERIC and item != INT:
+            return item, native(at, "tensor_sum", nodes[0], integer(at, DTYPE[item.name]))
+        require(item, INT, at)
         return INT, native(at, prefix + "sum", *nodes)
 
     if name in ("get", "get_or", "at") and (sequence or mapping):

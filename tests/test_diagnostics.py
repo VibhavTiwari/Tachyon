@@ -44,7 +44,7 @@ class DiagnosticTests(unittest.TestCase):
             ("fn main() { add(3 4) }", "Add a comma"),
             ("fn main() { if 2 = 2 { 1 } else { 0 } }", "Use '=='"),
             ("fn main() { if 3 > 2 { 1 } }", "needs an 'else'"),
-            ("fn main() { 3.5 }", "whole numbers"),
+            ("fn main() { 3.5.2 }", "Check this decimal"),
             ("fn main() { for i in 1..=5 { i } }", "1 to 5"),
             ("fn main() { let x = 2 }", "block needs a result"),
             ("fn main() { 5. }", "after the dot"),

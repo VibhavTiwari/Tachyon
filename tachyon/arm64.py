@@ -217,3 +217,44 @@ class Assembler:
         if rt == rt2:
             raise AssemblyError("LDP destinations must be different")
         self._pair(0xA8C00000, rt, rt2, rn, offset)
+
+    # Scalar binary64 instructions. D and X operands share register numbers
+    # but reside in separate register banks.
+    def _two(self, base, rd, rn):
+        self._word(base | (_reg(rn) << 5) | _reg(rd))
+
+    def fmov_dx(self, dd, xn):
+        self._two(0x9E670000, dd, xn)
+
+    def fmov_xd(self, xd, dn):
+        self._two(0x9E660000, xd, dn)
+
+    def scvtf(self, dd, xn):
+        self._two(0x9E620000, dd, xn)
+
+    def fcvtzs(self, xd, dn):
+        self._two(0x9E780000, xd, dn)
+
+    def fcvtns(self, xd, dn):
+        self._two(0x9E600000, xd, dn)
+
+    def fneg(self, dd, dn):
+        self._two(0x1E614000, dd, dn)
+
+    def fabs(self, dd, dn):
+        self._two(0x1E60C000, dd, dn)
+
+    def fadd(self, dd, dn, dm):
+        self._three(0x1E602800, dd, dn, dm)
+
+    def fsub(self, dd, dn, dm):
+        self._three(0x1E603800, dd, dn, dm)
+
+    def fmul(self, dd, dn, dm):
+        self._three(0x1E600800, dd, dn, dm)
+
+    def fdiv(self, dd, dn, dm):
+        self._three(0x1E601800, dd, dn, dm)
+
+    def fcmp(self, dn, dm):
+        self._three(0x1E602000, 0, dn, dm)

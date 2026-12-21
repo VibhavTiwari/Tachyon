@@ -6,6 +6,7 @@ does not load Mach-O files, check their signatures or model the Darwin kernel.
 Unsupported instructions and out-of-range accesses must fail loudly.
 """
 
+from bisect import bisect_right, insort
 from struct import unpack_from
 
 
@@ -19,10 +20,38 @@ def _signed(value, bits=64):
     return (value ^ sign) - sign
 
 
-def run(code: bytes, max_steps=1_000_000, *, write_limit=None, interrupt_once=False):
-    """Return (exit status, stdout, stderr), optionally simulating short writes and EINTR."""
+def run(code: bytes, max_steps=1_000_000, *, write_limit=None, interrupt_once=False,
+        heap_limit=None, stats=None, symbols=None):
+    """Return (exit status, stdout, stderr), optionally recording heap usage.
+
+    Passing compiler symbols also audits allocations. Every user access must
+    stay inside a live block or its ownership header, even if the underlying
+    slab is still mapped. Only allocator internals may access spare slots.
+    """
     if write_limit is not None and write_limit < 1:
         raise ValueError("write_limit must be positive")
+    if heap_limit is not None and heap_limit < 0:
+        raise ValueError("heap_limit must be nonnegative")
+    # Anonymous mappings read as zero until a page is touched. Keep guard
+    # gaps between regions and never recycle virtual addresses in the model.
+    page_size = 16384
+    next_address = 0x400000000
+    starts, regions = [], {}
+    if stats is None:
+        stats = {}
+    stats.update(maps=0, unmaps=0, mapped_bytes=0, peak_mapped_bytes=0)
+    trace = symbols is not None and "rt_alloc_ready" in symbols
+    if symbols is not None:
+        stats.update(allocations=0, frees=0, live_objects=0, peak_live_objects=0,
+                     live_bytes=0, peak_live_bytes=0)
+    if trace:
+        request_pc = symbols["rt_alloc"]
+        alloc_pc = symbols["rt_alloc_ready"]
+        free_pc = symbols["rt_free"]
+        allocator_end = symbols["rt_allocator_end"]
+        live, pointers = {}, []
+        requested = 0
+    fp = [0] * 32
     stack = bytearray(1024 * 1024)
     streams = {1: bytearray(), 2: bytearray()}
     x = [0] * 32  # Slot 31 is the zero register. SP is stored separately.
@@ -32,6 +61,31 @@ def run(code: bytes, max_steps=1_000_000, *, write_limit=None, interrupt_once=Fa
     def memory(addr, size, value=None):
         if value is None and _BASE <= addr and addr + size <= _BASE + len(code):
             return code[addr - _BASE:addr - _BASE + size]
+        if addr >= 0x400000000:
+            if trace and not request_pc <= at < allocator_end:
+                # Include the compiler's four ownership words preceding a
+                # payload, excluding internal slot headers and padding.
+                block = bisect_right(pointers, addr + 32) - 1
+                if block < 0 or addr + size > pointers[block] + live[pointers[block]]:
+                    raise AssertionError(
+                        f"heap access outside a live value at {addr:#x} (code {at:#x})")
+            index = bisect_right(starts, addr) - 1
+            if index < 0:
+                raise AssertionError(f"unmapped heap address {addr:#x}")
+            region = starts[index]
+            length, pages = regions[region]
+            if addr + size > region + length:
+                raise AssertionError(f"invalid {size}-byte heap access at {addr:#x}")
+            number, offset = divmod(addr - region, page_size)
+            if offset + size > page_size:
+                raise AssertionError(f"unaligned cross-page access at {addr:#x}")
+            if number not in pages:
+                pages[number] = bytearray(page_size)
+            page = pages[number]
+            if value is None:
+                return page[offset:offset + size]
+            page[offset:offset + size] = value.to_bytes(8, "little")[:size]
+            return
         start = addr - (_TOP - len(stack))
         if start < 0 or start + size > len(stack):
             raise AssertionError(f"invalid {size}-byte access at {addr:#x}")
@@ -43,6 +97,27 @@ def run(code: bytes, max_steps=1_000_000, *, write_limit=None, interrupt_once=Fa
         at = pc - _BASE
         if at < 0 or at + 4 > len(code) or at % 4:
             raise AssertionError(f"invalid instruction address {pc:#x}")
+        if trace and at == request_pc:
+            requested = x[0]
+        elif trace and at in (alloc_pc, free_pc):
+            if at == alloc_pc:
+                if x[0] in live:
+                    raise AssertionError(f"allocation overlaps live block {x[0]:#x}")
+                if x[0] % 16:
+                    raise AssertionError("misaligned allocation")
+                insort(pointers, x[0])
+                live[x[0]] = requested
+                stats["live_bytes"] += requested
+                stats["peak_live_bytes"] = max(stats["peak_live_bytes"], stats["live_bytes"])
+                stats["allocations"] += 1
+                stats["peak_live_objects"] = max(stats["peak_live_objects"], len(live))
+            else:
+                if x[0] not in live:
+                    raise AssertionError(f"free of unknown block {x[0]:#x}")
+                del pointers[bisect_right(pointers, x[0]) - 1]
+                stats["live_bytes"] -= live.pop(x[0])
+                stats["frees"] += 1
+            stats["live_objects"] = len(live)
         w, = unpack_from("<I", code, at)
         here, pc = pc, pc + 4
         rd, rn, rm, ra = w & 31, (w >> 5) & 31, (w >> 16) & 31, (w >> 10) & 31
@@ -127,9 +202,34 @@ def run(code: bytes, max_steps=1_000_000, *, write_limit=None, interrupt_once=Fa
         elif w == 0xD4001001:  # Darwin SVC #0x80
             if x[16] == 1:
                 return x[0] & 255, bytes(streams[1]), bytes(streams[2])
-            if x[16] != 4 or x[0] not in streams:
+            if x[16] == 197:  # Darwin mmap
+                if x[0] or x[2:6] != [3, 0x1002, _MASK, 0] or not x[1]:
+                    raise AssertionError(f"invalid anonymous mapping arguments {x[:6]}")
+                length = (x[1] + page_size - 1) & -page_size
+                total = stats["mapped_bytes"] + length
+                if ((heap_limit is not None and total > heap_limit)
+                        or next_address + length >= 1 << 47):
+                    x[0], c = 12, True  # ENOMEM
+                else:
+                    x[0], c = next_address, False
+                    starts.append(next_address)
+                    regions[next_address] = (length, {})
+                    next_address += length + page_size
+                    stats["maps"] += 1
+                    stats["mapped_bytes"] = total
+                    stats["peak_mapped_bytes"] = max(stats["peak_mapped_bytes"], total)
+            elif x[16] == 73:  # Darwin munmap
+                length = (x[1] + page_size - 1) & -page_size
+                if x[0] not in regions or regions[x[0]][0] != length:
+                    raise AssertionError(f"invalid munmap {x[:2]}")
+                del regions[x[0]]
+                starts.remove(x[0])
+                x[0], x[1], c = 0, 0, False
+                stats["unmaps"] += 1
+                stats["mapped_bytes"] -= length
+            elif x[16] != 4 or x[0] not in streams:
                 raise AssertionError(f"unsupported syscall {x[16]} with argument {x[0]}")
-            if interrupt_once:
+            elif interrupt_once:
                 x[0], c, interrupt_once = 4, True, False
             else:
                 size = x[2] if write_limit is None else min(x[2], write_limit)
@@ -137,6 +237,11 @@ def run(code: bytes, max_steps=1_000_000, *, write_limit=None, interrupt_once=Fa
                 x[0], c = size, False
             x[1] = 0
         else:
-            raise AssertionError(f"unsupported A64 word {w:#010x} at offset {at:#x}")
+            from .float_emulator import decode_float
+            result = decode_float(w, x, fp, memory, sp)
+            if isinstance(result, tuple):
+                n, z, c, v = result
+            elif not result:
+                raise AssertionError(f"unsupported A64 word {w:#010x} at offset {at:#x}")
         x[31] = 0
     raise AssertionError(f"instruction budget of {max_steps} exceeded")

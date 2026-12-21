@@ -13,7 +13,7 @@ def compile_source(source: str, *, release: bool = False) -> Image:
         if release:
             functions = optimise(functions)
             checked = check(functions, results=checked.results)
-        sections = (Function(key).lower(params, body)
+        sections = (Function(key, checked).lower(params, body)
                     for key, (_, params, body) in checked.functions.items())
         return link(sections, print_result=checked.output, strings=checked.strings)
     except RecursionError as error:

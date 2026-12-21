@@ -1,0 +1,10 @@
+// Two groups of two rows. Each row holds two measurements.
+fn main() {
+    let data: Tensor[Float32, 2, 2, 2] = tensor([
+        [[1.0, 1.5], [2.0, 2.5]],
+        [[3.0, 3.5], [4.0, 4.5]]
+    ])
+    let codes = data.quantize(0.5)
+    print(codes.at(1, 1, 1))
+    codes.dequantize(0.5).sum()
+}

@@ -1,0 +1,12 @@
+// The slice keeps the first version alive. Later updates can reuse a buffer.
+fn main() {
+    var scores = [1, 2, 3]
+    let first_two = scores[0 until 2]
+    for n in 1 to 100 {
+        scores = scores.update(0, n)
+    }
+    print(first_two.first())
+    print(scores.first())
+    let large = fill(7, [100000])
+    large.at(99999)
+}

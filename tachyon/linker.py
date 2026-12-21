@@ -6,7 +6,10 @@ import struct
 from .arm64 import Assembler
 from .containers import emit_containers
 from .macho import build_executable
-from .tensors import emit_tensors
+from .tensors import emit_tensors, TENSOR_LABELS
+from .numeric import emit_numeric
+from .quantization import emit_quantization, QUANT_LABELS
+from .drop import emit_drop
 from .runtime import emit_runtime
 
 
@@ -17,8 +20,7 @@ class Image:
     symbols: dict[str, int]
 
 
-_TENSORS = {"rt_tensor", "rt_reshape", "rt_rows", "rt_cols", "rt_at",
-            "rt_flatten", "rt_matmul", "rt_transpose", "rt_tensor_add"}
+_DROP = {"rt_adopt", "rt_retain", "rt_drop"}
 
 
 def link(sections, *, print_result=True, strings=None):
@@ -26,11 +28,19 @@ def link(sections, *, print_result=True, strings=None):
     helpers = {name for section in sections for name in section.references()
                if name.startswith("rt_") and not name.startswith("rt_print")}
     layout = Assembler()
-    emit_runtime(layout, print_result=print_result, use_arena=bool(helpers))
-    if helpers - _TENSORS - {"rt_alloc"}:
+    numeric = {label for label in helpers if label.startswith("rt_num_")}
+    tensors = helpers & (TENSOR_LABELS | QUANT_LABELS)
+    emit_runtime(layout, print_result=print_result, use_heap=bool(helpers - numeric))
+    if helpers & _DROP:
+        emit_drop(layout)
+    if helpers - tensors - _DROP - numeric - {"rt_alloc"}:
         emit_containers(layout)
-    if helpers & _TENSORS:
+    if numeric or tensors or type(print_result) is int:
+        emit_numeric(layout)
+    if tensors:
         emit_tensors(layout)
+    if helpers & QUANT_LABELS:
+        emit_quantization(layout)
     for section in sections:
         layout.append_section(section)
     # Intern identical strings. Only literals can create a String today, so

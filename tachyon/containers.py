@@ -1,9 +1,9 @@
-"""ARM64 collection operations on immutable, arena-owned values.
+"""ARM64 collection operations on immutable, heap-allocated values.
 
 A header contains three words: logical length, address of data, reserved (0).
 A map entry spans two words (key then value). Bytes stores one unsigned byte
 per item. Every other slot spans one word. Views share their source's storage
-for the lifetime of the program. Only fresh objects are ever written to.
+until their last owner releases it. These primitives write only fresh objects.
 
 Inputs arrive in x0..x2 and results leave in x0. These routines use x3..x14
 as scratch. rt_alloc rounds up the byte count in x0 and preserves

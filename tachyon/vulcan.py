@@ -20,7 +20,7 @@ def _literal(token, value):
     return Node(kind, Token(str(int(value)), token.line, token.column))
 
 
-def _binary(token, left, right):
+def _binary(token, left, right, *, typed=False):
     op = token.text
     a = int(left.token.text) if left.kind == "integer" else None
     b = int(right.token.text) if right.kind == "integer" else None
@@ -38,6 +38,10 @@ def _binary(token, left, right):
         if MIN <= value <= MAX:
             return _literal(token, value)
 
+    # A mixed-width operation may widen a value even in x + 0. Adding
+    # positive zero can also change the sign bit of negative floating zero.
+    if typed:
+        return Node("binary", token, (left, right))
     # Never discard a nonconstant operand, even in 0 * expr or expr % 1.
     if (op in ("+", "-") and b == 0) or (op in ("*", "/") and b == 1):
         return left
@@ -46,8 +50,10 @@ def _binary(token, left, right):
     return Node("binary", token, (left, right))
 
 
-def _needs_context(node):
+def _needs_context(node, reserved):
     """An else branch may infer a type from the first branch on rechecking."""
+    if id(node) in reserved:
+        return True
     if node.kind in ("map", "list") and not node.args:
         return True
     if (node.kind == "call" and not node.args
@@ -55,7 +61,7 @@ def _needs_context(node):
         return True
     if node.kind in ("call", "variable") and node.token.text in ("None", "Ok", "Err"):
         return True
-    return any(_needs_context(child) for child in node.args)
+    return any(_needs_context(child, reserved) for child in node.args)
 
 
 def _fold(node, constants, reserved, *, keep_block=False):
@@ -111,7 +117,7 @@ def _fold(node, constants, reserved, *, keep_block=False):
         if test.kind == "boolean" and test.token.text == "1":
             return _fold(args[1], constants, reserved)
         no = _fold(args[2], constants, reserved)
-        if test.kind == "boolean" and not _needs_context(no):
+        if test.kind == "boolean" and not _needs_context(args[2], reserved):
             return no
         yes = _fold(args[1], constants, reserved)
         return Node(kind, token, (test, yes, no))
@@ -131,7 +137,8 @@ def _fold(node, constants, reserved, *, keep_block=False):
                 return _fold(args[1], constants, reserved)
             # Even when the right side is a constant the left side may trap.
             return Node(kind, token, (left, _fold(args[1], constants, reserved)))
-        return _binary(token, left, _fold(args[1], constants, reserved))
+        typed = any(id(x) in reserved for x in args)
+        return _binary(token, left, _fold(args[1], constants, reserved), typed=typed)
     # Leave calls, allocations, indexing, mutation and control flow in place.
     # Only fold their input expressions. In particular, never copy a list or
     # record literal to multiple use sites or drop an unused checked access.
@@ -146,6 +153,10 @@ def optimise(functions):
     live = {}
     # A variable token can name a callback or the type in Status.Paid.
     reserved = set(functions) | set(getattr(functions, "declarations", ()))
+    # A typed binding may convert the assigned value or trap, even if its
+    # source was a plain integer. Keep such bindings in their original scope.
+    reserved.update(t.text for t in getattr(functions, "annotations", ()))
+    reserved.update(getattr(functions, "preserve", ()))
     while pending:
         key = pending.pop()
         if key in live:
