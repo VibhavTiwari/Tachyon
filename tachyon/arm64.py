@@ -54,6 +54,10 @@ class Assembler:
     def pos(self):
         return len(self._buf)
 
+    def references(self):
+        """Names needed by this section before its layout is final."""
+        return {name for _, name, _, _ in self._fixups}
+
     def _word(self, value):
         self._buf.extend(struct.pack("<I", value))
 
@@ -192,6 +196,9 @@ class Assembler:
 
     def str(self, rt, rn, offset=0):
         self._imm12(0xF9000000, rt, rn, _scaled(offset, 0, 32760))
+
+    def ldrb(self, rt, rn, offset=0):
+        self._imm12(0x39400000, rt, rn, offset)
 
     def strb(self, rt, rn, offset=0):
         self._imm12(0x39000000, rt, rn, offset)

@@ -9,11 +9,12 @@ from .vulcan import optimise
 def compile_source(source: str, *, release: bool = False) -> Image:
     try:
         functions = Parser(source).program()
-        check(functions)
+        checked = check(functions)
         if release:
             functions = optimise(functions)
-            check(functions)
-        return link(Function(key).lower(params, body)
-                    for key, (_, params, body) in functions.items())
+            checked = check(functions, results=checked.results)
+        sections = (Function(key).lower(params, body)
+                    for key, (_, params, body) in checked.functions.items())
+        return link(sections, print_result=checked.output, strings=checked.strings)
     except RecursionError as error:
         raise CompileError("This expression is too deeply nested. Split it into smaller steps.") from error

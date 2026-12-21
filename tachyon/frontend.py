@@ -1,9 +1,10 @@
-"""Parser and static checks shared by the development and production builds."""
+"""Source tokens and syntax trees shared by development and production builds."""
 
 from dataclasses import dataclass
+import json
 import re
 
-from .diagnostics import CompileError, undefined, wrong_input_count
+from .diagnostics import CompileError
 
 
 @dataclass(frozen=True)
@@ -23,20 +24,48 @@ class Node:
     args: tuple = ()
 
 
-PATTERN = re.compile(r"\s+|//[^\n]*|[A-Za-z_]\w*|[0-9]+|==|!=|>=|<=|.", re.ASCII)
-PREC = {"==": 1, "!=": 1, "<": 1, "<=": 1, ">": 1, ">=": 1,
-        "+": 2, "-": 2, "*": 3, "/": 3, "%": 3}
-PREFIX = 4
+class Program(dict):
+    """Function table plus type declarations and optional source annotations."""
+
+    def __init__(self):
+        super().__init__()
+        self.declarations = {}
+        self.records = {}
+        self.enums = {}
+        self.annotations = {}
+
+
+PATTERN = re.compile(
+    r'\s+|//[^\n]*|"(?:[^"\\\n]|\\[^\n])*"|[A-Za-z_]\w*|[0-9]+|'
+    r'==|!=|>=|<=|->|=>|\.\.|.', re.ASCII,
+)
+PREC = {"or": 1, "and": 2, "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3,
+        "+": 4, "-": 4, "*": 5, "/": 5, "%": 5}
+PREFIX = 6
+KEYWORDS = {"fn", "let", "var", "if", "else", "for", "while", "in", "continue", "break",
+            "true", "false", "not", "and", "or", "type", "enum", "match"}
+CLOSING = {"(": ")", "[": "]", "{": "}"}
+# A continued expression must not consume the next statement or leave its block.
+BOUNDARY = {"}", ")", "]", ";", "<end>", "let", "var", "for", "while", "continue",
+            "break", "else", "fn", "type", "enum"}
 
 
 def lex(source):
     line, col = 1, 1
     for match in PATTERN.finditer(source):
         word = match.group()
-        if word == "|":
-            Token(word, line, col).error("Use 'f(x)' or 'x.f()' to call a function.")
         if not word.isspace() and not word.startswith("//"):
-            yield Token(word, line, col)
+            tok = Token(word, line, col)
+            if word == "|":
+                tok.error("Use 'f(x)' or 'x.f()' to call a function.")
+            if word == '"':
+                tok.error("Close this string with a double quote on the same line.")
+            if word.startswith('"'):
+                try:
+                    json.loads(word).encode("utf-8")
+                except ValueError:
+                    tok.error("Check the backslashes and special characters in this string.")
+            yield tok
         if "\n" in word:
             line += word.count("\n")
             col = len(word.rsplit("\n", 1)[1]) + 1
@@ -50,14 +79,13 @@ class Parser:
         self.tokens = iter(lex(source))
         self.here = next(self.tokens)
         self.last_line = 0
+        self.tree = Program()
 
     def take(self, expected=None):
         tok = self.here
         if expected is not None and tok.text != expected:
             if expected == "fn":
                 tok.error("Start each function with 'fn'. For example, 'fn main() { 42 }'.")
-            if expected == "else":
-                tok.error("This 'if' needs an 'else'. What should happen if the condition is false?")
             if expected == "=":
                 tok.error("Use '=' to give a name a value. For example, 'let price = 100'.")
             if expected == "{" and tok.text == "=":
@@ -73,137 +101,306 @@ class Parser:
         self.here = next(self.tokens)
         return tok
 
+    def accept(self, word):
+        if self.here.text == word:
+            return self.take()
+        return None
+
+    def new_line(self):
+        return self.here.line > self.last_line
+
     def name(self):
         tok = self.take()
-        if tok.text in ("fn", "if", "else", "let"):
+        if tok.text in KEYWORDS:
             tok.error(f"'{tok.text}' is part of the language. Pick a different name.")
         if not tok.text.isascii() or not tok.text.isidentifier():
             tok.error("Use a name like 'price' or 'ticket_count' here.")
         return tok
 
-    def close(self, opening, expected):
-        if self.here.text != expected:
+    def close(self, opening):
+        expected = CLOSING[opening.text]
+        if not self.accept(expected):
             opening.error(f"This '{opening.text}' has no matching '{expected}'. "
                           f"Add '{expected}' to close it.")
-        self.take()
 
-    def arguments(self, read):
-        opening = self.take("(")
+    def items(self, start, read, *, lines=False):
+        """Read a delimited, comma-separated sequence. Declarations also allow newlines."""
+        opening = self.take(start)
         items = []
-        if self.here.text != ")":
-            if self.here.text in ("}", "{", "<end>"):
-                self.close(opening, ")")
+        while self.here.text not in BOUNDARY:
             items.append(read())
-            while self.here.text == ",":
-                comma = self.take()
-                if self.here.text in (")", "}", ",", "<end>"):
-                    comma.error("Add an input after this comma or remove the comma.")
-                items.append(read())
-            if self.here.text.isidentifier() or self.here.text.isdecimal():
-                self.here.error("Add a comma before this input.")
-        self.close(opening, ")")
+            if not self.accept(",") and not (lines and self.new_line()):
+                if self.here.text not in BOUNDARY and (
+                    self.here.text.isidentifier() or self.here.text.isdecimal()
+                ):
+                    self.here.error("Add a comma before this input.")
+                break
+        self.close(opening)
         return tuple(items)
 
+    def type_name(self):
+        ty = self.name().text
+        if self.here.text == "[":
+            args = self.items("[", self.type_name)
+            if not args:
+                self.here.error("Add the type of the items between '[' and ']'.")
+            ty += "[" + ",".join(args) + "]"
+        return ty
+
+    def parameter(self):
+        name = self.name()
+        if self.accept(":"):
+            self.tree.annotations[name] = self.type_name()
+        return name
+
+    def declaration(self):
+        record = self.take().text == "type"
+        name = self.name()
+        if name.text in self.tree.declarations:
+            name.error(f"You already defined the type '{name.text}'.")
+        self.tree.declarations[name.text] = name
+        fields = {}
+
+        def field():
+            item = self.name()
+            if item.text in fields:
+                item.error(f"You already used '{item.text}' in {name.text}.")
+            if record:
+                self.take(":")
+                fields[item.text] = self.type_name()
+            else:
+                fields[item.text] = self.items("(", self.type_name) if self.here.text == "(" else ()
+
+        self.items("{", field, lines=True)
+        if not fields:
+            name.error("Give this type at least one field or choice.")
+        table = self.tree.records if record else self.tree.enums
+        table[name.text] = fields
+
     def program(self):
-        functions = {}
         while self.here.text != "<end>":
+            if self.here.text in ("type", "enum"):
+                self.declaration()
+                continue
             self.take("fn")
             name = self.name()
-            if name.text in functions:
-                first = functions[name.text][0]
+            if name.text in self.tree:
+                first = self.tree[name.text][0]
                 name.error(f"You already defined '{name.text}' on line {first.line}. "
                            "Rename one of the functions.")
-            params = self.arguments(self.name)
-            functions[name.text] = (name, params, self.block())
-        if "main" not in functions:
+            params = self.items("(", self.parameter)
+            if self.accept("->"):
+                self.tree.annotations[name] = self.type_name()
+            self.tree[name.text] = (name, params, self.block())
+        if "main" not in self.tree:
             self.here.error("There's no 'main' function. Add 'fn main() { 42 }' to get started.")
-        if functions["main"][1]:
-            functions["main"][0].error("Remove the inputs from 'main'. Start with 'fn main()'.")
-        return functions
+        if self.tree["main"][1]:
+            self.tree["main"][0].error("Remove the inputs from 'main'. Start with 'fn main()'.")
+        return self.tree
 
     def block(self):
         opening = self.take("{")
-        bindings = []
-        while self.here.text == "let":
-            self.take()
-            var = self.name()
-            equals = self.take("=")
-            if self.here.text in ("}", ";", "let", "<end>"):
-                equals.error(f"Give '{var.text}' a value after '='.")
-            bindings.append(Node("let", var, (self.expr(binding=True),)))
-            if self.here.text == ";":
-                self.take()
-        if self.here.text == "<end>":
-            self.close(opening, "}")
-        if self.here.text == "}":
+        steps = []
+        while self.here.text not in ("}", ")", "]", "else", "fn", "<end>"):
+            node = self.statement()
+            steps.append(node)
+            separator = self.accept(";")
+            if self.here.text == "}":
+                if separator and node.kind not in ("assign", "break", "continue"):
+                    separator.error("Remove this semicolon. The last value is the result.")
+                break
+            # Preserve compact single-line bindings such as "let n = 2 n + 1".
+            if separator or self.new_line() or node.kind in (
+                "let", "var", "unpack", "for_in", "for_to", "for_until", "while", "if",
+            ):
+                continue
+            if self.here.text in (")", "]", "else", "fn", "<end>"):
+                break
+            self.here.error("Start the next step on a new line or add ';' between steps.")
+        if self.here.text == "}" and (not steps or steps[-1].kind in ("let", "var", "unpack")):
             self.here.error("This block needs a result. Put a value or calculation before '}'.")
-        result = self.expr()
-        if self.here.text == ";":
-            self.here.error("Remove this semicolon. The last value is the result.")
-        if self.here.text == "=":
-            self.here.error("Use '==' to compare values. Use 'let' to define a new name.")
-        if self.here.text not in ("}", ")", "else", "fn", "<end>"):
-            if result.kind == "variable" and result.token.text in ("for", "while"):
-                result.token.error("This version of Tachyon doesn't support loops yet. "
-                                   "You can use a function that calls itself.")
-            self.here.error("This block already has a result. Check for a missing operator or '}'.")
-        self.close(opening, "}")
-        return Node("block", opening, (*bindings, result))
+        self.close(opening)
+        return Node("block", opening, tuple(steps))
 
-    def expr(self, minimum=1, *, binding=False):
+    def assigned_value(self, name=None):
+        equals = self.take("=")
+        if self.here.text in BOUNDARY:
+            if name is None:
+                equals.error("Put a tuple after '=' to give these names their values.")
+            equals.error(f"Give '{name.text}' a value after '='.")
+        return self.expr()
+
+    def statement(self):
         tok = self.here
-        if tok.text == "if":
+        if tok.text in ("let", "var"):
             self.take()
+            if self.here.text == "(":
+                if tok.text != "let":
+                    tok.error("Use 'let' when unpacking a tuple.")
+                names = self.items("(", self.name)
+                if len(names) < 2:
+                    tok.error("Use at least two names to unpack a tuple.")
+                variables = tuple(Node("variable", name) for name in names)
+                return Node("unpack", tok, (*variables, self.assigned_value()))
+            name = self.parameter()
+            return Node(tok.text, name, (self.assigned_value(name),))
+        if self.accept("for"):
+            name = self.name()
+            self.take("in")
+            start = self.expr()
+            if self.here.text in ("to", "until"):
+                bound = self.take()
+                end = self.expr()
+                step = (self.expr() if self.accept("step")
+                        else Node("integer", Token("1", bound.line, bound.column)))
+                return Node("for_" + bound.text, name, (start, end, step, self.block()))
+            if self.here.text in ("..", "step"):
+                self.here.error("Use 'for n in 1 to 5' to include 5 or '1 until 5' to stop before it.")
+            return Node("for_in", name, (start, self.block()))
+        if self.accept("while"):
+            return Node("while", tok, (self.expr(), self.block()))
+        if tok.text in ("break", "continue"):
+            return Node(tok.text, self.take())
+        value = self.expr()
+        if self.here.text == "=":
+            if self.new_line():
+                self.here.error("Put '=' on the same line as the name.")
+            if value.kind != "variable":
+                value.token.error("Assign to a variable name, or use '==' to compare values.")
+            return Node("assign", value.token, (self.assigned_value(value.token),))
+        return value
+
+    def argument(self):
+        if self.here.text == "..":
+            return Node("spread", self.take(), (self.expr(joined=True),))
+        value = self.expr(joined=True)
+        if self.accept(":"):
+            if value.kind != "variable":
+                value.token.error("Use a field name before ':'.")
+            return Node("named", value.token, (self.expr(joined=True),))
+        return value
+
+    def arm(self):
+        pattern, names = self.here, ()
+        if self.accept("-"):
+            if not self.here.text.isdecimal():
+                pattern.error("Put a whole number after this minus sign.")
+            pattern = Token("-" + self.take().text, pattern.line, pattern.column)
+            integer_value(pattern)
+        elif pattern.text.isdecimal():
+            integer_value(self.take())
+        elif pattern.text in ("true", "false") or pattern.text.startswith('"'):
+            self.take()
+        else:
+            pattern = self.name()
+            if pattern.text != "_" and self.here.text == "(":
+                names = self.items("(", self.name)
+        self.take("=>")
+        body = self.block() if self.here.text == "{" else self.expr()
+        variables = tuple(Node("variable", name) for name in names)
+        return Node("arm", pattern, (*variables, body))
+
+    def pair(self, joined):
+        key = self.expr(joined=joined)
+        self.take(":")
+        return key, self.expr(joined=joined)
+
+    def grouped(self):
+        opening = self.take("(")
+        if self.here.text == ")":
+            opening.error("Put a value or calculation inside these parentheses.")
+        if self.here.text in BOUNDARY:
+            self.close(opening)
+        value = self.expr(joined=True)
+        if self.here.text == ",":
+            items = [value]
+            while self.accept(",") and self.here.text not in BOUNDARY:
+                items.append(self.expr(joined=True))
+            value = Node("tuple", opening, tuple(items))
+        self.close(opening)
+        return value
+
+    def atom(self, joined):
+        tok = self.here
+        if self.accept("if"):
             if self.here.text == "{":
                 tok.error("What should 'if' check? Add a condition like 'count > 0'.")
-            cond = self.expr()
+            condition = self.expr(joined=joined)
             yes = self.block()
-            self.take("else")
-            left = Node("if", tok, (cond, yes, self.block()))
-        elif tok.text == "(":
+            if not self.accept("else"):
+                return Node("if", tok, (condition, yes))
+            no = self.atom(joined) if self.here.text == "if" else self.block()
+            return Node("if", tok, (condition, yes, no))
+        if self.accept("match"):
+            subject = self.expr(joined=joined)
+            arms = self.items("{", self.arm, lines=True)
+            if not arms:
+                tok.error("Add at least one case to this match.")
+            return Node("match", tok, (subject, *arms))
+        if tok.text == "(":
+            return self.grouped()
+        if tok.text == "[":
+            return Node("list", tok, self.items("[", lambda: self.expr(joined=True)))
+        if tok.text == "{":
+            pairs = self.items("{", lambda: self.pair(joined))
+            return Node("map", tok, tuple(item for pair in pairs for item in pair))
+        if tok.text in ("-", "not"):
             self.take()
-            if self.here.text in ("}", "<end>"):
-                self.close(tok, ")")
-            if self.here.text == ")":
-                tok.error("Put a value or calculation inside these parentheses.")
-            left = self.expr()
-            self.close(tok, ")")
-        elif tok.text == "-":
-            self.take()
-            operand = self.expr(PREFIX)
-            # The one magnitude that fits only after applying the minus sign.
+            if self.here.text in BOUNDARY or self.here.text == ",":
+                tok.error(f"Add a value after '{tok.text}' or remove the operator.")
+            operand = self.expr(PREFIX, joined=joined)
+            if tok.text == "not":
+                return Node("not", tok, (operand,))
             if operand.kind == "integer" and operand.token.text == "9223372036854775808":
-                left = Node("minimum", tok)
+                return Node("minimum", tok)
+            return Node("negate", tok, (operand,))
+        if tok.text in ("true", "false"):
+            self.take()
+            return Node("boolean", Token("1" if tok.text == "true" else "0", tok.line, tok.column))
+        if tok.text.startswith('"'):
+            return Node("string", self.take())
+        if tok.text.isascii() and tok.text.isdecimal():
+            return Node("integer", self.take())
+        if tok.text in PREC and self.new_line():
+            tok.error("Put this operator at the end of the previous line or use parentheses.")
+        name = self.name()
+        if self.here.text == "(" and (joined or not self.new_line()):
+            return Node("call", name, self.items("(", self.argument))
+        return Node("variable", name)
+
+    def expr(self, minimum=1, *, joined=False):
+        """Newlines end complete expressions except inside () or [] and before a dot."""
+        left = self.atom(joined)
+        while True:
+            if self.here.text == ".":
+                dot = self.take()
+                if left.kind == "integer" and self.here.text.isdecimal():
+                    dot.error("This version only supports whole numbers. For money, try whole paise.")
+                if not self.here.text.isidentifier() or self.here.text in KEYWORDS:
+                    dot.error("Add a function name after the dot. For example, 'value.square()'.")
+                name = self.name()
+                if self.here.text == "(" and (joined or not self.new_line()):
+                    extra = self.items("(", self.argument)
+                    left = Node("call", name, (left, *extra))
+                else:
+                    left = Node("field", name, (left,))
+            elif self.here.text == "[" and (joined or not self.new_line()):
+                opening = self.take()
+                index = self.expr(joined=True)
+                if self.here.text in ("..", "until"):
+                    self.take()
+                    end = self.expr(joined=True)
+                    left = Node("slice", opening, (left, index, end))
+                else:
+                    left = Node("index", opening, (left, index))
+                self.close(opening)
             else:
-                left = Node("negate", tok, (operand,))
-        elif tok.text.isascii() and tok.text.isdecimal():
-            left = Node("integer", self.take())
-        else:
-            name = self.name()
-            if self.here.text == "(":
-                left = Node("call", name, self.arguments(self.expr))
-            else:
-                left = Node("variable", name)
-        # Desugar before checking types. A chain evaluates the receiver once,
-        # then any other arguments, in the same order as an ordinary call.
-        while self.here.text == ".":
-            dot = self.take()
-            if left.kind == "integer" and self.here.text.isdecimal():
-                dot.error("This version only supports whole numbers. For money, try whole paise.")
-            if not self.here.text.isidentifier():
-                dot.error("Add a function name after the dot. For example, 'value.square()'.")
-            function = self.name()
-            extra = self.arguments(self.expr)
-            left = Node("call", function, (left, *extra))
-        while PREC.get(self.here.text, 0) >= minimum:
-            # After a complete binding, a minus on a new line can start
-            # the block's result. Parenthesised expressions continue normally.
-            if binding and self.here.text == "-" and self.here.line > self.last_line:
                 break
+        while PREC.get(self.here.text, 0) >= minimum and (joined or not self.new_line()):
             op = self.take()
-            if self.here.text in ("}", ")", ",", ";", "let", "else", "<end>"):
+            if self.here.text in BOUNDARY or self.here.text == ",":
                 op.error(f"Add a value after '{op.text}' or remove the operator.")
-            right = self.expr(PREC[op.text] + 1)
+            right = self.expr(PREC[op.text] + 1, joined=joined)
             left = Node("binary", op, (left, right))
         return left
 
@@ -223,59 +420,7 @@ def integer_value(tok):
     return value
 
 
-def check(functions):
-    """Reject invalid code in every branch, even when Vulcan could remove it."""
-    def expect(node, names, expected="integer"):
-        actual = infer(node, names)
-        if actual != expected:
-            if expected == "boolean":
-                node.token.error("This needs a yes or no answer. Try a comparison like 'count > 0'.")
-            node.token.error("This needs a whole number. The comparison gives a yes or no answer.")
-
-    def infer(node, names):
-        kind, tok, args = node.kind, node.token, node.args
-        if kind == "integer":
-            integer_value(tok)
-            return "integer"
-        if kind in ("minimum", "boolean"):
-            return "integer" if kind == "minimum" else "boolean"
-        if kind == "block":
-            local = names.copy()
-            for binding in args[:-1]:
-                key = binding.token.text
-                if key in local:
-                    binding.token.error(f"'{key}' already has a value here. Pick a different name.")
-                local[key] = infer(binding.args[0], local)
-            return infer(args[-1], local)
-        if kind == "variable":
-            if tok.text not in names:
-                undefined(tok, names)
-            return names[tok.text]
-        if kind == "if":
-            expect(args[0], names, "boolean")
-            branch = infer(args[1], names)
-            if infer(args[2], names) != branch:
-                args[2].token.error("The 'if' and 'else' blocks give different kinds of answers. "
-                                    "Make both return numbers or both return comparisons.")
-            return branch
-        if kind == "call":
-            if tok.text not in functions:
-                undefined(tok, functions, function=True)
-            params = functions[tok.text][1]
-            if len(args) != len(params):
-                wrong_input_count(tok, params, len(args))
-        elif kind not in ("binary", "negate"):
-            tok.error(f"invalid expression '{kind}'")
-        for arg in args:
-            expect(arg, names)
-        return "boolean" if kind == "binary" and tok.text in COMPARISONS else "integer"
-
-    for name, params, body in functions.values():
-        if len(params) > 8:
-            name.error("A function can take up to 8 inputs for now. Split this into smaller functions.")
-        env = {}
-        for p in params:
-            if p.text in env:
-                p.error(f"Two inputs are called '{p.text}'. Rename one of them.")
-            env[p.text] = "integer"
-        expect(body, env)
+def check(functions, *, results=None):
+    """Check every branch, including source that Vulcan might remove."""
+    from .checker import Checker
+    return Checker(functions, results=results).run()

@@ -103,7 +103,7 @@ def run(code: bytes, max_steps=1_000_000, *, write_limit=None, interrupt_once=Fa
             x[rd] = (-q if (a < 0) != (b < 0) else q) & _MASK
         elif w & 0xFFC0FC00 == 0x9340FC00:  # ASR immediate
             x[rd] = (_signed(a) >> ((w >> 16) & 63)) & _MASK
-        elif pair in (0xA9800000, 0xA8C00000, 0xF9000000, 0xF9400000, 0x39000000):
+        elif pair in (0xA9800000, 0xA8C00000, 0xF9000000, 0xF9400000, 0x39000000, 0x39400000):
             if rn == 31 and sp % 16:
                 raise AssertionError("misaligned stack on memory access")
             if pair in (0xA9800000, 0xA8C00000):  # STP pre-index / LDP post-index
@@ -119,6 +119,8 @@ def run(code: bytes, max_steps=1_000_000, *, write_limit=None, interrupt_once=Fa
                     x[rn] = new_base
             elif pair == 0xF9400000:  # LDR
                 x[rd] = int.from_bytes(memory(base + 8 * imm12, 8), "little")
+            elif pair == 0x39400000:  # LDRB
+                x[rd] = memory(base + imm12, 1)[0]
             else:  # STR / STRB
                 size = 1 if pair == 0x39000000 else 8
                 memory(base + size * imm12, size, x[rd])

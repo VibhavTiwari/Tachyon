@@ -1,0 +1,7 @@
+// Each row gives two quantities. The column gives their prices.
+fn main() {
+    let quantities = tensor([[2, 3], [1, 4]])
+    let prices = tensor([[20], [30]])
+    let totals = quantities.matmul(prices)
+    for n in totals.flatten() { print(n) }
+}

@@ -1,0 +1,18 @@
+// Total the paid orders in rupees.
+type Order { total: Int, paid: Bool }
+
+fn paid(order: Order) { order.paid }
+fn amount(order: Order) { order.total }
+
+fn main() {
+    let orders = [
+        Order(total: 120, paid: true),
+        Order(total: 250, paid: false),
+        Order(total: 180, paid: true)
+    ]
+
+    orders
+        .filter(paid)
+        .map(amount)
+        .sum()
+}

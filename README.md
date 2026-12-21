@@ -2,6 +2,8 @@
 
 Tachyon is an experimental functional language for Apple Silicon. Its compiler generates ARM64 instructions, links them and writes an ad-hoc signed macOS executable. Development and production share the same type checks, runtime checks and machine-code generator. The production build also runs the Vulcan optimiser.
 
+[Read the syntax guide](docs/syntax.md) for complete programs, their output and a separate section for proposals.
+
 ## Run your first program
 
 On an Apple Silicon Mac with Python 3.9 or newer, run these commands in the repository root.
@@ -63,19 +65,38 @@ The numbers identify the line and column. The marks point to the spelling to che
 
 Errors during execution, such as division by zero, explain what to check. The current runtime does not include source locations.
 
-## What works
+## Newlines and loops
 
-- Braces define blocks. A block returns its final expression. Function parameters and results hold signed 64-bit integers. Comparisons produce booleans for conditions.
-- Bind local values with `let`. Evaluation is eager and left to right. Names are immutable, and there is no shadowing. A leading dot continues a chain. After a complete binding, a minus on the next line starts a negative result. Put the subtraction sign on the previous line or use parentheses to continue the calculation. Indentation has no effect.
-- Functions can call later declarations. Self calls in tail position reuse their frame. See [sum.ty](examples/sum.ty).
-- Both builds trap on arithmetic overflow, zero divisors and excess stack consumption. Division truncates toward zero. Only the selected branch of an `if` executes.
+Braces define the block. A complete line ends a step. Continue after an operator, within parentheses or brackets, or by putting a dot at the start of the next line. Indentation is optional. A semicolon can separate steps on one line. In an expression like `let n = 5` followed by `-n` on the next line, the minus starts a new expression.
+
+```tachyon
+fn main() {
+    var total = 0
+    for n in 1 to 9 step 2 {
+        total = total + n
+    }
+    total
+}
+```
+
+This adds 1, 3, 5, 7 and 9 to get 25. Use `to` to include the end and `until` to stop before it. The default step is 1. Use `step -1` to count down. A zero step fails at runtime. Loops also support `for item in items`, `while`, `break` and `continue`. See [loops.ty](examples/loops.ty).
+
+## Values and collections
+
+- Label inputs with their types, as in `fn total(xs: List[Int]) -> Int { xs.sum() }`. Inputs default to signed 64-bit integers. Return types and local types are usually inferred. Add a return type for recursive functions that return another type. A final number, boolean or string in `main` prints automatically. A loop, assignment or call to `print` produces no extra output.
+- Use `let` for a fixed name or `var` to assign another value of the same type. Updates return new collections. Old values remain valid. Evaluation is eager and left to right, except for short-circuit logic and conditional branches.
+- [collections.ty](examples/collections.ty) looks up a price. For lists and maps, `items[key]` and `items.get(key)` return an option. Match `Some(value)` or `None`. Use `get_or` with a fallback or `at` to stop on a missing value. Map keys and set members can be whole numbers, text or booleans.
+- Arrays keep a fixed length. A slice such as `xs[1 until 3]` shares entries 1 and 2 for a list, array or deque. Packed bytes accept values from 0 to 255. A byte slice widens the selected values into a new `Slice[Int]`.
+- [orders.ty](examples/orders.ty) filters a list of records and totals the paid orders. Tuples group values by position. Enums, `Option` and `Result` support exhaustive matching. [jobs.ty](examples/jobs.ty) uses a set and a min-heap to process jobs in order.
+- [tensor.ty](examples/tensor.ty) multiplies two nonempty rectangular grids of integers. Tensors support two dimensions, checked indexing, addition, multiplication, transposition, reshaping and flattening.
+- Both modes check overflow, zero divisors, bounds, shape, byte values and storage limits. Integer division rounds towards zero. Direct self calls in tail position reuse the current frame. See [sum.ty](examples/sum.ty).
 
 ## Compiler design
 
-1. [The frontend](tachyon/frontend.py) checks every definition, including unreachable code. It rejects unknown names, wrong arity and inconsistent branch types.
+1. [The parser](tachyon/frontend.py) builds a syntax tree. [The checker](tachyon/checker.py) checks every definition, including unreachable code. It rejects unknown names, wrong arity and inconsistent branch types.
 2. [Vulcan](tachyon/vulcan.py) propagates constants, simplifies identities, evaluates constant branches and removes unreachable functions. It preserves observable errors, even in unused bindings. The compiler checks the resulting program again.
 3. [The backend](tachyon/backend.py) lowers functions into independent, relocatable [ARM64 sections](tachyon/arm64.py). It reserves a fixed frame for each call and keeps the stack aligned.
-4. [The linker](tachyon/linker.py) lays out the runtime and functions, resolves PC-relative references, and constructs a [Mach-O image](tachyon/macho.py) with a local ad-hoc signature. It only links Tachyon sections. The image declares Apple's dyld and libSystem for startup. It imports no external functions. The small [runtime](tachyon/runtime.py) uses Darwin system calls for output and exit. Those calls are platform-specific and may change.
+4. [The linker](tachyon/linker.py) lays out the runtime, required collection and tensor routines, functions and UTF-8 strings. It resolves PC-relative references, and constructs a [Mach-O image](tachyon/macho.py) with a local ad-hoc signature. It only links Tachyon sections. The image declares Apple's dyld and libSystem for startup. It imports no external functions. The small [runtime](tachyon/runtime.py) uses Darwin system calls for output and exit. Those calls are platform-specific and may change.
 
 ## Verification
 
@@ -83,6 +104,6 @@ Run `python3 -m unittest discover -v`. The tests check instruction encodings, re
 
 ## Scope and direction
 
-This bootstrap supports up to eight parameters per function, up to 4,080 bytes of frame slots, a 512 KiB stack budget and direct branches within ARM64 encoding ranges. It has no heap types, strings, general object-file linking or external package dependencies. Use it for small experiments.
+This bootstrap supports up to eight parameters per function, up to 4,080 bytes of frame slots, a 512 KiB stack budget and direct branches within ARM64 encoding ranges. Programs that allocate have a 384 KiB storage area. Objects live until exit. Repeated immutable updates can exhaust that space. Maps and sets currently scan entries linearly. Growing collections can copy their contents. There is no general object-file linker, garbage collector or external dependency. Use this build for small experiments.
 
 The design priorities are readable functional syntax, fast edits, predictable performance and identical safety rules in both modes. Next steps include measurements on real workloads, ownership checks for heap values, isolated workers with supervision, compatible live upgrades, machine-checked contracts and numerical libraries for parallel and ML workloads. Those remain future work. Current tests do not establish formal correctness or performance parity with other compilers.

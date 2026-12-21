@@ -45,7 +45,7 @@ class DiagnosticTests(unittest.TestCase):
             ("fn main() { if 2 = 2 { 1 } else { 0 } }", "Use '=='"),
             ("fn main() { if 3 > 2 { 1 } }", "needs an 'else'"),
             ("fn main() { 3.5 }", "whole numbers"),
-            ("fn main() { for i in 1 to 5 { i } }", "doesn't support loops yet"),
+            ("fn main() { for i in 1..=5 { i } }", "1 to 5"),
             ("fn main() { let x = 2 }", "block needs a result"),
             ("fn main() { 5. }", "after the dot"),
             ("fn main() { 1; }", "Remove this semicolon"),

@@ -1,0 +1,11 @@
+// Odd numbers from 1 through 9, followed by a countdown.
+fn main() {
+    var total = 0
+    for n in 1 to 9 step 2 {
+        total = total + n
+    }
+    print(total)
+    for n in 3 until 0 step -1 {
+        print(n)
+    }
+}

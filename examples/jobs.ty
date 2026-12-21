@@ -1,0 +1,18 @@
+// Put each job in the queue once. Smaller numbers run first.
+enum Job { Next(Int), Done }
+fn next(q: Heap[Int]) -> Job {
+    if q.len() == 0 { Done } else { Next(q.peek()) }
+}
+
+fn main() {
+    var queue = heap(set([3, 1, 2, 1]))
+    while true {
+        match next(queue) {
+            Next(n) => {
+                print(n)
+                queue = queue.pop()
+            },
+            Done => { break }
+        }
+    }
+}

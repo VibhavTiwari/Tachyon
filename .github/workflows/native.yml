@@ -24,4 +24,10 @@ jobs:
             python3 -m tachyon examples/sum.ty --"$mode" -o sum --stats
             /usr/bin/codesign --verify --strict sum
             test "$(./sum)" = 5000050000
+            python3 -m tachyon examples/orders.ty --"$mode" -o orders --stats
+            /usr/bin/codesign --verify --strict orders
+            test "$(./orders)" = 300
+            python3 -m tachyon examples/tensor.ty --"$mode" -o tensor --stats
+            /usr/bin/codesign --verify --strict tensor
+            test "$(./tensor)" = "$(printf '130\n140')"
           done

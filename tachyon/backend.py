@@ -1,8 +1,9 @@
 """Lower a checked function to a relocatable section of AArch64 instructions.
 
-Integer arguments arrive in x0..x7. Expressions return in x0. Stack slots hold
-values live across calls. x9..x12 are scratch, x18 is reserved by Apple, x28
-is the stack floor, and x29/x30 form the frame record. SP stays 16-byte aligned.
+Arguments arrive in x0..x7 and results in x0. Each value occupies one word.
+Stack slots hold values live across calls. x9..x12 are scratch, x18 is reserved
+by Apple, x26..x27 bound the arena, x28 is the stack floor and x29/x30 form
+the frame record. SP stays 16-byte aligned.
 """
 
 from .arm64 import Assembler
@@ -17,11 +18,29 @@ def slots(node):
     """High-water mark of simultaneously live locals and intermediate results."""
     kind, args = node.kind, node.args
     if kind == "block":
-        return max(i + slots(v) for i, v in enumerate(args))
+        live = peak = 0
+        for child in args:
+            peak = max(peak, live + slots(child))
+            if child.kind in ("let", "var"):
+                live += 1
+        return max(live, peak)
     if kind == "binary":
+        if node.token.text in ("and", "or"):
+            return max(slots(args[0]), slots(args[1]))
         return max(slots(args[0]), 1 + slots(args[1]))
-    if kind == "call":
+    if kind in ("call", "native"):
         return max([len(args)] + [i + slots(arg) for i, arg in enumerate(args)])
+    if kind == "pack":
+        return 1 + max(map(slots, args), default=0)
+    if kind in ("for_to", "for_until"):
+        # Start, end and step are evaluated once. The body uses the next slot.
+        return max(i + slots(child) for i, child in enumerate(args))
+    if kind == "for_in":
+        return max(slots(args[0]), 3 + slots(args[1]))
+    if kind in ("map", "filter", "fold"):
+        # Cursor, remaining length, result. The initial accumulator is
+        # evaluated with the first two slots already occupied.
+        return max(slots(args[0]), 3, 2 + slots(args[1]) if kind == "fold" else 0)
     return max(map(slots, args), default=0)
 
 
@@ -31,6 +50,7 @@ class Function:
         self.a = Assembler()
         self.serial = 0
         self.loop = self.fresh()
+        self.loop_targets = []
 
     def fresh(self):
         self.serial += 1
@@ -68,20 +88,61 @@ class Function:
         kind, tok, args = node.kind, node.token, node.args
         if kind in ("integer", "boolean", "minimum"):
             a.mov_imm(0, MIN if kind == "minimum" else integer_value(tok))
+        elif kind == "unit":
+            a.mov_imm(0, 0)
+        elif kind == "text":
+            a.adr(0, tok.text)
         elif kind == "variable":
             a.ldr(0, SP, 8 * env[tok.text])
         elif kind == "block":
             local = env.copy()
-            for binding in args[:-1]:
-                self.expr(binding.args[0], local, free)
-                a.str(0, SP, 8 * free)
-                local[binding.token.text] = free
-                free += 1
-            self.expr(args[-1], local, free, tail)
+            for i, child in enumerate(args):
+                if child.kind in ("let", "var"):
+                    self.expr(child.args[0], local, free)
+                    a.str(0, SP, 8 * free)
+                    local[child.token.text] = free
+                    free += 1
+                else:
+                    self.expr(child, local, free, tail and i == len(args) - 1)
+            if not args or args[-1].kind in ("let", "var"):
+                a.mov_imm(0, 0)
+        elif kind == "assign":
+            self.expr(args[0], env, free)
+            a.str(0, SP, 8 * env[tok.text])
+            a.mov_imm(0, 0)
+        elif kind in ("for_to", "for_until"):
+            self.range_loop(node, env, free)
+        elif kind in ("for_in", "map", "filter", "fold"):
+            self.sequence_loop(node, env, free)
+        elif kind == "while":
+            test, done = self.fresh(), self.fresh()
+            a.label(test)
+            self.expr(args[0], env, free)
+            a.cmp(0, ZR)
+            a.b_cond("eq", done)
+            self.loop_body(args[1], env, free, test, done)
+            a.b(test)
+            a.label(done)
+            a.mov_imm(0, 0)
+        elif kind in ("continue", "break"):
+            if not self.loop_targets:
+                tok.error(f"Use '{kind}' inside a loop.")
+            advance, done = self.loop_targets[-1]
+            a.b(advance if kind == "continue" else done)
+        elif kind == "pack":
+            self.pack(args, env, free)
+        elif kind == "read":
+            self.expr(args[0], env, free)
+            a.ldr(9, 0, 8)  # payload address
+            a.ldr(0, 9, self.offset(9, 8 * int(tok.text)))
         elif kind == "negate":
             self.expr(args[0], env, free)
             a.subs(0, ZR, 0)
             a.b_cond("vs", "err_overflow")
+        elif kind == "not":
+            self.expr(args[0], env, free)
+            a.mov_imm(9, 1)
+            a.sub(0, 9, 0)  # Bool is always 0 or 1
         elif kind == "if":
             yes, done = self.fresh(), self.fresh()
             cond = args[0]
@@ -98,10 +159,17 @@ class Function:
             a.label(yes)
             self.expr(args[1], env, free, tail)
             a.label(done)
+        elif kind == "binary" and tok.text in ("and", "or"):
+            done = self.fresh()
+            self.expr(args[0], env, free)
+            a.cmp(0, ZR)
+            a.b_cond("eq" if tok.text == "and" else "ne", done)
+            self.expr(args[1], env, free)
+            a.label(done)
         elif kind == "binary":
             self.operands(args, env, free)
             self.binary(tok.text)
-        elif kind == "call":
+        elif kind in ("call", "native"):
             # Stage evaluated arguments so nested calls cannot clobber earlier
             # values. For tail recursion, rebind them together in the same frame.
             for i, arg in enumerate(args):
@@ -109,12 +177,154 @@ class Function:
                 a.str(0, SP, 8 * (free + i))
             for i in range(len(args)):
                 a.ldr(i, SP, 8 * (free + i))
-            if tail and tok.text == self.name:
+            if kind == "native":
+                a.bl(tok.text)
+            elif tail and tok.text == self.name:
                 a.b(self.loop)
             else:
                 a.bl("fn_" + tok.text)
         else:
             raise AssertionError(kind)
+
+    def offset(self, base, displacement):
+        """Fold a displacement into a scratch base if it exceeds LDR/STR imm12."""
+        if displacement <= 32760:
+            return displacement
+        self.a.mov_imm(10, displacement)
+        self.a.add(base, base, 10)
+        return 0
+
+    def pack(self, args, env, free):
+        """Keep only the header address on the stack while filling the payload."""
+        a = self.a
+        a.mov_imm(0, 24 + len(args) * 8)
+        a.bl("rt_alloc")
+        a.mov_imm(9, len(args))
+        a.str(9, 0)
+        a.add_imm(9, 0, 24)
+        a.str(9, 0, 8)
+        a.str(ZR, 0, 16)
+        a.str(0, SP, 8 * free)
+        for i, child in enumerate(args):
+            self.expr(child, env, free + 1)
+            a.ldr(9, SP, 8 * free)
+            a.str(0, 9, self.offset(9, 24 + 8 * i))
+        a.ldr(0, SP, 8 * free)
+
+    def loop_body(self, body, env, free, advance, done):
+        self.loop_targets.append((advance, done))
+        self.expr(body, env, free)
+        self.loop_targets.pop()
+
+    def range_loop(self, node, env, free):
+        """Keep the counter, bound and step in slots across body calls."""
+        a = self.a
+        test, descending, body, advance, done = (self.fresh() for _ in range(5))
+        current, bound, step = (8 * (free + i) for i in range(3))
+        for i, arg in enumerate(node.args[:-1]):
+            self.expr(arg, env, free + i)
+            a.str(0, SP, 8 * (free + i))
+        a.cmp(0, ZR)
+        a.b_cond("eq", "err_step")
+        inclusive = node.kind == "for_to"
+        a.label(test)
+        a.ldr(9, SP, current)
+        a.ldr(10, SP, bound)
+        a.ldr(11, SP, step)
+        a.cmp(11, ZR)
+        a.b_cond("lt", descending)
+        a.cmp(9, 10)
+        a.b_cond("gt" if inclusive else "ge", done)
+        a.b(body)
+        a.label(descending)
+        a.cmp(9, 10)
+        a.b_cond("lt" if inclusive else "le", done)
+        a.label(body)
+        local = {**env, node.token.text: free}
+        self.loop_body(node.args[3], local, free + 3, advance, done)
+        a.label(advance)
+        a.ldr(9, SP, current)
+        a.ldr(10, SP, step)
+        a.adds(9, 9, 10)
+        # The next mathematical value is outside every representable bound.
+        a.b_cond("vs", done)
+        a.str(9, SP, current)
+        a.b(test)
+        a.label(done)
+        a.mov_imm(0, 0)
+
+    def sequence_loop(self, node, env, free):
+        """Walk the original sequence once, even if its variable is rebound."""
+        a = self.a
+        test, done = self.fresh(), self.fresh()
+        cursor, remaining, state = (8 * (free + i) for i in range(3))
+        source = node.args[0]
+        packed = source.kind == "byte_items"
+        width = 1 if packed else 8
+        load = a.ldrb if packed else a.ldr
+        self.expr(source.args[0] if packed else source, env, free)
+        a.ldr(9, 0, 0)
+        a.ldr(10, 0, 8)
+        a.str(9, SP, remaining)
+        a.str(10, SP, cursor)
+        if node.kind == "fold":
+            self.expr(node.args[1], env, free + 2)
+            a.str(0, SP, state)
+        elif node.kind in ("map", "filter"):
+            # Capacity is the input length. Filtering can only shorten it.
+            a.mov_imm(10, 8)
+            a.mul(0, 9, 10)
+            a.add_imm(0, 0, 24)
+            a.bl("rt_alloc")
+            a.str(ZR, 0)
+            a.add_imm(9, 0, 24)
+            a.str(9, 0, 8)
+            a.str(ZR, 0, 16)
+            a.str(0, SP, state)
+        a.label(test)
+        a.ldr(9, SP, remaining)
+        a.cmp(9, ZR)
+        a.b_cond("eq", done)
+        a.ldr(10, SP, cursor)
+        load(11, 10)
+        # Advance before evaluation so 'continue' goes directly to the test.
+        a.sub_imm(9, 9, 1)
+        a.add_imm(10, 10, width)
+        a.str(9, SP, remaining)
+        a.str(10, SP, cursor)
+        if node.kind == "for_in":
+            a.str(11, SP, state)
+            local = {**env, node.token.text: free + 2}
+            self.loop_body(node.args[1], local, free + 3, test, done)
+        elif node.kind == "fold":
+            a.ldr(0, SP, state)
+            a.mov(1, 11)
+            a.bl("fn_" + node.token.text)
+            a.str(0, SP, state)
+        else:
+            a.mov(0, 11)
+            a.bl("fn_" + node.token.text)
+            if node.kind == "filter":
+                a.cmp(0, ZR)
+                a.b_cond("eq", test)
+                # The predicate returns a bool. Recover the original item.
+                a.ldr(10, SP, cursor)
+                a.sub_imm(10, 10, width)
+                load(0, 10)
+            a.ldr(9, SP, state)
+            a.ldr(10, 9)
+            a.mov_imm(11, 8)
+            a.mul(11, 11, 10)
+            a.add(11, 9, 11)
+            a.str(0, 11, 24)
+            a.add_imm(10, 10, 1)
+            a.str(10, 9)
+        a.b(test)
+        a.label(done)
+        if node.kind == "for_in":
+            a.mov_imm(0, 0)
+        else:
+            a.ldr(0, SP, state)
 
     def operands(self, args, env, free):
         self.expr(args[0], env, free)

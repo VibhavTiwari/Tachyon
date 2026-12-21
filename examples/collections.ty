@@ -1,0 +1,13 @@
+// Look up each price. An unknown item never counts as a zero price.
+fn main() {
+    let prices = {"tea": 20, "coffee": 30}
+    let order = deque(["tea", "water"]).push_back("coffee")
+    var total = 0
+    for item in order {
+        match prices[item] {
+            Some(price) => { total = total + price },
+            None => { print("Missing price"); print(item) }
+        }
+    }
+    total
+}
