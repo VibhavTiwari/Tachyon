@@ -1,26 +1,29 @@
-# Local compiler checks
+# Local tests
 
-On an Apple Silicon Mac, run `./bin/tachyon test` from the repository root.
-`./tools/setup-mac` installs the same checks for each distinct commit at the
-tip of a branch or tag in a push. The hook tests themselves use a local,
-file-only Git remote in a temporary directory.
+Run `./bin/tachyon test` from the repository root on an Apple Silicon Mac. This tests the working tree, including uncommitted changes.
 
-The suite rebuilds the compiler and checks that stages two and three are
-byte-identical. It checks 784 source cases in each of three modes, including
-112 guide programs and 14 repository examples. Check-only mode must leave
-no executable. Development and production builds run with checks for
-stdout, stderr and exit status, including embedded NUL bytes. All three
-modes must reject invalid programs with the same diagnostic.
-Apple’s `codesign` verifies the compiler stages, example
-programs, compiler tests and the small executable they generate.
+## Before a push
+
+Run `./tools/setup-mac` once in each clone. It installs the pre-push hook and tests the current commit without pushing. It recognises and upgrades the previous Tachyon hook. It leaves unrelated hooks and custom hooks directories alone.
+
+The hook tests a temporary copy of each distinct commit at the tip of a branch or tag being pushed. A failure blocks the push. A deletion has no new commit to test. The hook executes code from those commits, so only push revisions you trust. Web edits, API writes and clients that skip hooks bypass this local check.
+
+To uninstall, remove the copy of `pre-push` installed by setup from this clone's Git hooks directory.
+
+## What runs
+
+- The compiler rebuilds itself three times. The second and third executables must be byte-identical.
+- The [hook tests](hooks) use a local Git remote in a temporary directory to exercise successful and blocked pushes.
+- [Compiler tests](internals.ty) check instruction encoding, relocations, decimal conversion and the signed Mach-O layout against fixed reference outputs.
+- Each source case runs through check-only, development and production modes. A successful check must leave no executable. All modes must reject invalid programs with the same diagnostic.
+- The suite runs valid programs in both build modes and compares standard output, standard error and exit status. The comparisons include embedded NUL bytes.
+- macOS `codesign` verifies the compiler stages, repository examples, compiler tests and the small executable those tests generate.
+
+The ownership tests check observable results. They do not count allocations. The suite does not simulate interrupted system calls or partial writes.
 
 ## Add a case
 
-Each `.cases` file contains independent Tachyon programs. A header gives a
-unique name, an outcome and optionally the expected stdout using shell
-`printf %b` escapes. The outcome is `pass`, `reject` or a runtime error name
-from `traps.tsv`. For passing programs, `// stdin` and `// stderr` lines
-supply literal text with a trailing newline.
+Each `.cases` file contains independent Tachyon programs. A header gives a unique name, an outcome and optionally the expected standard output using shell `printf %b` escapes. The outcome is `pass`, `reject` or a runtime error name from [traps.tsv](traps.tsv). For passing programs, `// stdin` and `// stderr` lines supply literal text with a trailing newline.
 
 ```text
 // case double-seven pass 14\n
@@ -33,25 +36,8 @@ fn main() { 1 + true }
 fn main() { 5 / 0 }
 ```
 
-Guide programs and expected output come directly from the paired fences
-in `docs/syntax.md`. Update `examples.tsv` whenever an example changes.
-Use `./tests-native/prepare /tmp/tachyon-cases` with a new directory to
-inspect individual inputs and expectations.
+Each runnable section of the [syntax guide](../docs/syntax.md) contains a Tachyon program and its expected output. Use an **Input** block before **Output** for programs that read standard input. Update [examples.tsv](examples.tsv) when a repository example changes. Run `./tests-native/prepare /tmp/tachyon-cases` with a new directory to inspect the expanded cases.
 
-## Coverage and limits
+## Emulation
 
-The corpus preserves source-level cases from the previous suite, with
-equivalent duplicates merged. `internals.ty` replaces the compiler entry
-point to test instruction encoding, relocations, decimal conversion and
-the complete signed Mach-O layout against fixed reference outputs.
-
-These tests check observable ownership and error behaviour. They do not
-count every allocation or inject OS failures, short writes or interrupts
-as the previous simulator did. Checks specific to the previous compiler's
-internal tree representation and exact wording of diagnostic hints have
-also changed.
-
-For emulator development only, set `TACHYON` to a compiler command and
-`RUNNER` to a command accepting an executable path, then run
-`./tests-native/run`. This bypasses Apple's signature and loader checks.
-The pre-push suite clears both overrides.
+For emulator development, set `TACHYON` to a compiler command and `RUNNER` to a command accepting an executable path, then run `./tests-native/run`. This skips Apple's signature and loader checks. The pre-push suite clears both overrides.

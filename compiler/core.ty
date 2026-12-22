@@ -4,7 +4,7 @@
 //  1 bump pointer, 2 source base, 3 token cursor, 4 bindings, 5 frame slots,
 //  6 loop depth, 7 current definition, 8 functions, 9 symbols, 10 types,
 //  11 mode, 12 end of source, 13 end of tokens, 14 name scratch,
-//  15 first token, 16 nesting depth, 17 main descriptor, 18 annotations.
+//  15 first token, 17 main descriptor, 19 built-in type names.
 // 20..39 linker, 100..159 lowering, 160..255 diagnostic scratch.
 fn alloc(words) {
     let p = mem(1)

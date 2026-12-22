@@ -109,7 +109,7 @@ fn wrongarity(f, count) {
     }
     report("). You gave it ")
     reportint(count)
-    report(" inputs.\n")
+    report(if count == 1 { " input.\n" } else { " inputs.\n" })
     quit(1)
 }
 

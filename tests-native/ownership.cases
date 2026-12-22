@@ -28,28 +28,28 @@ fn main() {
     result.sum()
 }
 
-// case ownership-exclusive-replacement-reuses-buffer-and-aliases-do-not-1 pass 202\n
+// case ownership-replace-list-element pass 202\n
 fn main() {
     var xs = [1, 2]
     for n in 1 to 200 { xs = xs.update(0, n) }
     xs.sum()
 }
 
-// case ownership-exclusive-replacement-reuses-buffer-and-aliases-do-not-2 pass 202\n
+// case ownership-replace-array-element pass 202\n
 fn main() {
     var xs = array([1, 2])
     for n in 1 to 200 { xs = xs.update(0, n) }
     xs.sum()
 }
 
-// case ownership-exclusive-replacement-reuses-buffer-and-aliases-do-not-3 pass 202\n
+// case ownership-replace-byte pass 202\n
 fn main() {
     var xs = bytes([1, 2])
     for n in 1 to 200 { xs = xs.update(0, n) }
     xs.sum()
 }
 
-// case ownership-exclusive-replacement-reuses-buffer-and-aliases-do-not-4 pass 7\n7\n0\n10\n
+// case ownership-preserve-alias-and-slice pass 7\n7\n0\n10\n
 fn main() {
     var xs = [7, 3, 1]
     let alias = xs
@@ -170,7 +170,7 @@ fn main() {
     s.sum()
 }
 
-// case ownership-storage-scales-with-live-data-not-total-allocations-1 pass 325\n
+// case ownership-read-temporary-tensors-in-loop pass 325\n
 fn main() {
     var total = 0
     for n in 1 to 25 {

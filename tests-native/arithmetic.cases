@@ -331,10 +331,10 @@ fn sub(a, b) { a - b }
 fn digits(a, b, c) { 100 * a + 10 * b + c }
 fn main() { let n = 3; (-9223372036854775808).identity() }
 
-// case programs-interrupted-and-short-writes-1 pass -9223372036854775808\n
+// case programs-print-minimum-int pass -9223372036854775808\n
 fn main() { -9223372036854775808 }
 
-// case programs-interrupted-and-short-writes-2 divzero
+// case programs-division-by-zero divzero
 fn main() { 1 / 0 }
 
 // case programs-stack-guard-1 stack

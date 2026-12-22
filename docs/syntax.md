@@ -1,6 +1,6 @@
 # Tachyon syntax guide
 
-Edition 05 contains 112 runnable programs and 22 proposals. Jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors), [tensor arithmetic](#tensor-arithmetic) or [building tools](#building-tools-in-tachyon).
+Start with [the basics](#the-basics) and [standard input](#read-standard-input), or jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors), [tensor arithmetic](#tensor-arithmetic) or [building tools](#building-tools-in-tachyon).
 
 Each runnable example is a complete program. Save it as `demo.ty`. From the repository root on an Apple Silicon Mac, run the following commands.
 
@@ -12,7 +12,7 @@ Each runnable example is a complete program. Save it as `demo.ty`. From the repo
 ./demo
 ```
 
-The first command checks the program. Both builds use the same safety checks. Production also runs Vulcan. See the [README](../README.md) for memory and performance limits. The last three sections describe proposals.
+The first command checks the program. Both builds use the same safety checks. Production also runs Vulcan. See the [compiler overview](compiler.md) for memory and performance limits. Experimental ideas are listed in [language proposals](proposals.md).
 
 ## Two ways to call a function
 
@@ -54,8 +54,6 @@ fn main() { add(square(double(5)), 10) }
 
 ## The basics
 
-Each local example is a complete program. Pick one, save it as demo.ty and run it with the updated compiler.
-
 ### Start here
 
 Tachyon starts at `main()`. The braces enclose the code. Its final number, text or yes/no answer appears automatically.
@@ -72,7 +70,7 @@ fn main() { 42 }
 
 ### Names and comments
 
-Use `let` to name a value once. Start a name with a letter or underscore. After that, digits are fine too. The compiler ignores the rest of a line after `//`.
+Use `let` to name a value once. Start a name with an ASCII letter or underscore. Later characters can also be digits. The compiler ignores the rest of a line after `//`.
 
 ```tachyon
 fn main() {
@@ -91,7 +89,7 @@ fn main() {
 
 ### Changing a value
 
-Use `var` when the value will change. Assign to the same name to replace the score. Its type stays the same. Each name can only be declared once in a scope.
+Use `var` when the value will change. Assign to the same name to replace the score. Its type stays the same. Choose a new name if another binding is still in scope.
 
 ```tachyon
 fn main() {
@@ -106,6 +104,48 @@ fn main() {
 ```text
 10
 ```
+
+### Read a compiler error
+
+Run `./bin/tachyon demo.ty --check` to check a file without building an executable. If you define `price` and then type `prcie`, the compiler can suggest the name in scope.
+
+```text
+demo.ty:3:5
+    prcie * 2
+    ^^^^^
+'prcie' isn't defined here. Did you mean 'price'?
+```
+
+The first line points to line 3, column 5. The carets mark the name. Correct the spelling and run the check again. Errors that occur while the program runs, such as division by zero, currently omit the source location.
+
+### Read standard input
+
+`print(value)` writes one number, string or boolean followed by a newline. To read from the terminal, reserve space with `workspace` and call `readin`. The input bytes go into that space. The return value is the number of bytes read.
+
+```tachyon
+fn main() {
+    workspace(8)
+    print("What is your name?")
+    let count = readin(0, 64)
+    send(0, count)
+    quit(0)
+}
+```
+
+**Input**
+
+```text
+Mira
+```
+
+**Output**
+
+```text
+What is your name?
+Mira
+```
+
+Eight words hold 64 bytes. This example reads one chunk of up to 64 bytes at offset zero. `send` writes those same bytes, including the newline from the input. `quit(0)` exits successfully without printing an extra number. For longer streams, repeat the read until it returns zero. See [building tools](#building-tools-in-tachyon) for byte operations.
 
 ### Whole numbers and arithmetic
 
@@ -272,7 +312,7 @@ fn main() {
 
 ## Numbers and precision
 
-A number without a decimal point starts as `Int`. A decimal starts as `Float64`. Smaller types limit the allowed range or round the answer. In this build each numeric value still takes one 64-bit slot, including each number in a tensor.
+Whole number literals start as `Int`. A decimal point or an exponent, as in `1.5` or `1e3`, gives a literal the type `Float64`. Smaller types limit the allowed range or round the answer. Each number occupies a 64-bit slot, including in a tensor.
 
 ### Decimal arithmetic
 
@@ -400,7 +440,7 @@ Pass the value as the first input or write it before a dot. Both forms call the 
 
 ### Ordinary call
 
-Define a function with fn, then call it by name. The final expression inside the function gives its answer.
+Define a function with `fn`, then call it by name. The final expression inside the function gives its answer.
 
 ```tachyon
 fn square(x) { x * x }
@@ -416,7 +456,7 @@ fn main() { square(5) }
 
 ### Dot call with another input
 
-The 5 becomes the first input. The 3 is the second. This means add(5, 3).
+The 5 becomes the first input. The 3 is the second. This means `add(5, 3)`.
 
 ```tachyon
 fn add(x, y) { x + y }
@@ -432,7 +472,7 @@ fn main() { 5.add(3) }
 
 ### Use both spellings
 
-Square 3, then add 2. The same calculation is add(square(3), 2).
+Square 3, then add 2. The same calculation is `add(square(3), 2)`.
 
 ```tachyon
 fn square(x) { x * x }
@@ -494,7 +534,7 @@ true
 
 ### Work with a list of numbers
 
-List[Int] means a list of whole numbers. Use type annotations for inputs other than the default Int. Give a recursive function an explicit return type when it returns something other than Int.
+`List[Int]` means a list of whole numbers. Function parameters default to `Int`. Specify other parameter types explicitly. A recursive function that returns another type also needs a return annotation.
 
 ```tachyon
 fn total(xs: List[Int]) -> Int {
@@ -512,7 +552,7 @@ fn main() { total([8, 12, 5]) }
 
 ### A function that prints
 
-A `Unit` function finishes without giving back a value. A final print, assignment or loop leaves no extra result for main to display.
+A `Unit` function finishes without giving back a value. A final `print`, assignment or loop leaves no extra result for `main` to display.
 
 ```tachyon
 fn greet(name: String) -> Unit {
@@ -948,7 +988,7 @@ fn main() {
 
 ### Keep the latest version
 
-A var can hold a new list after each change. Sum adds up all the numbers.
+Use `var` to replace the list after each change. `sum` adds up all the numbers.
 
 ```tachyon
 fn main() {
@@ -1008,7 +1048,7 @@ fn main() {
 
 ### Choose a fallback
 
-The list has no item at position 10. Use get_or when a sensible default exists. Tachyon evaluates the default even when it finds the item.
+The list has no item at position 10. Use `get_or` when a sensible default exists. Tachyon evaluates the default even when it finds the item.
 
 ```tachyon
 fn main() {
@@ -1106,11 +1146,11 @@ fn main() {
 
 ## Memory and ownership
 
-Tachyon asks macOS for memory as needed. The compiler inserts instructions to release temporary results, replaced values and local values when their block ends. The runtime reuses small blocks and can return unused pages to macOS. There is no garbage collector. This version only supports immutable, acyclic shared data.
+Tachyon asks macOS for memory as needed. The compiler inserts instructions to release temporary results, replaced values and local values when their block ends. The runtime reuses small blocks and can return unused pages to macOS. Shared collection values are immutable and cannot form reference cycles.
 
 ### Share a list safely
 
-The two names initially share one list. Updating scores creates a new list. Tachyon counts the owners of shared storage, much like `Rc` in Rust. The old list stays alive for saved. The last owner releases it automatically. If scores is the only owner, replacing one number this way can reuse the same buffer.
+The two names initially share a list. Updating `scores` creates a new list while `saved` keeps the original. Tachyon counts how many owners each list has and releases its storage when the last owner goes away. If only `scores` owns a list, an update can reuse the buffer.
 
 ```tachyon
 fn main() {
@@ -1131,7 +1171,7 @@ fn main() {
 
 ### Return a slice from a function
 
-The local name xs goes away when middle finishes. The slice still needs the original storage for 20 and 30, so it keeps that storage alive. Even a small view can keep a large list in memory.
+The local name `xs` goes away when `middle` finishes. The slice still needs the original storage for 20 and 30, so it keeps that storage alive. Even a small view can keep a large list in memory.
 
 ```tachyon
 fn middle() -> Slice[Int] {
@@ -1174,7 +1214,7 @@ fn main() {
 
 ### Allocate a large tensor
 
-The 100,000 numbers alone occupy 800,000 bytes. This fits because collections can grow beyond the old 384 KiB limit. Programs still need enough available memory. A failed allocation stops the program with an error.
+Each number occupies eight bytes, so the 100,000 cells need 800,000 bytes plus storage for the tensor’s shape and other metadata. A failed allocation stops the program with an error.
 
 ```tachyon
 fn main() {
@@ -2248,7 +2288,7 @@ fn main() {
 
 ### Read and change bytes
 
-The compiler needs a place to assemble machine instructions and executable files. `workspace(words)` reserves one zeroed region for the life of the process. Each word has eight bytes. The result is the size in bytes.
+`workspace(words)` reserves one zeroed region for the life of the process. Each word has eight bytes. The result is the size in bytes.
 
 ```tachyon
 fn main() {
@@ -2294,7 +2334,7 @@ fn main() {
 
 ### Write a stream
 
-The compiler writes the executable to standard output. This smaller program writes the bytes of a greeting. It exits explicitly to suppress automatic printing of a final number.
+This program writes the bytes of a greeting to standard output. It exits explicitly to suppress automatic printing of a final number.
 
 ```tachyon
 fn main() {
@@ -2315,223 +2355,3 @@ Hello
 ```
 
 `textlen` counts UTF-8 bytes. `textbyte` returns zero outside the string. `send(start, count)` writes workspace bytes to standard output and `warn(start, count)` writes them to standard error. Both return zero on success. `readin(start, count)` reads up to that many bytes from standard input. With a positive count, zero means end of input. Use a loop for a stream that may arrive in pieces. `quit(status)` ends the process immediately.
-
-## Future language ideas (proposed)
-
-These partial examples describe ideas for future versions. The current compiler does not implement these features.
-
-### Text interpolation
-
-Insert a value into text. Today the braces inside a string are ordinary characters.
-
-```text
-let name = "Mira"
-print("Hello, {name}!")
-```
-
-### Named constants
-
-Give a fixed value a name while building the program.
-
-```text
-const MAX_TRIES = 3
-```
-
-### Generic functions
-
-Pass any type in and get the same type back. T stands for that type.
-
-```text
-fn identity[T](x: T) -> T { x }
-```
-
-### Early return
-
-Leave a function immediately for a free item. Today, write an if with an else branch.
-
-```text
-fn fee(free: Bool) {
-    if free { return 0 }
-    20
-}
-```
-
-### Short, unnamed functions
-
-Create a function inside an expression and save it for later use.
-
-```text
-let twice = fn(x) { x * 2 }
-twice(4)
-```
-
-### Remember a nearby value
-
-A closure can remember the value of minimum from where you wrote the function.
-
-```text
-let minimum = 5
-let big = fn(x) { x >= minimum }
-```
-
-### Sort and limit
-
-With suitable functions, keep paid orders, sort from oldest to newest and add the totals of up to ten orders. Sorting and taking a fixed count are proposed additions.
-
-```text
-orders.filter(paid)
-    .sort_by(date)
-    .take(10)
-    .map(total)
-    .sum()
-```
-
-### Pass an error to the caller
-
-A question mark would extract a successful value or immediately return the error.
-
-```text
-fn adult(n: Int) -> Result[Bool, String] {
-    let age = check_age(n)?
-    Ok(age >= 18)
-}
-```
-
-## Future modules and proofs (proposed)
-
-These examples describe possible tools for sharing and checking code. A proof feature would need a formal verifier.
-
-### Modules and exports
-
-Group related code together. Make double visible outside its module.
-
-```text
-module prices
-pub fn double(x: Int) -> Int { x * 2 }
-```
-
-### Imports
-
-Bring functions into scope. Use a local name to avoid a clash.
-
-```text
-from prices import double
-from stats import mean as average
-```
-
-### Tests
-
-Run one example and check the answer against the expected value.
-
-```text
-test "square of three" {
-    assert square(3) == 9
-}
-```
-
-### Contracts
-
-Specify what the caller must supply and what the function promises.
-
-```text
-fn half(n: Int) -> Int
-    requires n >= 0
-    ensures result >= 0
-{ n / 2 }
-```
-
-### Proof request
-
-Ask a verifier to prove the claim for every allowed input. Any claim the verifier cannot establish stays unproved.
-
-```text
-prove nonnegative(n: Int) {
-    n >= 0 implies half(n) >= 0
-}
-```
-
-## Future systems and ML (proposed)
-
-These features still need runtime support, libraries or both. The proposed spellings may change.
-
-### Read-only access
-
-Read a value temporarily while the caller keeps ownership.
-
-```text
-fn size(data: borrow Bytes) -> Int {
-    data.len()
-}
-```
-
-### Transfer ownership
-
-Give next control of the buffer. The compiler would reject further use of the old name.
-
-```text
-let next = move buffer
-```
-
-### Background work
-
-Start a separate task and wait for the answer when you need it.
-
-```text
-let job = spawn square(9)
-let answer = await job
-```
-
-### Stateful worker
-
-Define a worker with its own count. It would handle one message at a time.
-
-```text
-actor Counter {
-    state count = 0
-    on Add(n: Int) { count = count + n }
-}
-```
-
-### Send a message
-
-Ask a counter to add 5 without waiting for a reply.
-
-```text
-let counter = spawn Counter()
-send counter, Add(5)
-```
-
-### Supervision
-
-Restart a failed worker. Keeping its old value would need a separate recovery plan.
-
-```text
-let counter = supervise(fn() {
-    spawn Counter()
-})
-```
-
-### Live upgrades
-
-Switch code between messages after checking how to move the state safely.
-
-```text
-upgrade counter to CounterV2 using migrate
-```
-
-### Parallel lists
-
-Resize independent images at the same time and keep the results in order.
-
-```text
-images.parallel_map(resize)
-```
-
-### Machine learning
-
-A future library could find how quickly a calculation changes. For x squared at 3, the slope is 6.
-
-```text
-let slope = grad(fn(x) { x * x })
-slope(3.0)
-```

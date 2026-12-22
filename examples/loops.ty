@@ -1,4 +1,4 @@
-// Odd numbers from 1 through 9, followed by a countdown.
+// Print the sum of odd numbers from 1 through 9, then count down from 3.
 fn main() {
     var total = 0
     for n in 1 to 9 step 2 {

@@ -7,8 +7,8 @@ root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
 mkdir "$1"
 cd "$1"
 
-# Keep source code as text. Decode expected stdout with printf only at the
-# end, since a quoted string in the corpus includes an actual NUL byte.
+# Decode escapes with printf only when writing the expected output file.
+# Shell variables cannot hold the NUL bytes some programs print.
 awk '
 function fail(msg) { id=""; print FILENAME ":" FNR ": " msg > "/dev/stderr"; exit 1 }
 function finish() {
@@ -52,7 +52,7 @@ id == "" && NF { fail("Expected a case header") }
 END { finish() }
 ' "$root/tests-native/traps.tsv" "$root"/tests-native/*.cases >expected.tsv
 
-# Every runnable fence must have one output block in its own section.
+# Each runnable example has an optional input block and one output block.
 awk '
 function fail() { print "Check the guide example near line " NR > "/dev/stderr"; exit 1 }
 /^### / { if (state) fail(); title=$0 }
@@ -63,16 +63,18 @@ function fail() { print "Check the guide example near line " NR > "/dev/stderr";
     state=1
     next
 }
+/^\*\*Input\*\*$/ && state == 2 { state=4; next }
+/^```text$/ && state == 4 { file=id ".in"; state=5; next }
 /^```text$/ && state == 2 { file=id ".out"; state=3; next }
 /^```$/ && state {
     close(file)
-    if (state == 1) state=2
+    if (state == 1 || state == 5) state=2
     else if (state == 3) { print id "\tpass"; state=0; title="" }
     else fail()
     next
 }
-state == 1 || state == 3 { print $0 > file }
-END { if (state || count < 112) fail() }
+state == 1 || state == 3 || state == 5 { print $0 > file }
+END { if (state || count < 113) fail() }
 ' "$root/docs/syntax.md" >manifest.tsv
 
 # The large boundary inputs are easier to review as generators.

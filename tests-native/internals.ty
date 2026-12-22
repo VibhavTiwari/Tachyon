@@ -96,7 +96,7 @@ fn check_decimals() {
     check_decimal("1e-500", 0)
 }
 
-// Reference digests cover the entire original Mach-O image, including its
+// Reference digests cover the complete Mach-O image, including its
 // load commands, symbol table, UUID, padding and every signed page hash.
 fn check_image(size, expected_size, digest: String) {
     let p = alloc(expected_size / 8 + 1)

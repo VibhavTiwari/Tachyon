@@ -1,21 +1,20 @@
 # Bootstrapping Tachyon
 
-A compiler written in its own language needs one working compiler to start. This directory contains the ARM64 macOS executable `tachyon-arm64` and its SHA-256 digest. It is a native compiler, built from the same Tachyon sources as this first self-hosted revision. It is not a universal binary or a notarised application.
+The first build needs a working compiler. This directory contains an ARM64 macOS executable, `tachyon-arm64`, and its SHA-256 digest. The executable has an ad hoc signature. Use a repository revision you trust.
 
-## Where the first executable came from
+## Seed provenance
 
-The earlier compiler was extended temporarily with checked word and byte storage, bit operations, string bytes, standard streams and process exit. That bridge compiled the first Tachyon implementation. The resulting ARM64 executable then took over the build. Subsequent compiler revisions were built using Tachyon itself. The bridge is unnecessary for builds from this checkout.
+The [first self-hosted revision](https://github.com/VibhavTiwari/Tachyon/commit/3758b545a6faa00e9ae8d8f05639dc7e893dbee1) contains the source for this seed. An earlier compiler extended with byte access, bit operations and standard streams built the first version. Tachyon compiled each subsequent version.
 
-The first seed was built and run under ARM64 instruction emulation with Darwin system calls modelled on a Linux host. The development and production compilers each reproduced the same production executable. Native macOS loading, signing policy and performance are separate checks. Run `./bin/tachyon test` on Apple Silicon to exercise them, and `./tools/bench-mac` to measure speed.
+The seed was built under ARM64 emulation with modelled Darwin system calls. Development and production builds of the compiler both reproduced the same production executable. Run `./bin/tachyon test` on Apple Silicon to check native loading and signatures.
 
 ## Rebuild
 
 ```sh
 ./tools/bootstrap --verify
-cmp bootstrap/tachyon-arm64 build/tachyon
 ```
 
-The second command checks that a checkout with the original seed sources reproduces that seed. A later compiler change can legitimately produce a different binary. The build script always uses a fresh temporary directory and installs the second build only after the requested checks pass.
+The build script uses a fresh temporary directory and installs the second build only after the requested checks pass. It compares successive builds of the current source. The bundled seed stays pinned across source changes, so its bytes can differ from the current build.
 
 1. Check the seed digest and ask macOS to verify the executable's ad hoc signature.
 2. Concatenate `compiler/*.ty` in bytewise filename order under `LC_ALL=C`. The first byte of the input selects a mode. The remaining bytes are source.
