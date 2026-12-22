@@ -1,0 +1,125 @@
+// case bit-operations pass 12\n252\n240\n-9223372036854775808\n1\n15\n
+fn main() {
+    print(band(60, 204))
+    print(bor(60, 204))
+    print(bxor(60, 204))
+    print(shl(1, 63))
+    print(shr(-9223372036854775808, 63))
+    shr(-1, 60)
+}
+
+// case word-and-byte-aliases pass 16\n0\n52\n18\n13330\n255\n
+fn main() {
+    print(workspace(2))
+    print(mem(1))
+    poke(0, 4660)
+    print(octet(0))
+    print(octet(1))
+    setbyte(0, 18)
+    setbyte(1, 52)
+    print(mem(0))
+    poke(1, -1)
+    octet(15)
+}
+
+// case string-bytes pass 3\n226\n130\n185\n0\n0\n
+fn main() {
+    let s = "₹"
+    print(textlen(s))
+    print(textbyte(s, 0))
+    print(textbyte(s, 1))
+    print(textbyte(s, 2))
+    print(textbyte(s, 3))
+    textbyte(s, -1)
+}
+
+// case streams pass hello\n
+// stdin hello
+// stderr hello
+fn main() {
+    workspace(1)
+    let n = readin(2, 6)
+    send(2, n)
+    warn(2, n)
+    quit(0)
+}
+
+// case binary-output pass A\0000B
+fn main() {
+    workspace(1)
+    setbyte(5, 65)
+    setbyte(7, 66)
+    send(5, 3)
+    quit(0)
+}
+
+// case streams-empty pass 0\n
+fn main() {
+    workspace(1)
+    send(8, 0)
+    warn(8, 0)
+    readin(0, 8)
+}
+
+// case workspace-empty arena
+fn main() { workspace(0) }
+
+// case workspace-negative arena
+fn main() { workspace(-1) }
+
+// case workspace-oversize arena
+fn main() { workspace(288230376151711744) }
+
+// case workspace-duplicate arena
+fn main() { workspace(1); workspace(1) }
+
+// case workspace-uninitialized bounds
+fn main() { mem(0) }
+
+// case workspace-read-word-outside bounds
+fn main() { workspace(1); mem(1) }
+
+// case workspace-write-word-negative bounds
+fn main() { workspace(1); poke(-1, 0) }
+
+// case workspace-read-byte-negative bounds
+fn main() { workspace(1); octet(-1) }
+
+// case workspace-write-byte-outside bounds
+fn main() { workspace(1); setbyte(8, 0) }
+
+// case workspace-write-overflow bounds
+fn main() { workspace(1); send(7, 9223372036854775807) }
+
+// case workspace-warn-negative bounds
+fn main() { workspace(1); warn(0, -1) }
+
+// case workspace-read-overflow bounds
+fn main() { workspace(1); readin(8, 1) }
+
+// case workspace-read-negative bounds
+fn main() { workspace(1); readin(-1, 0) }
+
+// case workspace-type reject
+fn main() { workspace("8") }
+
+// case workspace-type-argument reject
+fn main() { workspace(1); poke(0, "hello") }
+
+// case system-bit-arity reject
+fn main() { bxor(1) }
+
+// case system-bit-type reject
+fn main() { shl(true, 5) }
+
+// case system-text-arity reject
+fn main() { textlen("abc", 2) }
+
+// case system-text-type reject
+fn main() { textbyte(65, 0) }
+
+// case system-stream-arity reject
+fn main() { send(0) }
+
+// case system-quit-arity reject
+fn main() { quit() }

@@ -1,0 +1,221 @@
+// Statements own their slots until the enclosing block ends. Parsing a
+// nested scope restores its bindings, while slot numbers stay unique within
+// this function. A statement may expand into several linked IR nodes.
+
+fn blk_value(id, hint) {
+    expect(61)
+    let k = token()
+    if k == 0 or k == 125 or k == 59 or k == 301 or k == 302 or k == 305 or k == 306 or k == 308 or k == 309 {
+        poke(3, mem(3) - 4)
+        if id == 0 { fail("Give these names a tuple after '='.") }
+        namederror(id, "needs a value after '='.")
+    }
+    let n = expr(1, 0, hint)
+    if hint >= 0 { need(typ(n), hint) }
+    n
+}
+
+fn blk_unpack() {
+    expect(40)
+    let start = mem(3)
+    var count = 0
+    while token() != 41 {
+        name()
+        count = count + 1
+        if not accept(44) { break }
+    }
+    expect(41)
+    if count < 2 { fail("Use at least two names to unpack a tuple.") }
+    let rhs = blk_value(0, -1)
+    let t = typ(rhs)
+    if kind(t) != 30 or mem(t + 2) != count {
+        fail("Use one name for each item in the tuple.")
+    }
+    // Keep a single owner of the source, even when all fields are skipped.
+    let slot = freshslot()
+    let head = store(slot, rhs)
+    var tail = head
+    var part = mem(t + 1)
+    var i = 0
+    while i < count {
+        let id = mem(start + i * 8 + 1)
+        if not isname(id, "_") {
+            let dest = bindname(id, typ(part), 0)
+            let step = store(dest, field(local(slot, t), i, typ(part)))
+            linknodes(tail, step)
+            tail = step
+        }
+        part = mem(part + 5)
+        i = i + 1
+    }
+    head
+}
+
+fn blk_declare(mut) {
+    advance()
+    if token() == 40 {
+        if mut != 0 { fail("Use 'let' to unpack a tuple.") }
+        blk_unpack()
+    } else {
+        let id = name()
+        let hint = if accept(58) { readtype() } else { -1 }
+        let rhs = blk_value(id, hint)
+        if typ(rhs) == 0 { fail("This step has no result to store. Use it on its own line.") }
+        let slot = bindname(id, typ(rhs), mut)
+        ir(3, slot, rhs, 0, mut, 0)
+    }
+}
+
+fn blk_assignment() {
+    let id = name()
+    if newline() { fail("Put '=' on the same line as the name.") }
+    let entry = binding(id)
+    if entry == 0 { namederror(id, "has no value yet. Use 'var' to give it one.") }
+    if mem(entry + 3) == 0 { namederror(id, "is fixed. Use 'var' for a value you want to change.") }
+    let rhs = blk_value(id, mem(entry + 2))
+    ir(3, mem(entry + 4), rhs, 1, 0, 0)
+}
+
+fn blk_loopbody() {
+    let depth = mem(6)
+    poke(6, depth + 1)
+    let body = parseblock(-2)
+    poke(6, depth)
+    body
+}
+
+fn blk_for() {
+    let id = name()
+    if not accept(307) { fail("Put 'in' after the loop variable, like 'for i in 1 to 5'.") }
+    let first = expr(1, 0, -1)
+    let env = mem(4)
+    var loop = 0
+    if word("to") or word("until") {
+        let op = if word("to") { 17 } else { 18 }
+        advance()
+        need(typ(first), 1)
+        let bound = expr(1, 0, -1)
+        need(typ(bound), 1)
+        var step = num(1)
+        if word("step") {
+            advance()
+            step = expr(1, 0, -1)
+            need(typ(step), 1)
+        }
+        let counter = bindname(id, 1, 0)
+        loop = ir(op, counter, first, bound, step, 0)
+        poke(loop + 7, blk_loopbody())
+    } else {
+        if token() == 264 or word("step") {
+            fail("Use '1 to 5' to include 5 or '1 until 5' to stop before it.")
+        }
+        let t = typ(first)
+        var source = first
+        if kind(t) == 26 {
+            source = native("rt_keys", first, type2(20, mem(t + 1), 0), 4)
+        } else if not seq_items(kind(t)) {
+            fail("Loop over a collection or a range like '1 to 5'.")
+        }
+        let item = itemtype(typ(source))
+        let slot = bindname(id, item, 0)
+        let width = if t == 15 { 1 } else { 8 }
+        loop = ir(19, slot, source, blk_loopbody(), width, 0)
+        poke(loop + 7, item)
+    }
+    poke(4, env)
+    loop
+}
+
+fn blk_end_atom(k) -> Bool {
+    k == 41 or k == 93 or k == 125 or k == 310 or k == 311 or (k >= 270 and k <= 274)
+}
+
+// Only the final expression inherits the block's expected result type.
+// Look past nested delimiters and line continuations without parsing an
+// expression twice. An if or match in statement position discards its arms.
+fn blk_hint(hint) {
+    var branch = token() == 303 or token() == 313
+    var final = true
+    var depth = 0
+    var p = mem(3)
+    var previous = 0
+    if hint >= 0 or branch {
+        while mem(p) != 0 {
+            let k = mem(p)
+            if depth == 0 {
+                if k == 125 { break }
+                if k == 59 { final = false; break }
+                if previous == 125 and k != 304 {
+                    if k == 46 or k == 91 or k == 43 or k == 45 or k == 42 or k == 47 or k == 37 or k == 60 or k == 62 or (k >= 256 and k <= 261) {
+                        if k == 46 or mem(p + 3) == 0 { branch = false }
+                    } else if k != 123 {
+                        final = false
+                        break
+                    }
+                }
+                if mem(p + 3) != 0 and k != 46 and k != 304 and k != 123 and blk_end_atom(previous) {
+                    final = false
+                    break
+                }
+            }
+            if k == 40 or k == 91 or k == 123 { depth = depth + 1 }
+            if k == 41 or k == 93 or k == 125 { depth = depth - 1 }
+            previous = k
+            p = p + 4
+        }
+    }
+    if final and hint != -2 { hint } else if branch { -2 } else { -1 }
+}
+
+fn blk_statement(hint) {
+    if token() == 301 { blk_declare(0) }
+    else if token() == 302 { blk_declare(1) }
+    else if accept(306) { blk_for() }
+    else if accept(305) {
+        let test = expr(1, 0, -1)
+        need(typ(test), 2)
+        ir(6, test, blk_loopbody(), 0, 0, 0)
+    } else if token() == 308 or token() == 309 {
+        if mem(6) == 0 { fail("Use 'break' or 'continue' inside a loop.") }
+        let op = token() - 301
+        advance()
+        ir(op, 0, 0, 0, 0, 0)
+    } else if token() == 270 and mem(mem(3) + 4) == 61 {
+        blk_assignment()
+    } else {
+        let node = expr(1, 0, blk_hint(hint))
+        if token() == 61 { fail("Assign to a variable name, or use '==' to compare values.") }
+        node
+    }
+}
+
+fn parseblock(hint) -> Int {
+    expect(123)
+    let env = mem(4)
+    var head = 0
+    var tail = 0
+    while token() != 125 {
+        let start = token()
+        if start == 0 or start == 41 or start == 93 or start == 304 or start == 300 {
+            fail("Add a closing '}' for this block.")
+        }
+        let node = blk_statement(hint)
+        if tail == 0 { head = node } else { linknodes(tail, node) }
+        tail = node
+        while mem(tail + 5) != 0 { tail = mem(tail + 5) }
+        let separator = accept(59)
+        let declaration = start == 301 or start == 302
+        if token() == 125 {
+            if separator and start != 308 and start != 309 and not (mem(node) == 3 and mem(node + 3) == 1) {
+                fail("Remove this semicolon. The last value is the result.")
+            }
+            if declaration { fail("This block needs a result. Put a value or calculation before '}'.") }
+        } else if not separator and not newline() and not declaration and start != 305 and start != 306 and mem(node) != 5 {
+            fail("Start the next step on a new line or add ';' between steps.")
+        }
+    }
+    if head == 0 { fail("This block needs a result. Put a value or calculation before '}'.") }
+    expect(125)
+    poke(4, env)
+    blockof(head, if hint == -2 { 0 } else { typ(tail) })
+}

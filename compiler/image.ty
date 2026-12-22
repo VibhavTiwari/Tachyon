@@ -1,0 +1,320 @@
+// ARM64 Mach-O writer. All file offsets are bytes. Only the SHA workspace
+// and aligned 64-bit writes use word indices. The code begins at byte 4096.
+
+fn image_pair(p, low, high) {
+    poke(p / 8, bor(low, shl(high, 32)))
+}
+
+fn image_name(p, s: String) {
+    var i = 0
+    let count = textlen(s)
+    while i < count {
+        setbyte(p + i, textbyte(s, i))
+        i = i + 1
+    }
+    0
+}
+
+// Mach-O is little endian. The embedded code signature uses network order.
+fn image_be32(p, x) {
+    setbyte(p, band(shr(x, 24), 255))
+    setbyte(p + 1, band(shr(x, 16), 255))
+    setbyte(p + 2, band(shr(x, 8), 255))
+    setbyte(p + 3, band(x, 255))
+    0
+}
+
+// FIPS 180-4, sections 4.2.2 and 6.2. The constants, hash state, message
+// schedule and final one or two blocks share a single bounded workspace.
+fn image_constants(k) {
+    poke(k + 0, 1116352408)
+    poke(k + 1, 1899447441)
+    poke(k + 2, 3049323471)
+    poke(k + 3, 3921009573)
+    poke(k + 4, 961987163)
+    poke(k + 5, 1508970993)
+    poke(k + 6, 2453635748)
+    poke(k + 7, 2870763221)
+    poke(k + 8, 3624381080)
+    poke(k + 9, 310598401)
+    poke(k + 10, 607225278)
+    poke(k + 11, 1426881987)
+    poke(k + 12, 1925078388)
+    poke(k + 13, 2162078206)
+    poke(k + 14, 2614888103)
+    poke(k + 15, 3248222580)
+    poke(k + 16, 3835390401)
+    poke(k + 17, 4022224774)
+    poke(k + 18, 264347078)
+    poke(k + 19, 604807628)
+    poke(k + 20, 770255983)
+    poke(k + 21, 1249150122)
+    poke(k + 22, 1555081692)
+    poke(k + 23, 1996064986)
+    poke(k + 24, 2554220882)
+    poke(k + 25, 2821834349)
+    poke(k + 26, 2952996808)
+    poke(k + 27, 3210313671)
+    poke(k + 28, 3336571891)
+    poke(k + 29, 3584528711)
+    poke(k + 30, 113926993)
+    poke(k + 31, 338241895)
+    poke(k + 32, 666307205)
+    poke(k + 33, 773529912)
+    poke(k + 34, 1294757372)
+    poke(k + 35, 1396182291)
+    poke(k + 36, 1695183700)
+    poke(k + 37, 1986661051)
+    poke(k + 38, 2177026350)
+    poke(k + 39, 2456956037)
+    poke(k + 40, 2730485921)
+    poke(k + 41, 2820302411)
+    poke(k + 42, 3259730800)
+    poke(k + 43, 3345764771)
+    poke(k + 44, 3516065817)
+    poke(k + 45, 3600352804)
+    poke(k + 46, 4094571909)
+    poke(k + 47, 275423344)
+    poke(k + 48, 430227734)
+    poke(k + 49, 506948616)
+    poke(k + 50, 659060556)
+    poke(k + 51, 883997877)
+    poke(k + 52, 958139571)
+    poke(k + 53, 1322822218)
+    poke(k + 54, 1537002063)
+    poke(k + 55, 1747873779)
+    poke(k + 56, 1955562222)
+    poke(k + 57, 2024104815)
+    poke(k + 58, 2227730452)
+    poke(k + 59, 2361852424)
+    poke(k + 60, 2428436474)
+    poke(k + 61, 2756734187)
+    poke(k + 62, 3204031479)
+    poke(k + 63, 3329325298)
+    0
+}
+
+fn image_compress(k, block) {
+    let mask = 4294967295
+    let state = k + 64
+    let schedule = state + 8
+    var i = 0
+    while i < 16 {
+        let p = block + 4 * i
+        let hi = octet(p) * 256 + octet(p + 1)
+        let lo = octet(p + 2) * 256 + octet(p + 3)
+        poke(schedule + i, hi * 65536 + lo)
+        i = i + 1
+    }
+    // Duplicate a 32-bit word in both halves of a register. Right shifts
+    // then give rotations in the low half, which we keep with the mask.
+    while i < 64 {
+        let j = schedule + i
+        let x = mem(j - 15)
+        let y = mem(j - 2)
+        let xx = bor(x, shl(x, 32))
+        let yy = bor(y, shl(y, 32))
+        let sx = band(bxor(bxor(shr(xx, 7), shr(xx, 18)), shr(x, 3)), mask)
+        let sy = band(bxor(bxor(shr(yy, 17), shr(yy, 19)), shr(y, 10)), mask)
+        poke(j, band(mem(j - 16) + sx + mem(j - 7) + sy, mask))
+        i = i + 1
+    }
+    var a = mem(state)
+    var b = mem(state + 1)
+    var c = mem(state + 2)
+    var d = mem(state + 3)
+    var e = mem(state + 4)
+    var f = mem(state + 5)
+    var g = mem(state + 6)
+    var h = mem(state + 7)
+    i = 0
+    while i < 64 {
+        let aa = bor(a, shl(a, 32))
+        let ee = bor(e, shl(e, 32))
+        let sa = band(bxor(bxor(shr(aa, 2), shr(aa, 13)), shr(aa, 22)), mask)
+        let se = band(bxor(bxor(shr(ee, 6), shr(ee, 11)), shr(ee, 25)), mask)
+        let choose = bxor(g, band(e, bxor(f, g)))
+        let majority = bor(band(a, b), band(c, bxor(a, b)))
+        let t1 = h + se + choose + mem(k + i) + mem(schedule + i)
+        let t2 = sa + majority
+        h = g
+        g = f
+        f = e
+        e = band(d + t1, mask)
+        d = c
+        c = b
+        b = a
+        a = band(t1 + t2, mask)
+        i = i + 1
+    }
+    poke(state, band(mem(state) + a, mask))
+    poke(state + 1, band(mem(state + 1) + b, mask))
+    poke(state + 2, band(mem(state + 2) + c, mask))
+    poke(state + 3, band(mem(state + 3) + d, mask))
+    poke(state + 4, band(mem(state + 4) + e, mask))
+    poke(state + 5, band(mem(state + 5) + f, mask))
+    poke(state + 6, band(mem(state + 6) + g, mask))
+    poke(state + 7, band(mem(state + 7) + h, mask))
+    0
+}
+
+fn image_hash(k, start, count, destination, words) {
+    let state = k + 64
+    poke(state, 1779033703)
+    poke(state + 1, 3144134277)
+    poke(state + 2, 1013904242)
+    poke(state + 3, 2773480762)
+    poke(state + 4, 1359893119)
+    poke(state + 5, 2600822924)
+    poke(state + 6, 528734635)
+    poke(state + 7, 1541459225)
+    var p = start
+    let end = start + count
+    while p + 64 <= end {
+        image_compress(k, p)
+        p = p + 64
+    }
+    let tail = (state + 8 + 64) * 8
+    let remaining = end - p
+    let padded = if remaining < 56 { 64 } else { 128 }
+    var i = 0
+    while i < padded / 8 {
+        poke(tail / 8 + i, 0)
+        i = i + 1
+    }
+    i = 0
+    while i < remaining {
+        setbyte(tail + i, octet(p + i))
+        i = i + 1
+    }
+    setbyte(tail + remaining, 128)
+    image_be32(tail + padded - 8, shr(count, 29))
+    image_be32(tail + padded - 4, count * 8)
+    image_compress(k, tail)
+    if padded == 128 { image_compress(k, tail + 64) }
+    i = 0
+    while i < words {
+        image_be32(destination + i * 4, mem(state + i))
+        i = i + 1
+    }
+    0
+}
+
+// LC_SEGMENT_64 with either zero sections or one 80-byte section.
+fn image_segment(p, name: String, address, virtual_size, offset, length, access, sections) {
+    image_pair(p, 25, 72 + sections * 80)
+    image_name(p + 8, name)
+    poke(p / 8 + 3, address)
+    poke(p / 8 + 4, virtual_size)
+    poke(p / 8 + 5, offset)
+    poke(p / 8 + 6, length)
+    image_pair(p + 56, access, access)
+    image_pair(p + 64, sections, 0)
+    0
+}
+
+fn image_header(base, size, text, limit, signature) {
+    let vm = 4294967296
+    let link = 32 + signature
+    let link_vm = (link + 16383) / 16384 * 16384
+    // mach_header_64. PIE executable with 12 load commands.
+    image_pair(base, 4277009103, 16777228)
+    image_pair(base + 8, 0, 2)
+    image_pair(base + 16, 12, 624)
+    image_pair(base + 24, 2097285, 0)
+    image_segment(base + 32, "__PAGEZERO", 0, vm, 0, 0, 0, 0)
+    image_segment(base + 104, "__TEXT", vm, text, 0, text, 5, 1)
+    image_name(base + 176, "__text")
+    image_name(base + 192, "__TEXT")
+    poke(base / 8 + 26, vm + 4096)
+    poke(base / 8 + 27, size)
+    image_pair(base + 224, 4096, 2)
+    image_pair(base + 240, 2147484672, 0)
+    image_segment(base + 256, "__LINKEDIT", vm + text, link_vm, text, link, 1, 0)
+
+    // No external fixups. The one local symbol is _main.
+    image_pair(base + 328, 2147483682, 48)
+    image_pair(base + 376, 2, 24)
+    image_pair(base + 384, text, 1)
+    image_pair(base + 392, text + 16, 16)
+    image_pair(base + 400, 11, 80)
+    image_pair(base + 408, 0, 1)
+    image_pair(base + 416, 1, 0)
+    image_pair(base + 424, 1, 0)
+    image_pair(base + text, 1, 270)
+    poke((base + text) / 8 + 1, vm + 4096)
+    image_name(base + text + 17, "_main")
+
+    // dyld, UUID, macOS 11, LC_MAIN, libSystem and LC_CODE_SIGNATURE.
+    image_pair(base + 480, 14, 32)
+    image_pair(base + 488, 12, 0)
+    image_name(base + 492, "/usr/lib/dyld")
+    image_pair(base + 512, 27, 24)
+    image_pair(base + 536, 50, 24)
+    image_pair(base + 544, 1, 720896)
+    image_pair(base + 552, 720896, 0)
+    image_pair(base + 560, 2147483688, 24)
+    image_pair(base + 568, 4096, 0)
+    image_pair(base + 584, 12, 56)
+    image_pair(base + 592, 24, 2)
+    image_pair(base + 600, 65536, 65536)
+    image_name(base + 608, "/usr/lib/libSystem.B.dylib")
+    image_pair(base + 640, 29, 16)
+    image_pair(base + 648, limit, signature)
+    0
+}
+
+fn image_sign(k, base, text, limit, pages, signature) {
+    // One CodeDirectory in a SuperBlob. First hash at directory + 108.
+    let blob = base + limit
+    let directory = blob + 20
+    image_be32(blob, 4208856256)
+    image_be32(blob + 4, signature)
+    image_be32(blob + 8, 1)
+    image_be32(blob + 16, 20)
+    image_be32(directory, 4208856066)
+    image_be32(directory + 4, signature - 20)
+    image_be32(directory + 8, 132096)
+    image_be32(directory + 12, 131074)
+    image_be32(directory + 16, 108)
+    image_be32(directory + 20, 88)
+    image_be32(directory + 28, pages)
+    image_be32(directory + 32, limit)
+    setbyte(directory + 36, 32)
+    setbyte(directory + 37, 2)
+    setbyte(directory + 39, 12)
+    image_be32(directory + 76, text)
+    image_be32(directory + 84, 1)
+    image_name(directory + 88, "tachyon-macos-arm64")
+    // Hash the final header and all executable pages. The symbol and
+    // string tables form a last partial page of exactly 32 bytes.
+    var page = 0
+    while page < pages {
+        let length = if page + 1 == pages { 32 } else { 4096 }
+        image_hash(k, base + page * 4096, length, directory + 108 + page * 32, 8)
+        page = page + 1
+    }
+    0
+}
+
+// Reserve a zeroed buffer of text + 192 + text / 128 bytes before calling.
+// The first byte of the code is always the entry point.
+fn image(base, size) -> Int {
+    if base < 0 or base % 8 != 0 or size <= 0 or size % 4 != 0 or size > 4294946816 {
+        0
+    } else {
+        let text = (4096 + size + 16383) / 16384 * 16384
+        let limit = text + 32
+        let pages = text / 4096 + 1
+        let signature = 128 + pages * 32
+        let k = alloc(152)
+        image_constants(k)
+        image_header(base, size, text, limit, signature)
+        // Hash the entry offset and code together for a stable 16-byte UUID.
+        poke(base / 8 + 511, 4096)
+        image_hash(k, base + 4088, size + 8, base + 520, 4)
+        poke(base / 8 + 511, 0)
+        image_sign(k, base, text, limit, pages, signature)
+        limit + signature
+    }
+}

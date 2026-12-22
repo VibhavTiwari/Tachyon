@@ -1,0 +1,192 @@
+// case ownership-break-continue-and-iteration-while-rebinding-1 pass 900\n
+fn main() {
+    var total = 0
+    for i in 1 to 40 {
+        var source = [[1], [2], [3]]
+        for row in source {
+            let local = row.push(i)
+            source = [[100]]
+            if row.first() == 1 { continue }
+            if row.first() == 3 { break }
+            total = total + local.sum()
+        }
+    }
+    total
+}
+
+// case ownership-callbacks-returning-heap-values-1 pass 2\n2\n11\n
+fn keep(xs: List[Int]) -> Bool { xs.first() != 0 }
+fn append_one(xs: List[Int]) -> List[Int] { xs.push(1) }
+fn combine(acc: List[Int], xs: List[Int]) -> List[Int] {
+    acc.push(xs.sum())
+}
+fn main() {
+    let rows = [[0], [3], [2, 4]]
+    let result = rows.filter(keep).map(append_one).fold([], combine)
+    print(rows.at(2).len())
+    print(result.len())
+    result.sum()
+}
+
+// case ownership-exclusive-replacement-reuses-buffer-and-aliases-do-not-1 pass 202\n
+fn main() {
+    var xs = [1, 2]
+    for n in 1 to 200 { xs = xs.update(0, n) }
+    xs.sum()
+}
+
+// case ownership-exclusive-replacement-reuses-buffer-and-aliases-do-not-2 pass 202\n
+fn main() {
+    var xs = array([1, 2])
+    for n in 1 to 200 { xs = xs.update(0, n) }
+    xs.sum()
+}
+
+// case ownership-exclusive-replacement-reuses-buffer-and-aliases-do-not-3 pass 202\n
+fn main() {
+    var xs = bytes([1, 2])
+    for n in 1 to 200 { xs = xs.update(0, n) }
+    xs.sum()
+}
+
+// case ownership-exclusive-replacement-reuses-buffer-and-aliases-do-not-4 pass 7\n7\n0\n10\n
+fn main() {
+    var xs = [7, 3, 1]
+    let alias = xs
+    let view = xs[0 until 2]
+    xs = xs.update(0, 6)
+    var tail = xs.pop_front()
+    tail = tail.update(0, 0)
+    print(alias.first())
+    print(view.first())
+    print(tail.first())
+    xs.sum()
+}
+
+// case ownership-in-place-bounds-and-byte-checks-1 bounds
+fn main() { var xs = [0]; xs = xs.update(-1, 2) }
+
+// case ownership-in-place-bounds-and-byte-checks-2 bounds
+fn main() { var xs = [0]; xs = xs.update(1, 2) }
+
+// case ownership-in-place-bounds-and-byte-checks-3 byte
+fn main() { var xs = bytes([1]); xs = xs.update(0, 256) }
+
+// case ownership-loop-exit-while-evaluating-an-argument-or-element-1 pass 12\n
+fn use_first(xs: List[Int], n) { xs.first() + n }
+fn main() {
+    var total = 0
+    for i in 1 to 20 {
+        let n = use_first([i], if true {
+            if i % 2 == 0 { continue }
+            1
+        } else { 0 })
+        let pair = ([n], if true {
+            if i == 7 { break }
+            2
+        } else { 0 })
+        total = total + pair[0].sum()
+    }
+    total
+}
+
+// case ownership-map-entries-copied-replaced-removed-and-projected-1 pass 9\n42\n12\n4\n
+fn main() {
+    let m = {"a": [1], "a": [4], "b": [9]}
+    var updated = m.delete("missing")
+    updated = updated.put("b", [12])
+    let values = updated.values()
+    updated = updated.delete("a")
+    print(m.at("b").first())
+    print(updated.get_or("a", [42]).first())
+    print(values.at(1).first())
+    match m["a"] { Some(xs) => xs.first(), None => -1 }
+}
+
+// case ownership-mixed-fields-and-enum-payloads-1 pass tea\n117\n
+type Item { id: Int, amounts: List[Int], name: String }
+enum Choice { Empty, Full(Item, Int, List[Int]) }
+fn choose(xs: List[Int]) -> Choice {
+    let item = Item(id: 3, amounts: xs, name: "tea")
+    Full(item, 5, xs)
+}
+fn main() {
+    let data = (choose([2, 3]), Empty, 99)
+    let (first, _, n) = data
+    match first {
+        Empty => 0,
+        Full(item, amount, alias) => {
+            print(item.name)
+            n + item.id + item.amounts.sum() + amount + alias.sum()
+        }
+    }
+}
+
+// case ownership-owning-values-across-calls-and-recursion-1 pass 7\n3\n
+fn loop(xs: List[Int], n) -> List[Int] {
+    if n == 0 { xs } else { loop(xs.update(0, n), n - 1) }
+}
+fn main() {
+    let original = [5, 2]
+    let result = loop(original, 32)
+    print(original.sum())
+    result.sum()
+}
+
+// case ownership-replacement-while-borrowed-and-during-index-evaluation-1 pass 4\n5\n9\n
+fn main() {
+    var xs = [4, 5]
+    for n in xs {
+        xs = xs.update(1, 6)
+        print(n)
+    }
+    xs = xs.update(if true { xs = [8, 9]; 0 } else { 1 }, 3)
+    xs.sum()
+}
+
+// case ownership-returned-views-and-reassignment-1 pass 36\n10\n7\n13\n
+fn tail(xs: List[Int]) -> Slice[Int] {
+    xs[1 until xs.len()]
+}
+fn main() {
+    var data = [1, 2, 3, 4]
+    let kept = data
+    let view = tail(data).slice(1, 3)
+    data = [9, 9, 9, 9]
+    data = data
+    print(data.sum())
+    print(kept.sum())
+    print(view.sum())
+    tail([5, 6, 7]).sum()
+}
+
+// case ownership-set-operations-that-return-the-original-set-1 pass 15\n
+fn main() {
+    var s = set([7, 8])
+    for n in 1 to 40 {
+        s = s.insert(7)
+        s = s.remove(9)
+    }
+    s.sum()
+}
+
+// case ownership-storage-scales-with-live-data-not-total-allocations-1 pass 325\n
+fn main() {
+    var total = 0
+    for n in 1 to 25 {
+        let values = fill(n, [64, 32])
+        total = total + values.at(63, 31)
+    }
+    total
+}
+
+// case ownership-tensor-views-with-non-numeric-entries-1 pass 7\n3\n
+type Item { value: List[Int] }
+fn main() {
+    let source = Item(value: [3, 4])
+    let items = fill(source, [1, 2, 2])
+    let reshaped = items.reshape([2, 2]).transpose().flatten()
+    let selected = reshaped.at(3)
+    print(selected.value.sum())
+    tensor([[source]]).at(0, 0).value.first()
+}

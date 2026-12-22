@@ -1,0 +1,251 @@
+// Parse a value with the element type inferred so far. The result of a
+// statement such as print(x) has no representation in a collection.
+fn literal_value(hint) -> Int {
+    let n = expr(1, 1, hint)
+    if typ(n) == 0 { fail("This operation has no result to store.") }
+    if hint != -1 { need(typ(n), hint) }
+    n
+}
+
+fn literal_list(hint) -> Int {
+    expect(91)
+    var item = -1
+    if hint > 0 and kind(hint) == 20 { item = itemtype(hint) }
+    var head = 0
+    var last = 0
+    while token() != 93 {
+        let n = literal_value(item)
+        item = typ(n)
+        if head == 0 { head = n } else { linknodes(last, n) }
+        last = n
+        if not accept(44) { break }
+    }
+    expect(93)
+    if item == -1 { item = 1 }
+    ir(15, head, 0, 0, 0, type2(20, item, 0))
+}
+
+fn literal_map(hint) -> Int {
+    expect(123)
+    var key = -1
+    var item = -1
+    if hint > 0 and kind(hint) == 26 {
+        key = mem(hint + 1)
+        item = itemtype(hint)
+    }
+    var head = 0
+    var last = 0
+    while token() != 125 {
+        let k = literal_value(key)
+        key = typ(k)
+        if key != 2 and key != 3 and (not numeric(key) or floating(key)) {
+            fail("Use a whole number, boolean or string as the key.")
+        }
+        if not accept(58) { fail("Separate the key and its value with ':'.") }
+        let v = literal_value(item)
+        item = typ(v)
+        if head == 0 { head = k } else { linknodes(last, k) }
+        linknodes(k, v)
+        last = v
+        if not accept(44) { break }
+    }
+    expect(125)
+    if key == -1 { key = 1 }
+    if item == -1 { item = 1 }
+    // The map constructor consumes a flat list, including duplicate keys,
+    // in source order. The last value wins.
+    let words = ir(15, head, 0, 0, 0, type2(20, 1, 0))
+    native("rt_map", words, type2(26, key, item), 4)
+}
+
+// Look ahead only when a tuple annotation can change how the first item
+// is parsed. In ((a,b)) the outer parentheses group a single expression.
+fn literal_has_comma() -> Bool {
+    var p = mem(3)
+    var depth = 0
+    while mem(p) != 0 {
+        let op = mem(p)
+        if op == 40 or op == 91 or op == 123 { depth = depth + 1 }
+        if op == 41 or op == 93 or op == 125 {
+            if depth == 0 { break }
+            depth = depth - 1
+        }
+        if depth == 0 and op == 44 { break }
+        p = p + 4
+    }
+    mem(p) == 44
+}
+
+fn literal_group(hint) -> Int {
+    expect(40)
+    if token() == 41 { fail("Put a value or calculation inside these parentheses.") }
+    var types = 0
+    var first_hint = if numeric(hint) { -1 } else { hint }
+    if hint > 0 and kind(hint) == 30 and literal_has_comma() {
+        types = mem(hint + 1)
+        first_hint = typ(types)
+    }
+    let head = expr(1, 1, first_hint)
+    if not accept(44) {
+        expect(41)
+        head
+    } else {
+        if typ(head) == 0 { fail("This operation has no result to store.") }
+        if types != 0 { need(typ(head), first_hint) }
+        var last = head
+        var count = 1
+        while token() != 41 {
+            var item = -1
+            if types != 0 {
+                types = mem(types + 5)
+                if types != 0 { item = typ(types) }
+            }
+            let n = literal_value(item)
+            linknodes(last, n)
+            last = n
+            count = count + 1
+            if not accept(44) { break }
+        }
+        expect(41)
+        if count < 2 { fail("A tuple needs at least two items.") }
+        ir(15, head, 0, 0, 0, type2(30, head, count))
+    }
+}
+
+
+fn tuplefield(obj, idx) -> Int {
+    let t = typ(obj)
+    if kind(t) != 30 or typ(idx) != 1 or mem(idx) != 1 {
+        fail("Use a fixed position for a tuple, such as pair[0].")
+    }
+    let i = mem(idx + 1)
+    if i < 0 or i >= mem(t + 2) {
+        fail("This tuple has no item at that position. Count from zero.")
+    }
+    var part = mem(t + 1)
+    for j in 0 until i { part = mem(part + 5) }
+    field(obj, i, typ(part))
+}
+
+fn literal_field(t, id) {
+    if kind(t) != 31 { namederror(id, "is not a field here. For a call, add parentheses.") }
+    var part = mem(t + 1)
+    while part != 0 and mem(part + 1) != id { part = mem(part + 5) }
+    if part == 0 { namederror(id, "is not a field of this record.") }
+    part
+}
+
+fn recordfield(obj, id) -> Int {
+    let part = literal_field(typ(obj), id)
+    field(obj, mem(part + 4), typ(part))
+}
+
+// Evaluate each initializer once, in the caller's order. Construct the
+// final record in declaration order, filling gaps from an optional base.
+fn record(t) -> Int {
+    expect(40)
+    let fields = mem(t + 1)
+    let replacements = alloc(countargs(fields))
+    var base = -1
+    var steps = 0
+    var last = 0
+    while token() != 41 {
+        let slot = freshslot()
+        var n = 0
+        if accept(264) {
+            if steps != 0 { fail("Put the original record first, then list the changes.") }
+            n = literal_value(t)
+            base = slot
+        } else {
+            if token() != 270 { fail("Name each field. Try Point(x: 2, y: 3).") }
+            let id = name()
+            let part = literal_field(t, id)
+            let p = replacements + mem(part + 4)
+            if mem(p) != 0 { namederror(id, "already has a value. Keep just one.") }
+            if not accept(58) { fail("Put ':' between the field name and its value.") }
+            n = literal_value(typ(part))
+            poke(p, local(slot, typ(part)))
+        }
+        let step = store(slot, n)
+        if steps == 0 { steps = step } else { linknodes(last, step) }
+        last = step
+        if not accept(44) { break }
+    }
+    expect(41)
+    var part = fields
+    var head = 0
+    var tail = 0
+    while part != 0 {
+        let i = mem(part + 4)
+        var n = mem(replacements + i)
+        if n == 0 {
+            if base == -1 { namederror(mem(part + 1), "needs a value in this record.") }
+            n = field(local(base, t), i, typ(part))
+        }
+        if head == 0 { head = n } else { linknodes(tail, n) }
+        tail = n
+        part = mem(part + 5)
+    }
+    let packed = ir(15, head, 0, 0, 0, t)
+    if steps == 0 { packed } else {
+        linknodes(last, packed)
+        blockof(steps, t)
+    }
+}
+
+// A list made entirely of numeric literals can infer Float64 from a
+// decimal in any position. Stop at the closing bracket of the first
+// argument, so the remaining arguments never influence this choice.
+fn literal_decimal_list(nested: Bool) -> Bool {
+    var p = mem(3)
+    var depth = 0
+    var found = false
+    while mem(p) != 0 {
+        let op = mem(p)
+        if op == 91 {
+            if depth > 0 and not nested { break }
+            depth = depth + 1
+        } else if op == 93 {
+            depth = depth - 1
+            if depth == 0 { break }
+        } else if op == 272 {
+            found = true
+        } else if op != 271 and op != 274 and op != 45 and op != 44 {
+            break
+        }
+        p = p + 4
+    }
+    depth == 0 and found
+}
+
+fn tensorhint(id, expected) -> Int {
+    var target = -1
+    if expected > 0 and kind(expected) == 27 { target = itemtype(expected) }
+    if isname(id, "fill") {
+        target
+    } else if token() == 91 and (isname(id, "tensor") or isname(id, "reshape")) {
+        let nested = isname(id, "tensor")
+        var depth = 1
+        var p = mem(3) + 4
+        if nested {
+            while mem(p) == 91 {
+                depth = depth + 1
+                p = p + 4
+            }
+            // A variable or call can hide more list dimensions. Infer the
+            // actual input first and convert the completed tensor instead.
+            if mem(p) == 270 {
+                let s = mem(p + 1)
+                if not isname(s, "Some") and not isname(s, "None") and not isname(s, "Ok") and not isname(s, "Err") {
+                    target = -1
+                }
+            }
+            if mem(p) == 303 or mem(p) == 313 { target = -1 }
+        }
+        if target == -1 and literal_decimal_list(nested) { target = 10 }
+        if target != -1 {
+            for j in 0 until depth { target = type2(20, target, 0) }
+        }
+        target
+    } else { -1 }
+}

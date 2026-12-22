@@ -1,0 +1,232 @@
+// Tokens occupy four words: kind, decoded value, byte offset, newline before.
+// Punctuation uses ASCII. Operators 256..261 are == != <= >= and or.
+// 262 is ->, 263 is =>, 264 is .. . Literals and names start at 270.
+fn keyword(s: String, code) { poke(symbol(s) + 6, code) }
+fn keywords() {
+    keyword("and",260)
+    keyword("or",261)
+    keyword("fn",300)
+    keyword("let",301)
+    keyword("var",302)
+    keyword("if",303)
+    keyword("else",304)
+    keyword("while",305)
+    keyword("for",306)
+    keyword("in",307)
+    keyword("break",308)
+    keyword("continue",309)
+    keyword("true",310)
+    keyword("false",311)
+    keyword("not",312)
+    keyword("match",313)
+    keyword("type",314)
+    keyword("enum",315)
+}
+fn digit(c) { c >= 48 and c <= 57 }
+fn alpha(c) { c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) }
+
+fn unhex(v) {
+    if digit(v) { v - 48 } else {
+        let u = bor(v,32)
+        if u < 97 or u > 102 { fail("Use four hexadecimal digits in a Unicode escape.") }
+        u - 87
+    }
+}
+fn unicodeword(p) {
+    if p + 4 > mem(12) { fail("Incomplete Unicode escape.") }
+    var v = 0
+    for i in 0 until 4 { v = v * 16 + unhex(octet(p+i)) }
+    v
+}
+fn encodepoint(p, v) {
+    if v < 128 {
+        setbyte(p,v)
+        p + 1
+    } else {
+        var j = p
+        if v >= 65536 {
+            setbyte(j,240 + shr(v,18))
+            setbyte(j+1,128 + band(shr(v,12),63))
+            j = j + 2
+        } else if v >= 2048 {
+            setbyte(j,224 + shr(v,12))
+            j = j + 1
+        }
+        setbyte(j, (if v < 2048 {192} else {128}) + band(shr(v,6),63))
+        setbyte(j+1,128 + band(v,63))
+        j + 2
+    }
+}
+fn lextext(start, token) {
+    var i = start + 1
+    var escaped = false
+    while i < mem(12) and octet(i) != 34 {
+        if octet(i) < 32 { fail("Close the string before the end of the line.") }
+        if octet(i) == 92 {
+            i = i + 1
+            escaped = true
+        }
+        i = i + 1
+    }
+    if i >= mem(12) { fail("Close this string with a double quote.") }
+    var base = start + 1
+    var n = i - base
+    if escaped {
+        base = alloc((n+7) / 8) * 8
+        var dst = base
+        var j = start + 1
+        while j < i {
+            var c = octet(j)
+            j = j + 1
+            if c == 92 {
+                c = octet(j)
+                j = j + 1
+                if c == 117 {
+                    var cp = unicodeword(j)
+                    j = j + 4
+                    if cp >= 55296 and cp <= 56319 {
+                        if j+6 > i or octet(j) != 92 or octet(j+1) != 117 { fail("Missing second Unicode escape.") }
+                        let low = unicodeword(j+2)
+                        if low < 56320 or low > 57343 { fail("Invalid Unicode pair.") }
+                        cp = 65536 + (cp - 55296)*1024 + low - 56320
+                        j = j + 6
+                    } else if cp >= 56320 and cp <= 57343 { fail("Missing first Unicode escape.") }
+                    dst = encodepoint(dst, cp)
+                    continue
+                }
+                if c == 110 { c = 10 } else if c == 114 { c = 13 } else if c == 116 { c = 9 }
+                else if c == 98 { c = 8 } else if c == 102 { c = 12 }
+                else if c != 47 and c != 34 and c != 92 { fail("Check the backslash in this string.") }
+            }
+            setbyte(dst,c)
+            dst = dst + 1
+        }
+        n = dst - base
+    }
+    poke(token,273)
+    poke(token+1,intern(base,n))
+    i+1
+}
+
+fn lexnumber(start, token) {
+    var i = start
+    while digit(octet(i)) { i = i + 1 }
+    let end = i
+    if octet(i) == 46 and digit(octet(i+1)) {
+        i = i + 1
+        while digit(octet(i)) { i = i + 1 }
+    }
+    if bor(octet(i),32) == 101 {
+        i = i + 1
+        if octet(i) == 45 or octet(i) == 43 { i = i + 1 }
+        if not digit(octet(i)) { fail("Give the exponent a number.") }
+        while digit(octet(i)) { i = i + 1 }
+    }
+    if end != i {
+        poke(token,272)
+        poke(token+1,decimalbits(start,i))
+    } else {
+        var v = 0
+        for j in start until end {
+            let d = octet(j) - 48
+            if v < -922337203685477580 or (v == -922337203685477580 and d > 8) {
+                fail("This whole number is outside the 64-bit range.")
+            }
+            v = v * 10 - d
+        }
+        if v == -9223372036854775808 {
+            poke(token,274)
+            poke(token+1,v)
+        } else {
+            poke(token,271)
+            poke(token+1,-v)
+        }
+    }
+    i
+}
+
+fn lex() {
+    keywords()
+    var i = mem(2)
+    let first = alloc((mem(12) - i + 3) * 4)
+    poke(15,first)
+    var p = first
+    var nl = 0
+    while i < mem(12) {
+        let c = octet(i)
+        let d = octet(i+1)
+        if c == 32 or (c >= 9 and c <= 13) {
+            if c == 10 { nl = 1 }
+            i = i + 1
+            continue
+        }
+        if c == 47 and d == 47 {
+            while i < mem(12) and octet(i) != 10 { i = i + 1 }
+            continue
+        }
+        poke(3,p)
+        poke(p+2,i)
+        poke(p+3,nl)
+        nl = 0
+        if alpha(c) {
+            let start = i
+            i = i + 1
+            while alpha(octet(i)) or digit(octet(i)) { i = i + 1 }
+            let id = intern(start,i-start)
+            let key = mem(id + 6)
+            poke(p, if key == 0 { 270 } else { key })
+            poke(p+1,id)
+        } else if digit(c) {
+            i = lexnumber(i,p)
+        } else if c == 34 {
+            i = lextext(i,p)
+        } else {
+            var op = c
+            if c == 61 and d == 61 { op = 256 }
+            if c == 33 and d == 61 { op = 257 }
+            if c == 60 and d == 61 { op = 258 }
+            if c == 62 and d == 61 { op = 259 }
+            if c == 45 and d == 62 { op = 262 }
+            if c == 61 and d == 62 { op = 263 }
+            if c == 46 and d == 46 { op = 264 }
+            if c == 124 { fail("Use f(x) or x.f() to call a function.") }
+            if c == 0 or c >= 128 { fail("Use a letter, digit or underscore in a name.") }
+            poke(p,op)
+            i = i + (if op >= 256 {2} else {1})
+        }
+        p = p + 4
+    }
+    poke(p+2,i)
+    poke(13,p)
+    poke(3,first)
+}
+fn token() { mem(mem(3)) }
+fn value() { mem(mem(3)+1) }
+fn newline() { mem(mem(3)+3) == 1 }
+fn advance() {
+    let result = value()
+    if token() == 0 { fail("The file ends here. Finish this expression.") }
+    poke(3,mem(3)+4)
+    result
+}
+fn accept(k) -> Bool {
+    if token() == k { advance(); true } else { false }
+}
+fn expect(k) {
+    if not accept(k) {
+        if k == 41 { fail("Add a closing ')' here.") }
+        if k == 93 { fail("Add a closing ']' here.") }
+        if k == 125 { fail("Add a closing '}' here.") }
+        if k == 123 { fail("Start this block with '{'.") }
+        if k == 61 { fail("Use '=' to give a name a value.") }
+        if k == 40 { fail("Add parentheses for the inputs.") }
+        if k == 44 { fail("Separate the items with a comma.") }
+        fail("Something is missing here. Check the punctuation.")
+    }
+    0
+}
+fn name() {
+    if token() != 270 { fail("Use a name like 'price' here.") }
+    advance()
+}
+fn word(s: String) -> Bool { token() == 270 and isname(value(),s) }

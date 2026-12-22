@@ -1,0 +1,138 @@
+// The test runner builds this file with the real compiler modules and
+// substitutes this main for the command line driver. On success it writes
+// a complete executable that returns 42. Its output must be binary-clean.
+
+fn expect_int(actual, expected) {
+    if actual != expected {
+        report("Expected ")
+        reportint(expected)
+        report(", got ")
+        reportint(actual)
+        fail(".")
+    }
+    0
+}
+
+fn expect_bytes(base, expected: String) {
+    var i = 0
+    while i < textlen(expected) {
+        let byte = octet(base + i / 2)
+        let digit = if i % 2 == 0 { byte / 16 } else { byte % 16 }
+        if textbyte("0123456789abcdef", digit) != textbyte(expected, i) {
+            report("Wrong byte at offset ")
+            reportint(i / 2)
+            report(" in ")
+            fail(expected)
+        }
+        i = i + 1
+    }
+    0
+}
+
+fn check_instructions() {
+    let base = mem(21) * 8 + pos() * 4
+    r_stp_pre(29, 30, 31, -16)
+    r_add_imm(29, 31, 0)
+    r_sub_imm(31, 31, 16)
+    r_str(1, 31, 8)
+    r_ldr(0, 31, 8)
+    r_add_imm(31, 31, 16)
+    r_ldp_post(29, 30, 31, 16)
+    r_ret()
+    expect_bytes(base, "fd7bbfa9fd030091ff4300d1e10700f9e00740f9ff430091fd7bc1a8c0035fd6")
+
+    r_mov(0, 3)
+    r_add(0, 1, 2)
+    r_adds(0, 1, 2)
+    r_sub(0, 1, 2)
+    r_subs(0, 1, 2)
+    r_cmp(1, 2)
+    r_mul(0, 1, 2)
+    r_smulh(0, 1, 2)
+    r_sdiv(0, 1, 2)
+    r_udiv(0, 1, 2)
+    r_msub(0, 1, 2, 3)
+    r_asr(0, 1, 63)
+    r_strb(5, 10, 32)
+    r_svc(128)
+    expect_bytes(base + 32, "e00303aa2000028b200002ab200002cb200002eb3f0002eb207c029b207c429b")
+    expect_bytes(base + 64, "200cc29a2008c29a208c029b20fc7f9345810039011000d4")
+
+    r_mov_imm(1, 0)
+    r_mov_imm(2, -9223372036854775808)
+    r_mov_imm(3, 281474976841728)
+    expect_bytes(base + 88, "010080d20200f0d24300a0d22300e0f2")
+
+    // Forward call, backwards branch and PC-relative data addresses.
+    r_label("test_start")
+    r_bl("test_end")
+    r_b_cond(1, "test_start")
+    r_b("test_start")
+    r_adr(6, "test_start")
+    r_label("test_end")
+    r_adr(1, "test_data")
+    r_ret()
+    r_label("test_data")
+    r_data("x")
+    r_resolve()
+    expect_bytes(base + 104, "04000094e1ffff54feffff17a6ffff1041000010c0035fd678000000")
+}
+
+fn check_decimal(s: String, expected) {
+    let p = mem(symbol(s) + 1)
+    expect_int(decimalbits(p, p + textlen(s)), expected)
+}
+
+fn check_decimals() {
+    check_decimal("0.0", 0)
+    check_decimal("0.1", 4591870180066957722)
+    check_decimal("3.141592653589793", 4614256656552045848)
+    // Halfway cases round to the nearest even mantissa.
+    check_decimal("9007199254740993.0", 4845873199050653696)
+    check_decimal("9007199254740995.0", 4845873199050653698)
+    check_decimal("1.7976931348623157e308", 9218868437227405311)
+    check_decimal("2.2250738585072014e-308", 4503599627370496)
+    check_decimal("5e-324", 1)
+    check_decimal("1e-500", 0)
+}
+
+// Reference digests cover the entire original Mach-O image, including its
+// load commands, symbol table, UUID, padding and every signed page hash.
+fn check_image(size, expected_size, digest: String) {
+    let p = alloc(expected_size / 8 + 1)
+    let base = p * 8
+    poke(p + 512, bor(1384121664, shl(3596551104, 32))) // mov w0, #42 and ret
+    expect_int(image(base, size), expected_size)
+    expect_int(mem(p + expected_size / 8), 0)
+    expect_bytes(base, "cffaedfe0c0000010000000002000000")
+    expect_bytes(base + 4096, "40058052c0035fd6")
+    expect_int(mem(p + 27), size)
+    expect_int(mem(p + 71), 4096)
+    let k = alloc(152)
+    let result = alloc(4) * 8
+    image_constants(k)
+    image_hash(k, base, expected_size, result, 8)
+    expect_bytes(result, digest)
+    base
+}
+
+fn main() {
+    init()
+    expect_int(pos(), 0)
+    runtime()
+    expect_int(rt("entry"), 0)
+    check_instructions()
+    check_decimals()
+
+    expect_int(image(0, 0), 0)
+    expect_int(image(0, 3), 0)
+    expect_int(image(1, 8), 0)
+    expect_int(image(0, 4294967296), 0)
+    let simple = check_image(8, 16704, "79b0482d45cbda979f25f45bba3e85029e2578195693d8526d4c124fe7bc94b8")
+    // Exact fit, one extra instruction and a signature spanning multiple pages.
+    check_image(12288, 16704, "3b29bcae110a5fca69731c5ec82d61a61ea2f4a12e35dcf254832d57903b801b")
+    check_image(12292, 33216, "b9d2766370e15df7ef59f944bde01e8da391a187a205480482acc7c6996df78c")
+    check_image(2400000, 2427456, "2daa4c1956465b2f75fe7f1a186f5325ab5b7c1a381eead01a309e493c490c32")
+    send(simple, 16704)
+    quit(0)
+}

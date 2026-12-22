@@ -1,0 +1,11 @@
+overflow	The result is out of range. Keep each step between -9223372036854775808 and 9223372036854775807.
+divzero	You can't divide by zero. Check the value after / or %.
+stack	Too many calls are waiting to finish. Check when the function stops calling itself.
+numeric	This number does not fit the chosen numeric type. Try a wider type.
+quant	Use a positive scale and a whole-number zero point between -128 and 127.
+bounds	This index or slice is out of bounds. The first item is at 0. Check the length.
+missing	That key is missing from the map. Check the key or provide a default.
+byte	A byte must be a whole number from 0 to 255.
+shape	These dimensions don't match. Check the shape of each tensor.
+step	The step can't be zero. Use a positive or negative number.
+arena	There isn't enough memory for this value. Try a smaller collection or tensor.

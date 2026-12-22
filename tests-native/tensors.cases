@@ -1,0 +1,601 @@
+// case tensor_types-context-reaches-empty-and-mixed-literals-1 pass 0\n
+fn main() { let x: Tensor[String, 0] = tensor([]); x.len() }
+
+// case tensor_types-context-reaches-empty-and-mixed-literals-2 pass 2\n
+fn main() { let x: Tensor[Bool, 2, 0] = tensor([[], []]); x.rank() }
+
+// case tensor_types-context-reaches-empty-and-mixed-literals-3 pass 3.5\n
+fn main() { let x: Tensor[Float32, 1, 2] = tensor([[1, 2.5]]); x.sum() }
+
+// case tensor_types-context-reaches-empty-and-mixed-literals-4 pass 3.5\n
+fn main() { let x: Tensor[Float16, 2] = reshape([1, 2.5], 2); x.sum() }
+
+// case tensor_types-context-reaches-empty-and-mixed-literals-5 pass 0.5\n
+fn main() { tensor([1, 2.5, -3]).sum() }
+
+// case tensor_types-context-reaches-empty-and-mixed-literals-6 pass 0.5\n
+fn main() { tensor([2.5, -3, 1]).sum() }
+
+// case tensor_types-context-reaches-empty-and-mixed-literals-7 pass 8.0\n
+fn main() { let row = [3, 5]; let t: Tensor[Float32] = tensor([row]); t.sum() }
+
+// case tensor_types-context-reaches-empty-and-mixed-literals-8 pass 2.5\n
+fn main() { reshape([[1.25], [2.5]], 2).at(1).first() }
+
+// case tensor_types-context-reaches-empty-and-mixed-literals-9 pass 3\n
+fn main() {
+    let items: Tensor[Option[Int]] = tensor([None, Some(3)])
+    match items.at(1) { Some(v) => v, None => 0 }
+}
+
+// case tensor_types-fixed-shape-is-checked-for-runtime-values-1 pass 3.0\n
+fn main() {
+    let dims = [1].push(2)
+    let m: Tensor[Float16, 1, 2] = reshape([1, 2], dims)
+    m.sum()
+}
+
+// case tensor_types-fixed-shape-is-checked-for-runtime-values-2 shape
+fn main() { let x: Tensor[Int, 2, 1] = tensor([[1, 2]]); x.len() }
+
+// case tensor_types-fixed-shape-is-checked-for-runtime-values-3 shape
+fn main() {
+    var x: Tensor[Bool, 1] = tensor([true])
+    x = tensor([false, true])
+    x.len()
+}
+
+// case tensor_types-fixed-shape-is-checked-for-runtime-values-4 shape
+fn n(x: Tensor[Int, 2, 1]) { x.len() }
+fn main() {
+n(tensor([1, 2]))
+}
+
+// case tensor_types-optimizer-preserves-implicit-checks-and-promotions-1 numeric
+fn main() { let ignored: Int8 = 128; 1 }
+
+// case tensor_types-optimizer-preserves-implicit-checks-and-promotions-2 numeric
+fn main() { let ignored = if false { Int8(1) } else { 500 }; 1 }
+
+// case tensor_types-optimizer-preserves-implicit-checks-and-promotions-3 pass 128\n
+fn main() { let a = Int8(127) + 0; a + Int8(1) }
+
+// case tensor_types-optimizer-preserves-implicit-checks-and-promotions-4 numeric
+fn main() { let x: Tensor[UInt8, 2] = tensor([1, -1]); 1 }
+
+// case tensor_types-quantization-clamps-and-rounds-even-1 pass -128\n-1\n-1\n1\n3\n127\n1.0\n
+fn main() {
+    let xs = tensor([-9999.0, -1.25, -0.75, 0.25, 0.75, 9999.0])
+    let q: Tensor[Int8, 6] = xs.quantize(0.5, 1)
+    for code in q.flatten() { print(code) }
+    q.dequantize(0.5, 1).at(4)
+}
+
+// case tensor_types-quantization-clamps-and-rounds-even-2 pass 4\n3.0\n
+fn main() {
+    let q = tensor([[-2, 0], [1, 3]]).quantize(0.25)
+    print(q.shape().sum())
+    q.dequantize(0.25).at(1, 1)
+}
+
+// case tensor_types-quantization-clamps-and-rounds-even-3 pass 127\n
+fn main() { tensor(1e300).quantize(1e-300, 127).at() }
+
+// case tensor_types-quantization-clamps-and-rounds-even-4 pass -128\n
+fn main() { tensor(-1e300).quantize(1e-300, -128).at() }
+
+// case tensor_types-quantization-clamps-and-rounds-even-5 pass 2\n
+fn main() { fill(7, [0,2]).quantize(1).dequantize(1).rank() }
+
+// case tensor_types-quantization-parameters-1 quant
+fn main() { tensor([1]).quantize(0).at(0) }
+
+// case tensor_types-quantization-parameters-2 quant
+fn main() { Int8(tensor([1])).dequantize(0).at(0) }
+
+// case tensor_types-quantization-parameters-3 quant
+fn main() { tensor([1]).quantize(-1).at(0) }
+
+// case tensor_types-quantization-parameters-4 quant
+fn main() { Int8(tensor([1])).dequantize(-1).at(0) }
+
+// case tensor_types-quantization-parameters-5 quant
+fn main() { tensor([1]).quantize(0.0).at(0) }
+
+// case tensor_types-quantization-parameters-6 quant
+fn main() { Int8(tensor([1])).dequantize(0.0).at(0) }
+
+// case tensor_types-quantization-parameters-7 quant
+fn main() { tensor([1]).quantize(1, 128).at(0) }
+
+// case tensor_types-quantization-parameters-8 quant
+fn main() { Int8(tensor([1])).dequantize(1, 128).at(0) }
+
+// case tensor_types-quantization-parameters-9 quant
+fn main() { tensor([1]).quantize(1, -129).at(0) }
+
+// case tensor_types-quantization-parameters-10 quant
+fn main() { Int8(tensor([1])).dequantize(1, -129).at(0) }
+
+// case tensor_types-quantization-parameters-11 numeric
+fn main() { Int8(tensor([127])).dequantize(1e308).at(0) }
+
+// case tensor_types-reject-invalid-types-1 reject
+fn main() { let x: Tensor[3, 2] = tensor(1); x.rank() }
+
+// case tensor_types-reject-invalid-types-2 reject
+fn main() { let x: Tensor[Int, -1] = tensor(1); x.rank() }
+
+// case tensor_types-reject-invalid-types-3 reject
+fn main() { let x: Tensor[Unit] = tensor(1); x.rank() }
+
+// case tensor_types-reject-invalid-types-4 reject
+fn main() { let x: Tensor[Int, Int] = tensor(1); x.rank() }
+
+// case tensor_types-reject-invalid-types-5 reject
+fn main() { let x: Tensor[Int, 3.5] = tensor(1); x.rank() }
+
+// case tensor_types-reject-invalid-types-6 reject
+fn main() { let x: Tensor[Bool] = tensor([1]); x.len() }
+
+// case tensor_types-reject-invalid-types-7 reject
+fn main() { let x: Tensor[Int] = tensor([1.5]); x.len() }
+
+// case tensor_types-reject-invalid-types-8 reject
+fn main() { let xs = tensor([1.5]); let x: Tensor[Int] = xs; x.len() }
+
+// case tensor_types-reject-invalid-types-9 reject
+fn main() { tensor([true]).sum() }
+
+// case tensor_types-reject-invalid-types-10 reject
+fn main() { tensor(["tea"]).add(tensor(["milk"])).len() }
+
+// case tensor_types-reject-invalid-types-11 reject
+fn main() { tensor([false]).quantize(1).len() }
+
+// case tensor_types-reject-invalid-types-12 reject
+fn main() { tensor([0]).dequantize(1).len() }
+
+// case tensor_types-reject-invalid-types-13 reject
+fn main() { tensor([1]).quantize(1, 0.5).len() }
+
+// case tensor_types-reject-invalid-types-14 reject
+fn main() { tensor([1]).at([true]) }
+
+// case tensor_types-reject-invalid-types-15 reject
+fn main() { let n: Int = 1.5; n }
+
+// case tensor_types-reject-invalid-types-16 reject
+fn main() { 1.5 % 1 }
+
+// case tensor_types-reject-invalid-types-17 reject
+fn main() { 2.0 and 3.0 }
+
+// case tensor_types-reject-invalid-types-18 reject
+fn main() { 1e99999 }
+
+// case tensor_types-reject-invalid-types-19 reject
+fn main() { {2.0: 5}.len() }
+
+// case tensor_types-reject-invalid-types-20 reject
+fn main() { set([0.5]).len() }
+
+// case tensor_types-reject-invalid-types-21 reject
+fn main() { fill(print(1), [2]).rank() }
+
+// case tensor_types-reject-invalid-types-22 reject
+fn main() { Int("bad") }
+
+// case tensor_types-reject-invalid-types-23 reject
+fn main() { tensor().rank() }
+
+// case tensor_types-scalar-and-arbitrary-rank-data-1 pass ok\n
+fn main() { let x: Tensor[String] = tensor("ok"); x.at() }
+
+// case tensor_types-scalar-and-arbitrary-rank-data-2 pass 3\n
+fn main() {
+    let x: Tensor[Bool, 2, 0, 2] = fill(false, 2, 0, 2)
+    x.transpose().rank()
+}
+
+// case tensor_types-scalar-and-arbitrary-rank-data-3 pass 42\n
+fn main() {
+    let dims = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    let x = fill(42, dims)
+    x.at(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+}
+
+// case tensor_types-scalar-and-arbitrary-rank-data-4 pass 8\n
+fn main() { let x: Tensor = tensor([[3, 5]]); x.sum() }
+
+// case tensor_types-scalar-and-arbitrary-rank-data-5 pass 8\n
+fn main() { let x: Tensor[List[Int], 2] = fill([3, 5], 2); x.at(1).sum() }
+
+// case tensor_types-scalar-conversions-and-dots-1 pass 1\n1.75\n
+fn main() {
+    let x: Float = 1.25
+    let y: Float32 = 2.5e-1
+    let z: Int64 = Int(x + y)
+    print(z)
+    1.5.Float16() + y
+}
+
+// case tensor_types-scalar-conversions-and-dots-2 pass 1000.25\n
+fn main() { 1e3 + 0.25 }
+
+// case tensor_types-scalar-conversions-and-dots-3 pass -4\n
+fn main() { Int(-4.99) }
+
+// case tensor_types-scalar-conversions-and-dots-4 pass 2.0\n
+fn main() { 1 / 0.5 }
+
+// case tensor_types-scalar-conversions-and-dots-5 divzero
+fn main() { 0.5 / 0 }
+
+// case tensor_types-scalar-conversions-and-dots-6 pass true\n
+fn main() { Float32(0.25) == Float16(0.25) }
+
+// case tensor_types-scalar-conversions-and-dots-7 pass 3.5\n
+fn main() { let s: List[Float32] = [1, 2.5]; s.sum() }
+
+// case tensor_types-scalar-conversions-and-dots-8 pass 3.0\n
+fn main() { let x: Tensor[Int8, 2] = tensor([1, 2]); x.Float32().sum() }
+
+// case tensor_types-shape-and-nested-type-annotations-1 pass ok\n3.75\n
+type Sample { code: String }
+fn code(xs: Tensor[Sample, 1, 1]) -> String { xs.at(0, 0).code }
+fn temperatures(xs: Tensor[Float32]) -> Tensor[Float32, 1, 2] { xs }
+fn main() {
+    let samples: List[Tensor[Sample, 1, 1]] = [
+        tensor([[Sample(code: "ok")]])
+    ]
+    print(code(samples.first()))
+    temperatures(tensor([[1.25, 2.5]])).sum()
+}
+
+// case tensors-addition-and-immutability-1 pass -41\n
+fn main() {
+    let a = tensor([[1, -2], [3, -4]])
+    let b = tensor([[4, 2], [7, 3]])
+    let c = a.add(b)
+    a.at(1, 1) * 10 + c.at(1, 1)
+}
+
+// case tensors-addition-and-immutability-2 pass -1\n
+fn main() { tensor_add(tensor([[1]]), tensor([[-2]])).at(0, 0) }
+
+// case tensors-bounds-checked-on-both-axes-1 bounds
+fn main() { tensor([[2, 3], [4, 5]]).at(-1, 0) }
+
+// case tensors-bounds-checked-on-both-axes-2 bounds
+fn main() { tensor([[2, 3], [4, 5]]).at(0, -1) }
+
+// case tensors-bounds-checked-on-both-axes-3 bounds
+fn main() { tensor([[2, 3], [4, 5]]).at(0, 2) }
+
+// case tensors-bounds-checked-on-both-axes-4 bounds
+fn main() { tensor([[2, 3], [4, 5]]).at(2, 0) }
+
+// case tensors-bounds-checked-on-both-axes-5 bounds
+fn main() { tensor([[2, 3], [4, 5]]).at(4611686018427387904, 1) }
+
+// case tensors-checked-products-and-accumulation-1 pass -9223372036854775808\n
+fn main() { tensor([[-9223372036854775808]]).matmul(tensor([[1]])).at(0, 0) }
+
+// case tensors-checked-products-and-accumulation-2 overflow
+fn main() { tensor([[9223372036854775807]]).add(tensor([[1]])).at(0, 0) }
+
+// case tensors-checked-products-and-accumulation-3 overflow
+fn main() { tensor([[-9223372036854775808]]).matmul(tensor([[-1]])).at(0, 0) }
+
+// case tensors-checked-products-and-accumulation-4 overflow
+fn main() { tensor([[4611686018427387904, 4611686018427387904]]).matmul(tensor([[1], [1]])).at(0, 0) }
+
+// case tensors-element-types-and-arithmetic-1 pass 46\n
+fn main() {
+    let t = Int8(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-2 pass 46\n
+fn main() {
+    let t = Int16(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-3 pass 46\n
+fn main() {
+    let t = Int32(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-4 pass 46\n
+fn main() {
+    let t = UInt8(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-5 pass 46\n
+fn main() {
+    let t = UInt16(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-6 pass 46\n
+fn main() {
+    let t = UInt32(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-7 pass 46\n
+fn main() {
+    let t = Float64(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-8 pass 46\n
+fn main() {
+    let t = Float32(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-9 pass 46\n
+fn main() {
+    let t = Float16(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-10 pass 46\n
+fn main() {
+    let t = BFloat16(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-11 pass 46\n
+fn main() {
+    let t = Float8(tensor([[[1, 2], [1, 2]]]))
+    Int(t.add(t).at(0,1,1)) * 10 + Int(t.sum())
+}
+
+// case tensors-element-types-and-arithmetic-12 pass 25\n
+fn main() {
+    let a = Float32(tensor([[1,2],[3,4]]))
+    let b = Float32(tensor([[3],[4]]))
+    Int(a.matmul(b).at(1,0))
+}
+
+// case tensors-element-types-and-arithmetic-13 numeric
+fn main() { Int(Int8(tensor([128])).at(0)) }
+
+// case tensors-element-types-and-arithmetic-14 numeric
+fn main() { Int(UInt8(tensor([-1])).at(0)) }
+
+// case tensors-element-types-and-arithmetic-15 numeric
+fn main() { Int(Int8(tensor([127, 1])).sum()) }
+
+// case tensors-element-types-and-arithmetic-16 pass 1\n
+fn main() { if tensor(["tea","milk"]).at(1) == "milk" { 1 } else { 0 } }
+
+// case tensors-element-types-and-arithmetic-17 pass 8\n
+fn main() { if fill(true, 2, 3, 4).at(1,2,3) { 8 } else { 0 } }
+
+// case tensors-element-types-and-arithmetic-18 pass 2\n
+fn main() {
+    let t = tensor([(1, "tea"), (2, "milk")])
+    t.transpose().at(1)[0]
+}
+
+// case tensors-empty-dimensions-1 pass 2\n
+fn main() { tensor([[], []]).shape().sum() }
+
+// case tensors-empty-dimensions-2 pass 3\n
+fn main() { reshape([], [2,0,3]).transpose().dim(0) }
+
+// case tensors-empty-dimensions-3 pass 0\n
+fn main() { fill(1, [2,0,3]).sum() }
+
+// case tensors-empty-dimensions-4 bounds
+fn main() { fill(1, [2,0,3]).at(0,0,0) }
+
+// case tensors-empty-dimensions-5 pass 0\n
+fn main() { fill(2, [2,0]).matmul(fill(3, [0,4])).at(1,3) }
+
+// case tensors-empty-dimensions-6 pass 0\n
+fn main() { fill(2, [2,3]).matmul(fill(3, [3,0])).len() }
+
+// case tensors-empty-dimensions-7 pass 0\n
+fn main() { fill(2, [0,3]).matmul(fill(3, [3,4])).len() }
+
+// case tensors-empty-dimensions-8 shape
+fn main() { fill(5, [0,-1]).len() }
+
+// case tensors-layout-and-views-1 pass 2332\n
+fn main() {
+    let a = tensor([[1, 2, 3], [4, 5, 6]])
+    let b = a.transpose()
+    1000 * rows(a) + 100 * a.cols() + 10 * b.rows() + cols(b)
+}
+
+// case tensors-layout-and-views-2 pass 456\n
+fn main() {
+    let a = reshape([1, 2, 3, 4, 5, 6], 2, 3)
+    let b = a.transpose().flatten()
+    b.at(1) * 100 + b.at(3) * 10 + b.at(5)
+}
+
+// case tensors-layout-and-views-3 pass 32\n
+fn main() {
+    let a = tensor([[1, 2], [3, 4]])
+    a.flatten().reshape(1, 4).at(0, 2) * 10 + a.at(0, 1)
+}
+
+// case tensors-nested-shapes-and-permutation-1 pass 593\n
+fn main() {
+    let x = tensor([[[0,1,2],[3,4,5]], [[6,7,8],[9,10,11]]])
+    let y = x.permute([1,2,0])
+    let z = x.transpose()
+    y.at(1, 2, 0) * 100 + z.at(0, 1, 1) * 10 + y.dim(1)
+}
+
+// case tensors-nested-shapes-and-permutation-2 pass 72\n
+fn main() {
+    let x = reshape([1,2,3,4,5,6,7,8], [2,2,2])
+    let y = x.transpose().transpose()
+    x.add(y).sum()
+}
+
+// case tensors-nested-shapes-and-permutation-3 shape
+fn main() { tensor([[[1]], [[2,3]]]).sum() }
+
+// case tensors-nested-shapes-and-permutation-4 shape
+fn main() { tensor([[], [1]]).len() }
+
+// case tensors-nested-shapes-and-permutation-5 shape
+fn main() { tensor([[[]], [[], []]]).len() }
+
+// case tensors-nested-shapes-and-permutation-6 shape
+fn main() { tensor([1]).rows() }
+
+// case tensors-nested-shapes-and-permutation-7 shape
+fn main() { tensor([1]).at(0, 0) }
+
+// case tensors-nested-shapes-and-permutation-8 bounds
+fn main() { tensor([1]).dim(-1) }
+
+// case tensors-nested-shapes-and-permutation-9 bounds
+fn main() { tensor([1]).dim(1) }
+
+// case tensors-nested-shapes-and-permutation-10 shape
+fn main() { fill(1, [2,2,2]).permute([0,0,2]).len() }
+
+// case tensors-nested-shapes-and-permutation-11 shape
+fn main() { fill(1, [2,2,2]).permute([-1,1,2]).len() }
+
+// case tensors-nested-shapes-and-permutation-12 shape
+fn main() { fill(1, [2,2,2]).permute([0,2]).len() }
+
+// case tensors-nested-shapes-and-permutation-13 shape
+fn main() { fill(1, [2,2,2]).add(fill(1, [4,2])).sum() }
+
+// case tensors-outer-product-over-previous-stack-limit-1 pass 1\n
+fn main() {
+    let row = reshape([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], 1, 225)
+    row.transpose().matmul(row).at(224, 224)
+}
+
+// case tensors-rectangular-matmul-1 pass 39\n
+fn main() {
+    let a = tensor([[1, 2], [3, 4]])
+    let b = tensor([[5], [6]])
+    a.matmul(b).at(1, 0)
+}
+
+// case tensors-rectangular-matmul-2 pass 317315552529975\n
+fn main() {
+    let c = matmul(tensor([[-1, 2, 3], [4, -5, 6]]), tensor([[2, 3, 0, -1], [-1, 4, 2, 1], [6, 0, 1, 2]]))
+    c.at(0, 0) * 1 + c.at(0, 1) * 101 + c.at(0, 2) * 10201 + c.at(0, 3) * 1030301 + c.at(1, 0) * 104060401 + c.at(1, 1) * 10510100501 + c.at(1, 2) * 1061520150601 + c.at(1, 3) * 107213535210701
+}
+
+// case tensors-scalar-vector-and-dynamic-axes-1 pass 0\n
+fn main() { tensor(5).rank() }
+
+// case tensors-scalar-vector-and-dynamic-axes-2 pass 13\n
+fn main() { tensor(5).add(tensor(8)).at() }
+
+// case tensors-scalar-vector-and-dynamic-axes-3 pass 5\n
+fn main() { reshape([5], []).transpose().at([]) }
+
+// case tensors-scalar-vector-and-dynamic-axes-4 pass 7\n
+fn main() { tensor([5, 6, 7]).at(2) }
+
+// case tensors-scalar-vector-and-dynamic-axes-5 pass 491\n
+fn main() {
+    let axes = [1, 2].push(3).push(2)
+    let t = reshape([0,1,2,3,4,5,6,7,8,9,10,11], axes)
+    let index = [0, 1, 2].push(1)
+    t.rank() * 100 + t.shape().sum() * 10 + t.at(index)
+}
+
+// case tensors-scalar-vector-and-dynamic-axes-6 pass 2013\n
+fn main() {
+    var dims = []
+    var indices = []
+    for n in 1 to 20 {
+        dims = dims.push(1)
+        indices = indices.push(0)
+    }
+    let t = fill(13, dims)
+    t.rank() * 100 + t.at(indices)
+}
+
+// case tensors-shape-annotations-and-custom-data-1 pass 9\n
+type Sale { amounts: List[Int] }
+fn main() {
+
+            let sales: Tensor[Sale, 2, 1] = tensor([
+                [Sale(amounts: [1, 2])],
+                [Sale(amounts: [4, 5])]
+            ])
+            sales.transpose().at(0, 1).amounts.sum()
+
+}
+
+// case tensors-shape-annotations-and-custom-data-2 pass 5\n
+enum Cell { Missing, Group(List[Int]) }
+fn main() {
+
+            let t: Tensor[Cell, 3, 4, 2] = fill(Group([1,4]), [3,4,2])
+            let values = t.permute([1, 2, 0]).reshape(24)
+            match values.at(23) {
+                Group(items) => items.sum(),
+                Missing => -1
+            }
+
+}
+
+// case tensors-shape-annotations-and-custom-data-3 shape
+fn main() {
+    let row: Tensor[Int, 1, 3] = reshape([1,2,3], [3,1])
+    row.sum()
+}
+
+// case tensors-shape-annotations-and-custom-data-4 pass 15\n
+fn main() {
+    let t: Tensor[Float32, 2, 2] = tensor([[1.5,2.5],[3.5,4.5]])
+    Int(t.matmul(t).at(0,1))
+}
+
+// case tensors-shape-checks-1 shape
+fn main() { tensor([[1, 2], [3]]).rows() }
+
+// case tensors-shape-checks-2 shape
+fn main() { reshape([1, 2], 0, 2).cols() }
+
+// case tensors-shape-checks-3 shape
+fn main() { reshape([1, 2], -1, -2).rows() }
+
+// case tensors-shape-checks-4 shape
+fn main() { reshape([1, 2], 2, 2).rows() }
+
+// case tensors-shape-checks-5 shape
+fn main() { reshape([1, 2, 3, 4], 4611686018427387905, 4).rows() }
+
+// case tensors-shape-checks-6 shape
+fn main() { tensor([[1, 2]]).matmul(tensor([[3, 4]])).rows() }
+
+// case tensors-shape-checks-7 shape
+fn main() { tensor([[1, 2]]).add(tensor([[1], [2]])).rows() }
+
+// case tensors-shared-views-and-element-lifetimes-1 pass 9\n
+fn main() {
+    let x = reshape([1,2,3,4,5,6], 3,2).reshape(6)
+    let y = x.flatten().reshape(2,1,3)
+    y.at(1,0,2) + x.at(2)
+}
+
+// case tensors-shared-views-and-element-lifetimes-2 pass 50\n
+fn main() {
+    let v = fill([10, 20], [2, 3]).transpose().flatten()
+    let item = v.at(1)
+    v.at(3).sum() + item.at(1)
+}

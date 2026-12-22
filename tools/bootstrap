@@ -1,0 +1,45 @@
+#!/bin/sh
+# Build the native compiler from a checked seed, with an optional fixed point
+# comparison. Every invocation builds from the current set of source files.
+set -eu
+umask 077
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+fail() { echo "$*" >&2; exit 1; }
+
+case "$#:${1-}" in
+    0:|1:--verify) ;;
+    *) echo "Usage: tools/bootstrap [--verify]" >&2; exit 2 ;;
+esac
+if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
+    fail "Build Tachyon on an Apple Silicon Mac outside Rosetta."
+fi
+mkdir -p build
+tmp=$(mktemp -d build/.bootstrap.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# The digest checks the executable.
+# Both the source and the pinned digest must come from a trusted checkout.
+cp bootstrap/tachyon-arm64 "$tmp/seed"
+actual=$(shasum -a 256 <"$tmp/seed")
+expected=$(cat bootstrap/tachyon-arm64.sha256)
+[ "${actual%% *}" = "$expected" ] || fail "Bootstrap checksum mismatch. Check the seed and its digest."
+check_stage() {
+    chmod 755 "$1"
+    /usr/bin/codesign --verify --strict "$1"
+}
+check_stage "$tmp/seed"
+printf p >"$tmp/input"
+cat compiler/*.ty >>"$tmp/input"
+"$tmp/seed" <"$tmp/input" >"$tmp/stage1"
+check_stage "$tmp/stage1"
+"$tmp/stage1" <"$tmp/input" >"$tmp/stage2"
+check_stage "$tmp/stage2"
+if [ "${1-}" = --verify ]; then
+    "$tmp/stage2" <"$tmp/input" >"$tmp/stage3"
+    check_stage "$tmp/stage3"
+    cmp "$tmp/stage2" "$tmp/stage3" || fail "The compiler produced different binaries on successive builds."
+    echo "The second and third compiler builds are byte-identical." >&2
+fi
+mv -f "$tmp/stage2" build/tachyon

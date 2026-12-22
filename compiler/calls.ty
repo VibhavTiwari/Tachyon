@@ -1,0 +1,155 @@
+fn systemcall(id, args, at) {
+    let label = if isname(id,"workspace") { "rt_workspace" }
+        else if isname(id,"mem") { "rt_mem" }
+        else if isname(id,"poke") { "rt_poke" }
+        else if isname(id,"octet") { "rt_octet" }
+        else if isname(id,"setbyte") { "rt_setbyte" }
+        else if isname(id,"textlen") { "rt_textlen" }
+        else if isname(id,"textbyte") { "rt_textbyte" }
+        else if isname(id,"readin") { "rt_readin" }
+        else if isname(id,"send") { "rt_send" }
+        else if isname(id,"warn") { "rt_warn" }
+        else if isname(id,"quit") { "rt_quit" }
+        else if isname(id,"band") { "rt_band" }
+        else if isname(id,"bor") { "rt_bor" }
+        else if isname(id,"bxor") { "rt_bxor" }
+        else if isname(id,"shr") { "rt_shr" }
+        else if isname(id,"shl") { "rt_shl" }
+        else { "" }
+    if textlen(label) == 0 {
+        poke(3,at)
+        unknown(id,true)
+    }
+    let unary = isname(id,"mem") or isname(id,"workspace") or isname(id,"octet") or isname(id,"textlen") or isname(id,"quit")
+    seq_check(args, if unary { 1 } else { 2 })
+    need(typ(args), if isname(id,"textlen") or isname(id,"textbyte") { 3 } else { 1 })
+    if not unary { need(typ(mem(args+5)),1) }
+    native(label,args,1,0)
+}
+
+fn builtin(id, args, hint, at) {
+    if isname(id,"print") {
+        seq_check(args,1)
+        let t = typ(args)
+        if numeric(t) { printnumber(args) }
+        else if t == 3 { native("rt_print_text",args,0,0) }
+        else if t == 2 { native("rt_print_bool",args,0,0) }
+        else { fail("Print a number, a string or a boolean.") }
+    } else {
+        var n = variant(id,args,hint)
+        if n == 0 { n = tensorcall(id,args) }
+        if n == 0 { n = collectioncall(id,args,hint) }
+        if n == 0 { n = systemcall(id,args,at) }
+        n
+    }
+}
+
+fn callback(id, receiver) -> Int {
+    var obj = receiver
+    if obj == 0 {
+        obj = expr(1,1,-1)
+        expect(44)
+    }
+    let source = typ(obj)
+    if not seq_items(kind(source)) { fail("Use map, filter or fold on a sequence or set.") }
+    let item = itemtype(source)
+    let fold = isname(id,"fold")
+    var initial = 0
+    if fold {
+        initial = expr(1,1,-1)
+        expect(44)
+    }
+    let cb = name()
+    let f = mem(cb+3)
+    if f == 0 or binding(cb) != 0 { fail("Pass the name of a function, like '.map(square)'.") }
+    accept(44)
+    expect(41)
+    let index = if fold { 1 } else { 0 }
+    if mem(f+3) != 1+index { namederror(cb,"takes the wrong number of inputs for this operation.") }
+    if fold { need(typ(initial),paramtype(f,0)) }
+    need(item,paramtype(f,index))
+    let answer = resolve(f)
+    if answer == 0 { namederror(cb,"must return a value.") }
+    var op = 20
+    var output = type2(20,answer,0)
+    if isname(id,"filter") {
+        need(answer,2)
+        output = type2(20,item,0)
+        op = 21
+    } else if fold {
+        need(answer,typ(initial))
+        output = answer
+        op = 22
+    }
+    let result = ir(op,f,obj,initial,if source == 15 {1} else {8},output)
+    poke(result+7,item)
+    result
+}
+
+fn inputhint(id,f,i,hint) {
+    if f > 0 and i < mem(f+3) { paramtype(f,i) }
+    else if i == 0 and hint > 0 and seq_constructor(id) == kind(hint) and hint != 15 {
+        type2(20,itemtype(hint),0)
+    } else {
+        let t = varianthint(id,hint,i)
+        if t == -1 and i == 0 { tensorhint(id,hint) } else { t }
+    }
+}
+
+fn wrongarity(f, count) {
+    location(mem(mem(3)+2))
+    report("Use ")
+    let id = mem(f+8)
+    warn(mem(id+1),mem(id+2))
+    report("(")
+    for i in 0 until mem(f+3) {
+        if i > 0 { report(", ") }
+        let param = mem(f+9+2*i)
+        warn(mem(param+1),mem(param+2))
+    }
+    report("). You gave it ")
+    reportint(count)
+    report(" inputs.\n")
+    quit(1)
+}
+
+// Both f(x,y) and x.f(y) pass through this argument checker.
+fn callvalue(id, receiver, hint) -> Int {
+    let at = mem(3)-4
+    let f = mem(id+3)
+    let t = mem(id+4)
+    if kind(t) == 31 {
+        if receiver != 0 { fail("Use the type name and named fields to make this record.") }
+        record(t)
+    } else {
+        expect(40)
+        if f == 0 and (isname(id,"map") or isname(id,"filter") or isname(id,"fold")) {
+            callback(id,receiver)
+        } else {
+            var head = receiver
+            var count = 0
+            if receiver != 0 {
+                count = 1
+                if f != 0 and mem(f+3) > 0 {
+                    head = convert(receiver,paramtype(f,0))
+                    need(typ(head),paramtype(f,0))
+                }
+            }
+            var tail = head
+            while token() != 41 {
+                let expected = inputhint(id,f,count,hint)
+                let arg = expr(1,1,expected)
+                if f != 0 and expected != -1 { need(typ(arg),expected) }
+                if head == 0 { head = arg } else { poke(tail+5,arg) }
+                tail = arg
+                count = count+1
+                if not accept(44) { break }
+            }
+            expect(41)
+            if f != 0 {
+                if count != mem(f+3) { poke(3,at); wrongarity(f,count) }
+                ir(12,f,head,0,0,resolve(f))
+            } else { builtin(id,head,hint,at) }
+        }
+    }
+}

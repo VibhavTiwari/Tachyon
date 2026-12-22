@@ -1,0 +1,305 @@
+// The first three scalar types are Int, Bool, String. The remaining
+// numeric types follow the runtime's dtype table, offset by three.
+fn numeric(t) -> Bool { t == 1 or (t >= 4 and t <= 14) }
+fn floating(t) -> Bool { t >= 10 and t <= 14 }
+
+fn dtype(t) {
+    if not numeric(t) { fail("This operation needs numbers.") }
+    if t == 1 { 0 } else { t - 3 }
+}
+
+fn numbertype(id) {
+    if isname(id, "Int") or isname(id, "Int64") { 1 }
+    else if isname(id, "Int8") { 4 }
+    else if isname(id, "Int16") { 5 }
+    else if isname(id, "Int32") { 6 }
+    else if isname(id, "UInt8") { 7 }
+    else if isname(id, "UInt16") { 8 }
+    else if isname(id, "UInt32") { 9 }
+    else if isname(id, "Float64") or isname(id, "Float") { 10 }
+    else if isname(id, "Float32") { 11 }
+    else if isname(id, "Float16") { 12 }
+    else if isname(id, "BFloat16") { 13 }
+    else if isname(id, "Float8") { 14 }
+    else { -1 }
+}
+
+// Dimensions in annotations are linked lists of integer literals.
+fn equalshape(a, b) -> Bool {
+    var x = a
+    var y = b
+    while x != 0 and y != 0 and mem(x + 1) == mem(y + 1) {
+        x = mem(x + 5)
+        y = mem(y + 5)
+    }
+    x == y
+}
+
+// Variadic axes and dynamic shapes share a single runtime representation.
+fn tensor_axes(values) {
+    let axes = type2(20, 1, 0)
+    if values != 0 and mem(values + 5) == 0 and typ(values) == axes {
+        values
+    } else {
+        var v = values
+        while v != 0 {
+            if typ(v) != 1 { fail("Use whole numbers or one List[Int] for the axes.") }
+            v = mem(v + 5)
+        }
+        ir(15, values, 0, 0, 0, axes)
+    }
+}
+
+fn numeric_cast(n, dest) {
+    let src = typ(n)
+    if src == dest {
+        n
+    } else {
+        if not numeric(src) or not numeric(dest) {
+            fail("To convert a number, start with a number.")
+        }
+        let types = linknodes(num(dtype(src)), num(dtype(dest)))
+        native("rt_num_cast", linknodes(n, types), dest, 0)
+    }
+}
+
+fn tensor_cast(n, dest) {
+    let src = typ(n)
+    let old = itemtype(src)
+    let target = itemtype(dest)
+    let shape = mem(dest + 2)
+    var value = n
+    if shape != 0 and not equalshape(mem(src + 2), shape) {
+        if mem(src + 2) != 0 {
+            fail("The tensor has a different shape. Check the dimensions in its type.")
+        }
+        let checked = type2(27, old, shape)
+        value = native("rt_tensor_require", linknodes(n, tensor_axes(shape)), checked, 1)
+    }
+    if old == target {
+        poke(value + 6, dest)
+        value
+    } else {
+        let types = linknodes(num(dtype(old)), num(dtype(target)))
+        native("rt_tensor_cast", linknodes(value, types), dest, 0)
+    }
+}
+
+// Convert a value in place in an argument list. Only explicit calls like
+// Int(x) may discard the fractional part of a decimal.
+fn convert(n, expected) {
+    let src = typ(n)
+    var value = n
+    if src != expected and expected != -1 {
+        let rest = mem(n + 5)
+        poke(n + 5, 0)
+        if numeric(src) and numeric(expected) {
+            if not floating(src) or floating(expected) {
+                value = numeric_cast(n, expected)
+            }
+        } else if kind(src) == 27 and kind(expected) == 27 {
+            if floating(itemtype(src)) and numeric(itemtype(expected)) and not floating(itemtype(expected)) {
+                fail("This tensor holds decimals. Use Int(data) to discard their fractional parts.")
+            }
+            value = tensor_cast(n, expected)
+        }
+        poke(value + 5, rest)
+    }
+    value
+}
+
+fn numericnegate(n) {
+    let t = typ(n)
+    native("rt_num_neg", linknodes(n, num(dtype(t))), t, 0)
+}
+
+fn printnumber(n) {
+    if typ(n) == 1 { native("rt_print", n, 0, 0) }
+    else { native("rt_num_print", linknodes(n, num(dtype(typ(n)))), 0, 0) }
+}
+
+// Equal operands keep their precision. Mixed integers widen to Int,
+// and mixed operations involving a decimal widen to Float64.
+fn numericbinary(op, l, r) {
+    let a = typ(l)
+    let b = typ(r)
+    var common = a
+    if a != b {
+        common = if floating(a) or floating(b) { 10 } else { 1 }
+    }
+    if op == 37 and floating(common) {
+        fail("Use whole numbers on both sides of '%'.")
+    }
+    let left = numeric_cast(l, common)
+    let right = numeric_cast(r, common)
+    let args = linknodes(left, linknodes(right, num(dtype(common))))
+    if op == 43 { native("rt_num_add", args, common, 0) }
+    else if op == 45 { native("rt_num_sub", args, common, 0) }
+    else if op == 42 { native("rt_num_mul", args, common, 0) }
+    else if op == 47 { native("rt_num_div", args, common, 0) }
+    else if op == 37 { native("rt_num_mod", args, common, 0) }
+    else if op == 60 { native("rt_num_lt", args, 2, 0) }
+    else if op == 62 { native("rt_num_gt", args, 2, 0) }
+    else if op == 256 { native("rt_num_eq", args, 2, 0) }
+    else if op == 257 { native("rt_num_ne", args, 2, 0) }
+    else if op == 258 { native("rt_num_le", args, 2, 0) }
+    else if op == 259 { native("rt_num_ge", args, 2, 0) }
+    else { fail("Compare the numbers first to get a yes or no answer.") }
+}
+
+fn tensor_arity(values, count) {
+    if countargs(values) != count {
+        if count == 1 { fail("Give this call exactly one value.") }
+        fail("Give this call exactly two values.")
+    }
+    0
+}
+
+fn tensor_sequence(t) -> Bool {
+    let k = kind(t)
+    k >= 20 and k <= 23
+}
+
+fn tensor_create(n) {
+    tensor_arity(n, 1)
+    let src = typ(n)
+    if src == 0 { fail("A tensor needs a value. Try tensor([1, 2]).") }
+    if kind(src) == 27 {
+        n
+    } else {
+        var value = n
+        if src == 15 { value = native("rt_unbytes", n, type2(20, 1, 0), 0) }
+        var item = typ(value)
+        var depth = 0
+        while tensor_sequence(item) {
+            item = itemtype(item)
+            depth = depth + 1
+        }
+        let t = type2(27, item, 0)
+        if depth == 0 {
+            native("rt_fill", linknodes(value, tensor_axes(0)), t, 0)
+        } else {
+            native("rt_tensor", linknodes(value, num(depth)), t, 0)
+        }
+    }
+}
+
+fn tensor_shaped(id, n) {
+    let src = typ(n)
+    let rest = mem(n + 5)
+    if rest == 0 { fail("Give this call a shape. Try reshape(data, [2, 3]).") }
+    poke(n + 5, 0)
+    let axes = tensor_axes(rest)
+    if isname(id, "fill") {
+        if src == 0 { fail("Use a value to fill the tensor.") }
+        native("rt_fill", linknodes(n, axes), type2(27, src, 0), 0)
+    } else {
+        if kind(src) != 27 and not tensor_sequence(src) and src != 15 {
+            fail("Reshape a flat list, array, deque, slice, byte sequence or tensor.")
+        }
+        let item = itemtype(src)
+        var value = n
+        if src == 15 { value = native("rt_unbytes", n, type2(20, 1, 0), 0) }
+        native("rt_reshape", linknodes(value, axes), type2(27, item, 0), 2)
+    }
+}
+
+fn tensor_quantize(id, n) {
+    let src = typ(n)
+    let item = itemtype(src)
+    let count = countargs(n)
+    if count < 2 or count > 3 {
+        fail("Give a scale and an optional zero point. Try quantize(data, 0.5, 0).")
+    }
+    let scale = mem(n + 5)
+    var zero = mem(scale + 5)
+    poke(scale + 5, 0)
+    if zero == 0 { zero = num(0) }
+    if not numeric(typ(zero)) or floating(typ(zero)) {
+        fail("Use a whole number for the zero point.")
+    }
+    linknodes(n, numeric_cast(scale, 10))
+    linknodes(mem(n + 5), linknodes(zero, num(dtype(item))))
+    if isname(id, "dequantize") {
+        need(item, 4)
+        native("rt_dequantize", n, type2(27, 10, mem(src + 2)), 0)
+    } else {
+        native("rt_quantize", n, type2(27, 4, mem(src + 2)), 0)
+    }
+}
+
+fn tensor_binary(id, n, item) {
+    tensor_arity(n, 2)
+    let operand = mem(n + 5)
+    let other = typ(operand)
+    if kind(other) != 27 or itemtype(other) != item {
+        fail("Use two tensors with the same element type.")
+    }
+    linknodes(operand, num(dtype(item)))
+    let result = type2(27, item, 0)
+    if isname(id, "matmul") { native("rt_matmul", n, result, 0) }
+    else { native("rt_tensor_add", n, result, 0) }
+}
+
+fn tensor_operation(id, n) {
+    let item = itemtype(typ(n))
+    let rest = mem(n + 5)
+    if isname(id, "at") {
+        native("rt_at", linknodes(n, tensor_axes(rest)), item, 1)
+    } else if isname(id, "dim") {
+        tensor_arity(n, 2)
+        need(typ(rest), 1)
+        native("rt_dim", n, 1, 0)
+    } else if isname(id, "permute") {
+        tensor_arity(n, 2)
+        need(typ(rest), type2(20, 1, 0))
+        native("rt_permute", n, type2(27, item, 0), 0)
+    } else if isname(id, "quantize") or isname(id, "dequantize") {
+        tensor_quantize(id, n)
+    } else if isname(id, "add") or isname(id, "tensor_add") or isname(id, "matmul") {
+        tensor_binary(id, n, item)
+    } else if isname(id, "sum") {
+        tensor_arity(n, 1)
+        native("rt_tensor_sum", linknodes(n, num(dtype(item))), item, 0)
+    } else if isname(id, "transpose") {
+        tensor_arity(n, 1)
+        native("rt_transpose", n, type2(27, item, 0), 0)
+    } else if isname(id, "flatten") {
+        tensor_arity(n, 1)
+        native("rt_flatten", n, type2(20, item, 0), 2)
+    } else if isname(id, "shape") {
+        tensor_arity(n, 1)
+        native("rt_shape", n, type2(20, 1, 0), 0)
+    } else if isname(id, "rank") {
+        tensor_arity(n, 1)
+        native("rt_rank", n, 1, 0)
+    } else if isname(id, "rows") {
+        tensor_arity(n, 1)
+        native("rt_rows", n, 1, 0)
+    } else if isname(id, "cols") {
+        tensor_arity(n, 1)
+        native("rt_cols", n, 1, 0)
+    } else { 0 }
+}
+
+// An unrecognized call leaves its arguments untouched. In particular,
+// ordinary collections have their own implementations of at and sum.
+fn tensorcall(id, args) {
+    let target = numbertype(id)
+    if target != -1 {
+        tensor_arity(args, 1)
+        let src = typ(args)
+        if kind(src) == 27 {
+            tensor_cast(args, type2(27, target, mem(src + 2)))
+        } else {
+            numeric_cast(args, target)
+        }
+    } else if isname(id, "tensor") {
+        tensor_create(args)
+    } else if isname(id, "reshape") or isname(id, "fill") {
+        if args == 0 { fail("Give this call a value and a shape.") }
+        tensor_shaped(id, args)
+    } else if args != 0 and kind(typ(args)) == 27 {
+        tensor_operation(id, args)
+    } else { 0 }
+}

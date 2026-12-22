@@ -1,14 +1,14 @@
 # Tachyon syntax guide
 
-Edition 04 contains 109 runnable programs and 22 proposals. Jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors) or [tensor arithmetic](#tensor-arithmetic).
+Edition 05 contains 112 runnable programs and 22 proposals. Jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors), [tensor arithmetic](#tensor-arithmetic) or [building tools](#building-tools-in-tachyon).
 
-Each runnable example is a complete program. Save it as `demo.ty`. From the repository root on an Apple Silicon Mac with Python 3.9 or newer, run the following commands.
+Each runnable example is a complete program. Save it as `demo.ty`. From the repository root on an Apple Silicon Mac, run the following commands.
 
 ```sh
-python3 -m tachyon demo.ty --check
-python3 -m tachyon demo.ty --dev -o demo
+./bin/tachyon demo.ty --check
+./bin/tachyon demo.ty --dev -o demo
 ./demo
-python3 -m tachyon demo.ty --production -o demo
+./bin/tachyon demo.ty --production -o demo
 ./demo
 ```
 
@@ -2243,6 +2243,78 @@ fn main() {
 ```text
 1.75
 ```
+
+## Building tools in Tachyon
+
+### Read and change bytes
+
+The compiler needs a place to assemble machine instructions and executable files. `workspace(words)` reserves one zeroed region for the life of the process. Each word has eight bytes. The result is the size in bytes.
+
+```tachyon
+fn main() {
+    workspace(2)
+    poke(0, 258)
+    print(octet(0))
+    print(octet(1))
+    setbyte(0, 3)
+    mem(0)
+}
+```
+
+**Output**
+
+```text
+2
+1
+259
+```
+
+`mem` and `poke` take word positions. `octet` and `setbyte` take byte positions. They share the same storage. The least significant byte comes first. A write returns the supplied value and a byte write stores its low eight bits. Positions start at zero. Reading or writing outside the region stops the program. Choose a positive size and call `workspace` only once. Ordinary lists and tensors use their own memory.
+
+### Combine bits
+
+To encode an instruction, shift a value into position and combine it with another value. Use `band`, `bor` and `bxor` for bitwise AND, OR and exclusive OR. `shl` and `shr` shift left and right, filling empty positions with zero. Only the low six bits of the shift count are used.
+
+```tachyon
+fn main() {
+    let packed = bor(shl(3, 8), 5)
+    print(shr(packed, 8))
+    print(band(packed, 255))
+    bxor(5, 1)
+}
+```
+
+**Output**
+
+```text
+3
+5
+4
+```
+
+### Write a stream
+
+The compiler writes the executable to standard output. This smaller program writes the bytes of a greeting. It exits explicitly to suppress automatic printing of a final number.
+
+```tachyon
+fn main() {
+    let greeting = "Hello\n"
+    workspace(1)
+    for i in 0 until textlen(greeting) {
+        setbyte(i, textbyte(greeting, i))
+    }
+    send(0, textlen(greeting))
+    quit(0)
+}
+```
+
+**Output**
+
+```text
+Hello
+```
+
+`textlen` counts UTF-8 bytes. `textbyte` returns zero outside the string. `send(start, count)` writes workspace bytes to standard output and `warn(start, count)` writes them to standard error. Both return zero on success. `readin(start, count)` reads up to that many bytes from standard input. With a positive count, zero means end of input. Use a loop for a stream that may arrive in pieces. `quit(status)` ends the process immediately.
 
 ## Future language ideas (proposed)
 

@@ -1,0 +1,40 @@
+#!/bin/sh
+# Time the native compiler and generated code independently on this host.
+set -eu
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+./tools/test-mac --check
+./tools/bootstrap --verify
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-bench.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# Prepare input and warm the file cache before timing. Keep process startup
+# and writing the complete signed image in the compiler timing.
+cat >"$tmp/sum.ty" <<'PROGRAM'
+fn sum(n, total) {
+    if n == 0 { total } else { sum(n - 1, total + n) }
+}
+fn main() { sum(10000000, 0) }
+PROGRAM
+for mode in dev production; do
+    case "$mode" in dev) printf d ;; production) printf p ;; esac >"$tmp/input"
+    cat compiler/*.ty >>"$tmp/input"
+    build/tachyon <"$tmp/input" >"$tmp/warm"
+    ./bin/tachyon "$tmp/sum.ty" "--$mode" --stats -o "$tmp/sum"
+    [ "$("$tmp/sum")" = 50000005000000 ] || exit 1
+    echo "$mode, elapsed seconds for ten compiler rebuilds" >&2
+    /usr/bin/time -p /bin/sh -ec '
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            build/tachyon <"$1/input" >"$1/out"
+        done
+    ' sh "$tmp"
+    cmp "$tmp/warm" "$tmp/out"
+    echo "$mode, elapsed seconds for ten runs of the compiled sum" >&2
+    /usr/bin/time -p /bin/sh -ec '
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            "$1/sum" >"$1/result"
+        done
+    ' sh "$tmp"
+    [ "$(cat "$tmp/result")" = 50000005000000 ] || exit 1
+done

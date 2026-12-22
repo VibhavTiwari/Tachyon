@@ -1,0 +1,315 @@
+// Primitive values use their type number directly. Every compound type
+// has a canonical descriptor (kind, first, second, next, optional name).
+// Lists, options and tensors store the element type in the first field.
+// Maps and results store two types. Tuples store a list of types and its
+// length. Records and enums are nominal, with one descriptor per name.
+fn kind(t) { if t < 256 { t } else { mem(t) } }
+
+fn itemtype(t) {
+    if t == 15 { 1 }
+    else if kind(t) == 26 { mem(t + 2) }
+    else if t >= 256 { mem(t + 1) }
+    else { fail("This operation needs a collection.") }
+}
+
+// -1 is immediate or static, 0 has a heap header, 1 owns each element,
+// 2 owns each map value. Packs record their actual field layout at birth.
+fn layout(t) {
+    let k = kind(t)
+    if t < 15 { -1 }
+    else if k == 26 and itemtype(t) >= 15 { 2 }
+    else if ((k >= 20 and k <= 25) or k == 27) and itemtype(t) >= 15 { 1 }
+    else { 0 }
+}
+
+fn type_same_tuple(a, b) -> Bool {
+    var x = a
+    var y = b
+    while x != 0 and y != 0 and typ(x) == typ(y) {
+        x = mem(x + 5)
+        y = mem(y + 5)
+    }
+    x == y
+}
+
+// A tuple expression and its type cannot share a mutable sibling list.
+fn type_tuple_copy(nodes) {
+    var n = nodes
+    var head = 0
+    var tail = 0
+    while n != 0 {
+        let part = ir(0, 0, 0, 0, 0, typ(n))
+        if tail == 0 { head = part } else { linknodes(tail, part) }
+        tail = part
+        n = mem(n + 5)
+    }
+    head
+}
+
+fn type_descriptor(k, a, b, id) {
+    let t = alloc(5)
+    poke(t, k)
+    poke(t + 1, a)
+    poke(t + 2, b)
+    poke(t + 3, mem(10))
+    poke(t + 4, id)
+    poke(10, t)
+    t
+}
+
+fn type2(k, a, b) {
+    var t = mem(10)
+    while t != 0 {
+        if kind(t) == k {
+            let x = mem(t + 1)
+            let y = mem(t + 2)
+            if x == a and y == b { break }
+            if k == 27 and x == a and equalshape(y, b) { break }
+            if k == 30 and y == b and type_same_tuple(x, a) { break }
+        }
+        t = mem(t + 3)
+    }
+    if t == 0 {
+        let first = if k == 30 { type_tuple_copy(a) } else { a }
+        t = type_descriptor(k, first, b, 0)
+    }
+    t
+}
+
+// Symbol slot +4 uses zero for an unknown name, so Unit is registered
+// with a sentinel and translated back to zero when reading annotations.
+// Word 19 points to the display names used in diagnostics.
+fn type_builtin(s: String, k) {
+    let id = symbol(s)
+    poke(id + 4, if k == 0 { -1 } else { k })
+    poke(mem(19) + k, id)
+}
+
+fn type_builtins() {
+    poke(19, alloc(33))
+    type_builtin("Unit", 0)
+    type_builtin("Int", 1)
+    type_builtin("Bool", 2)
+    type_builtin("String", 3)
+    type_builtin("Int8", 4)
+    type_builtin("Int16", 5)
+    type_builtin("Int32", 6)
+    type_builtin("UInt8", 7)
+    type_builtin("UInt16", 8)
+    type_builtin("UInt32", 9)
+    type_builtin("Float64", 10)
+    type_builtin("Float32", 11)
+    type_builtin("Float16", 12)
+    type_builtin("BFloat16", 13)
+    type_builtin("Float8", 14)
+    type_builtin("Bytes", 15)
+    type_builtin("List", 20)
+    type_builtin("Array", 21)
+    type_builtin("Slice", 22)
+    type_builtin("Deque", 23)
+    type_builtin("Heap", 24)
+    type_builtin("Set", 25)
+    type_builtin("Map", 26)
+    type_builtin("Tensor", 27)
+    type_builtin("Option", 28)
+    type_builtin("Result", 29)
+    type_builtin("Tuple", 30)
+    poke(symbol("Int64") + 4, 1)
+    poke(symbol("Float") + 4, 10)
+}
+
+fn type_report(t) -> Int {
+    let k = kind(t)
+    if k < 0 { report("an unknown type") } else {
+        let id = if k >= 31 { mem(t + 4) } else { mem(mem(19) + k) }
+        warn(mem(id + 1), mem(id + 2))
+        if k >= 20 and k <= 30 {
+            report("[")
+            if k == 30 {
+                var part = mem(t + 1)
+                while part != 0 {
+                    type_report(typ(part))
+                    part = mem(part + 5)
+                    if part != 0 { report(", ") }
+                }
+            } else {
+                type_report(mem(t + 1))
+                if k == 26 or k == 29 {
+                    report(", ")
+                    type_report(mem(t + 2))
+                }
+                if k == 27 {
+                    var axis = mem(t + 2)
+                    while axis != 0 {
+                        report(", ")
+                        reportint(mem(axis + 1))
+                        axis = mem(axis + 5)
+                    }
+                }
+            }
+            report("]")
+        }
+    }
+    0
+}
+
+fn need(actual, expected) {
+    if actual != expected {
+        if kind(actual) == 28 and itemtype(actual) == expected {
+            fail("This item might be missing. Match Some(value) and None or use get_or with a fallback.")
+        }
+        if expected == 2 { fail("This needs a yes or no answer. Try a comparison like 'count > 0'.") }
+        if actual == 0 { fail("This step has no result. Use it on its own line.") }
+        if expected == 1 and floating(actual) {
+            fail("This needs a whole number. Use Int(value) to discard the fractional part.")
+        }
+        if mem(3) != 0 { location(mem(mem(3) + 2)) }
+        report("This needs ")
+        type_report(expected)
+        report(". You gave it ")
+        type_report(actual)
+        report(".\n")
+        quit(1)
+    }
+    0
+}
+
+// Register names before reading their fields. This permits a function or
+// another record to refer to a type declared later in the file.
+fn predeclare() {
+    type_builtins()
+    let saved = mem(3)
+    var p = mem(15)
+    var depth = 0
+    while mem(p) != 0 {
+        let op = mem(p)
+        if op == 123 { depth = depth + 1 }
+        if op == 125 { depth = depth - 1 }
+        if depth == 0 and (op == 314 or op == 315) {
+            poke(3, p + 4)
+            let id = name()
+            if mem(id + 4) != 0 { namederror(id, "already names a type. Pick another name.") }
+            let k = if op == 314 { 31 } else { 32 }
+            poke(id + 4, type_descriptor(k, 0, 0, id))
+        }
+        p = p + 4
+    }
+    poke(3, saved)
+    0
+}
+
+fn type_value() -> Int {
+    let t = readtype()
+    if t == 0 { fail("Use a type that has a value instead of Unit.") }
+    t
+}
+
+// The same list format represents a tuple signature and an enum payload.
+fn type_parts(stop) -> Int {
+    var head = 0
+    var tail = 0
+    while token() != stop {
+        let n = ir(0, 0, 0, 0, 0, type_value())
+        if tail == 0 { head = n } else { linknodes(tail, n) }
+        tail = n
+        if not accept(44) { break }
+    }
+    expect(stop)
+    head
+}
+
+fn type_tensor() -> Int {
+    if token() != 270 { fail("Put the type first, like Tensor[Int, 2, 3].") }
+    let item = type_value()
+    var head = 0
+    var tail = 0
+    while accept(44) and token() != 93 {
+        if token() == 45 { fail("A tensor dimension can't be negative.") }
+        if token() != 271 { fail("Give each tensor axis a size, like Tensor[Float32, 2, 3].") }
+        let axis = num(advance())
+        if tail == 0 { head = axis } else { linknodes(tail, axis) }
+        tail = axis
+    }
+    expect(93)
+    type2(27, item, head)
+}
+
+fn readtype() -> Int {
+    let id = name()
+    let k = mem(id + 4)
+    if k == 0 { namederror(id, "is not a type. Check the spelling or define it first.") }
+    if k < 20 or k >= 256 {
+        if token() == 91 { namederror(id, "doesn't take type inputs.") }
+        if k == -1 { 0 } else { k }
+    } else if k == 27 and token() != 91 {
+        type2(27, 1, 0)
+    } else {
+        if not accept(91) { namederror(id, "needs a type in square brackets.") }
+        if token() == 93 { fail("Add the type of the items between '[' and ']'.") }
+        if k == 27 { type_tensor() }
+        else if k == 30 {
+            let parts = type_parts(93)
+            let count = countargs(parts)
+            if count < 2 { fail("A tuple needs at least two types. Try Tuple[Int, String].") }
+            type2(30, parts, count)
+        } else {
+            let a = type_value()
+            var b = 0
+            if k == 26 or k == 29 {
+                if not accept(44) or token() == 93 { namederror(id, "needs two types in square brackets.") }
+                b = type_value()
+            }
+            if accept(44) and token() != 93 { namederror(id, "has too many type inputs.") }
+            expect(93)
+            if k == 24 and a != 1 { fail("A heap holds whole numbers. Use Heap[Int].") }
+            if (k == 25 or k == 26) and a != 2 and a != 3 and (not numeric(a) or floating(a)) {
+                fail("Use whole numbers, strings or booleans as keys or set members.")
+            }
+            type2(k, a, b)
+        }
+    }
+}
+
+fn type_variant(t, id, index) {
+    if mem(id + 3) != 0 or mem(id + 4) != 0 or mem(id + 5) != 0 or isname(id, "_") or isname(id, "Some") or isname(id, "None") or isname(id, "Ok") or isname(id, "Err") {
+        namederror(id, "is already in use. Choose a unique name for this case.")
+    }
+    var payload = 0
+    if accept(40) { payload = type_parts(41) }
+    let part = ir(0, id, payload, t, index, t)
+    poke(id + 5, part)
+    part
+}
+
+fn type_field(t, id, index) {
+    var p = mem(t + 1)
+    while p != 0 {
+        if mem(p + 1) == id { namederror(id, "already names a field of this record.") }
+        p = mem(p + 5)
+    }
+    if not accept(58) { fail("Give this field a type, like 'price: Int'.") }
+    ir(0, id, 0, t, index, type_value())
+}
+
+fn datatype() {
+    advance()
+    let id = name()
+    let t = mem(id + 4)
+    expect(123)
+    var count = 0
+    var last = 0
+    while token() != 125 {
+        let key = name()
+        let part = if kind(t) == 31 { type_field(t, key, count) } else { type_variant(t, key, count) }
+        if last == 0 { poke(t + 1, part) } else { linknodes(last, part) }
+        last = part
+        count = count + 1
+        if not accept(44) and token() != 125 and not newline() {
+            fail("Start the next field or case on a new line or add a comma.")
+        }
+    }
+    if count == 0 { namederror(id, "needs at least one field or case.") }
+    expect(125)
+    poke(t + 2, count)
+    0
+}

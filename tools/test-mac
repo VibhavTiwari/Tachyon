@@ -1,0 +1,31 @@
+#!/bin/sh
+# Entry point used by setup and by every commit snapshot in the Git hook.
+set -eu
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+
+case "$#:${1-}" in
+    0:|1:--check) ;;
+    *) echo "Usage: tools/test-mac [--check]" >&2; exit 2 ;;
+esac
+if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
+    echo "Run the native tests on an Apple Silicon Mac outside Rosetta." >&2
+    exit 1
+fi
+[ -x /usr/bin/codesign ] || { echo "Missing /usr/bin/codesign." >&2; exit 1; }
+for program in git awk cmp diff mktemp tar shasum; do
+    command -v "$program" >/dev/null || { echo "Missing $program." >&2; exit 1; }
+done
+for file in bootstrap/tachyon-arm64 bootstrap/tachyon-arm64.sha256 compiler/main.ty; do
+    [ -s "$file" ] || { echo "Missing $file." >&2; exit 1; }
+done
+for file in bin/tachyon tools/bootstrap tests-native/prepare tests-native/hooks tests-native/run; do
+    [ -x "$file" ] || { echo "Missing executable $file." >&2; exit 1; }
+done
+if [ "${1-}" = --check ]; then exit 0; fi
+
+# The push gate always uses this snapshot and Apple's native loader.
+unset TACHYON RUNNER
+./tools/bootstrap --verify
+./tests-native/hooks
+./tests-native/run

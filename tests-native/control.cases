@@ -1,0 +1,449 @@
+// case loops-accumulate-and-return-only-the-final-value-1 pass 15\n
+fn main() {
+    var total = 0
+    for n in 1 to 5 {
+        let next = total + n
+        total = next
+    }
+    total
+}
+
+// case loops-bad-assignments-and-control-flow-never-compile-1 reject
+fn main() {
+    let n = 1
+    n = 2
+    n
+}
+
+// case loops-bad-assignments-and-control-flow-never-compile-2 reject
+fn main() { for i in 1 to 3 { i = 0 } }
+
+// case loops-bad-assignments-and-control-flow-never-compile-3 reject
+fn main() { for i in [1, 2] { i = 0 } }
+
+// case loops-bad-assignments-and-control-flow-never-compile-4 reject
+fn main() {
+    for i in 1 to 3 { print(i) }
+    i
+}
+
+// case loops-bad-assignments-and-control-flow-never-compile-5 reject
+fn main() { break }
+
+// case loops-bad-assignments-and-control-flow-never-compile-6 reject
+fn main() { continue }
+
+// case loops-bad-assignments-and-control-flow-never-compile-7 reject
+fn main() {
+    if 1 > 2 { break }
+    0
+}
+
+// case loops-bad-assignments-and-control-flow-never-compile-8 reject
+fn main() { while 1 { break } }
+
+// case loops-bad-assignments-and-control-flow-never-compile-9 reject
+fn main() { for n in 1 to 2 step (2 == 3) { print(n) } }
+
+// case loops-bad-assignments-and-control-flow-never-compile-10 reject
+fn main() { for n in 42 { print(n) } }
+
+// case loops-bounds-are-evaluated-once-in-source-order-1 pass 1\n5\n2\n1\n3\n5\n
+fn trace(x) {
+    print(x)
+    x
+}
+fn main() {
+    var limit = 5
+    var stride = 2
+    for n in trace(1) to trace(limit) step trace(stride) {
+        limit = 0
+        stride = 0
+        print(n)
+    }
+}
+
+// case loops-collection-loop-and-guard-1 pass 7\n7\n
+fn main() {
+    for n in [7, 1, 7, 5, 9] {
+        if n == 1 { continue }
+        if n == 5 { break }
+        print(n)
+    }
+}
+
+// case loops-complete-lines-start-new-expressions-without-indentation-rules-1 pass 10\n
+fn main() {
+    let value = 6
+        let copy = value
+    (copy + 4)
+}
+
+// case loops-complete-lines-start-new-expressions-without-indentation-rules-2 pass -3\n
+fn main() {
+    var n = 2
+    n = n + 1
+    -n
+}
+
+// case loops-continuations-after-operators-inside-groups-and-before-dots-1 pass 20\n16\n
+fn twice(n) { n * 2 }
+fn main() {
+    let x = 2 * // calculation continues
+        3
+    let y = (x
+        - 1)
+    let values = [
+        y,
+        8
+        - 4
+    ]
+    for n in values {
+        let result = n // call continues
+            .twice()
+            .twice()
+        print(result)
+    }
+}
+
+// case loops-nested-break-and-continue-target-innermost-loop-1 pass 11\n13\n1\n31\n33\n3\n
+fn main() {
+    for i in 1 to 4 {
+        if i == 2 { continue }
+        if i == 4 { break }
+        var j = 0
+        while j < 5 {
+            j = j + 1
+            if j == 2 { continue }
+            if j == 4 { break }
+            print(i * 10 + j)
+        }
+        print(i)
+    }
+}
+
+// case loops-print-and-final-loop-do-not-add-an-implicit-zero-1 pass 8\n
+fn main() { print(8) }
+
+// case loops-print-and-final-loop-do-not-add-an-implicit-zero-2 pass
+fn main() { while 1 > 2 { print(8) } }
+
+// case loops-print-and-final-loop-do-not-add-an-implicit-zero-3 pass
+fn main() { for n in 1 until 1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-1 pass 1\n2\n3\n4\n5\n
+fn main() { for n in 1 to 5 step 1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-2 pass 1\n2\n3\n4\n
+fn main() { for n in 1 until 5 step 1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-3 pass 1\n3\n5\n7\n9\n
+fn main() { for n in 1 to 10 step 2 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-4 pass 1\n3\n5\n7\n9\n
+fn main() { for n in 1 until 10 step 2 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-5 pass 5\n4\n3\n2\n1\n
+fn main() { for n in 5 to 1 step -1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-6 pass 5\n4\n3\n2\n
+fn main() { for n in 5 until 1 step -1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-7 pass 3\n1\n-1\n-3\n
+fn main() { for n in 3 to -4 step -2 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-8 pass 3\n1\n-1\n-3\n
+fn main() { for n in 3 until -4 step -2 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-9 pass 2\n
+fn main() { for n in 2 to 2 step 1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-10 pass
+fn main() { for n in 2 until 2 step 1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-11 pass 2\n
+fn main() { for n in 2 to 2 step -1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-12 pass
+fn main() { for n in 2 until 2 step -1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-13 pass
+fn main() { for n in 1 to 3 step -1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-14 pass
+fn main() { for n in 1 until 3 step -1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-15 pass
+fn main() { for n in 3 to 1 step 1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-16 pass
+fn main() { for n in 3 until 1 step 1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-17 pass 9223372036854775806\n9223372036854775807\n
+fn main() { for n in 9223372036854775806 to 9223372036854775807 step 1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-18 pass 9223372036854775806\n
+fn main() { for n in 9223372036854775806 until 9223372036854775807 step 1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-19 pass -9223372036854775807\n-9223372036854775808\n
+fn main() { for n in -9223372036854775807 to -9223372036854775808 step -1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-20 pass -9223372036854775807\n
+fn main() { for n in -9223372036854775807 until -9223372036854775808 step -1 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-21 pass 9223372036854775806\n
+fn main() { for n in 9223372036854775806 to 9223372036854775807 step 3 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-22 pass 9223372036854775806\n
+fn main() { for n in 9223372036854775806 until 9223372036854775807 step 3 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-23 pass -9223372036854775807\n
+fn main() { for n in -9223372036854775807 to -9223372036854775808 step -3 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-24 pass -9223372036854775807\n
+fn main() { for n in -9223372036854775807 until -9223372036854775808 step -3 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-25 pass 9223372036854775807\n-1\n
+fn main() { for n in 9223372036854775807 to -9223372036854775808 step -9223372036854775808 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-26 pass 9223372036854775807\n-1\n
+fn main() { for n in 9223372036854775807 until -9223372036854775808 step -9223372036854775808 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-27 pass -9223372036854775808\n-1\n9223372036854775806\n
+fn main() { for n in -9223372036854775808 to 9223372036854775807 step 9223372036854775807 { print(n) } }
+
+// case loops-range-direction-endpoints-and-overshoot-28 pass -9223372036854775808\n-1\n9223372036854775806\n
+fn main() { for n in -9223372036854775808 until 9223372036854775807 step 9223372036854775807 { print(n) } }
+
+// case loops-zero-step-fails-before-the-body-1 step 9\n
+fn bad_step(x) { x - x }
+fn main() {
+    print(9)
+    for n in 1 to 3 step bad_step(5) { print(n) }
+}
+
+// case values-diagnostics-even-in-unreachable-code-1 reject
+enum State { On, Off } fn main() { match On { On => 1 } }
+
+// case values-diagnostics-even-in-unreachable-code-2 reject
+fn main() { match true { true => 1, true => 0 } }
+
+// case values-diagnostics-even-in-unreachable-code-3 reject
+fn main() { match Some(1) { None => 2, Some(n) => false } }
+
+// case values-diagnostics-even-in-unreachable-code-4 reject
+fn main() { [1][0] + 1 }
+
+// case values-diagnostics-even-in-unreachable-code-5 reject
+fn main() { let x = 1; x = 2 }
+
+// case values-diagnostics-even-in-unreachable-code-6 reject
+fn main() { var x = 1; x = false }
+
+// case values-diagnostics-even-in-unreachable-code-7 reject
+fn main() { let (a, b) = (1, 2, 3); a }
+
+// case values-diagnostics-even-in-unreachable-code-8 reject
+fn main() { (1, true)[2] }
+
+// case values-diagnostics-even-in-unreachable-code-9 reject
+fn main() { let n = 0; (1, true)[n] }
+
+// case values-diagnostics-even-in-unreachable-code-10 reject
+fn main() { let x: Map[List[Int], Int] = {}; x.len() }
+
+// case values-diagnostics-even-in-unreachable-code-11 reject
+type X { n: Int } fn main() { X().n }
+
+// case values-diagnostics-even-in-unreachable-code-12 reject
+type X { n: Int } fn main() { X(n: 4, n: 5).n }
+
+// case values-diagnostics-even-in-unreachable-code-13 reject
+type X { n: Int } fn main() { X(m: 0).n }
+
+// case values-diagnostics-even-in-unreachable-code-14 reject
+fn f(n) { n } fn main() { [1].filter(f).len() }
+
+// case values-diagnostics-even-in-unreachable-code-15 reject
+fn main() { if true { 1 } else { [1, false].sum() } }
+
+// case values-enum-tags-and-payloads-1 pass Wait\nShip\nDeclined\n3\n
+enum Status { Pending, Paid, Failed(String, Int) }
+fn show(s: Status) {
+    match s {
+        Pending => print("Wait"),
+        Paid => print("Ship"),
+        Failed(why, n) => { print(why); print(n) }
+    }
+}
+fn main() {
+    for s in [Pending, Status.Paid, Status.Failed("Declined", 3)] {
+        show(s)
+    }
+}
+
+// case values-enum-tags-and-payloads-2 pass true\n
+enum Light { Red, Green }
+fn main() { if Light.Green != Red { Green == Green } else { false } }
+
+// case values-lookup-evaluates-both-inputs-in-source-order-once-1 pass 1\n2\n0\n
+fn menu() { print(1); {"tea": 0} }
+fn key() { print(2); "tea" }
+fn main() {
+    match menu()[key()] {
+        Some(price) => price,
+        None => -1
+    }
+}
+
+// case values-no-double-print-and-short-circuit-1 pass 3\n
+fn main() {
+    var n = 0
+    if true { n = n + 3 }
+    if n == 3 or 10 / 0 == 0 { print(n) }
+}
+
+// case values-no-double-print-and-short-circuit-2 pass 4\n
+fn main() {
+    let b = false
+    match b { true => -1, false => match -2 { -2 => 4, _ => 0 } }
+}
+
+// case values-record-callbacks-and-chains-1 pass 300\n310\n
+type Order { total: Int, paid: Bool }
+fn paid(o: Order) { o.paid }
+fn total(o: Order) { o.total }
+fn add(a, b) { a + b }
+fn main() {
+    let orders = [
+        Order(total: 120, paid: true),
+        Order(total: 250, paid: false),
+        Order(total: 180, paid: true)
+    ]
+    let totals = orders
+        .filter(paid)
+        .map(total)
+    print(totals.sum())
+    fold(totals, 10, add)
+}
+
+// case values-records-preserve-inputs-and-field-order-1 pass 2\n1\n3\n1\n32\n
+type Point { x: Int, y: Int }
+fn show(n) { print(n); n }
+fn main() {
+    let p = Point(y: show(2), x: show(1))
+    let q = Point(..p, x: show(3))
+    print(p.x)
+    q.x * 10 + q.y
+}
+
+// case values-removing-a-function-preserves-inferred-return-types-1 pass false\n
+fn dead() { go(1) }
+fn check(n) { go(n) == 3 }
+fn go(n) {
+    if n == 0 { 3 }
+    else { if check(n - 1) { 1 } else { 0 } }
+}
+fn main() { check(2) }
+
+// case values-repeated-byte-iteration-is-allocation-free-1 pass 4600\n
+fn main() {
+    let data = bytes([1, 2, 3, 4, 5, 6, 7, 8])
+    var n = 0
+    for pass in 1 to 4600 {
+        for byte in data { n = n + byte; break }
+    }
+    n
+}
+
+// case values-result-and-empty-collections-in-context-1 pass true\nfalse\n1\ndone\n
+fn prices() -> Result[List[String], String] { Ok([]) }
+fn main() {
+    let xs: Set[String] = set([])
+    let ys: Deque[Bool] = deque()
+    let zs = if false { set(["unused"]) } else { set() }
+    print(xs.insert("tea").contains("tea"))
+    print(ys.push_front(false).back())
+    print(zs.insert("coffee").len())
+    match prices() {
+        Ok(names) => names.push("done").first(),
+        Err(reason) => reason
+    }
+}
+
+// case values-text-interning-and-patterns-1 pass true\nline\n"quoted"\0000\n₹20\n
+fn main() {
+    let word = "\u091a\u093e\u092f"
+    print(word == "चाय")
+    print("line\n\"quoted\"\u0000")
+    match word {
+        "चाय" => "₹20",
+        _ => "?"
+    }
+}
+
+// case values-tuple-and-nested-options-1 pass Called\nseven\n7\n
+fn get() -> Option[Tuple[Int, String]] {
+    print("Called")
+    Some((7, "seven"))
+}
+fn main() {
+    match get() {
+        Some(pair) => {
+            let (n, _) = pair
+            print(pair[1])
+            n
+        },
+        None => 0
+    }
+}
+
+// case values-tuple-and-nested-options-2 pass 42\n
+fn main() {
+    let x: Option[Option[Int]] = Some(None)
+    match x {
+        Some(inner) => match inner { Some(n) => n, None => 42 },
+        None => 0
+    }
+}
+
+// case match-discard-different-types pass 42\n
+fn main() {
+    match true { true => [1], false => false }
+    match false { true => 1, false => if true { 2 } }
+    42
+}
+
+// case match-scope-and-wildcard pass 5\n
+enum Pair { Empty, Full(List[Int], String) }
+fn main() {
+    let item = Full([2, 3], "unused")
+    match item { Full(xs, _) => xs.sum(), _ => 0 }
+}
+
+// case match-subject-once pass 3\n9\n
+fn value() { print(3); 4 }
+fn main() { match value() { 2 => 7, 3 => 8, _ => 9 } }
+
+// case match-minimum pass 8\n
+fn main() { match -9223372036854775808 { -9223372036854775808 => 8, _ => 0 } }
+
+// case match-duplicate-spelling reject
+fn main() { match "a" { "a" => 1, "\u0061" => 2, _ => 3 } }
+
+// case match-after-wildcard reject
+fn main() { match true { _ => 0, false => 2 } }
+
+// case match-too-few-bindings reject
+fn main() { match Some(1) { Some => 1, None => 2 } }
+
+// case match-too-many-bindings reject
+fn main() { match Some(1) { Some(x, y) => 1, None => 2 } }
+
+// case match-arm-local reject
+fn main() { match Some(1) { Some(x) => x, None => x } }
+
+// case match-other-owner reject
+enum Status { Paid, Pending }
+enum Light { Red, Green }
+fn main() { match Paid { Paid => 1, Green => 2 } }

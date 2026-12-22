@@ -1,0 +1,627 @@
+// case pipeline-arithmetic-reference-1 pass -1728443219\n
+fn main() { let x = -160129 let y = 10793 x * y + x - y }
+
+// case pipeline-arithmetic-reference-2 pass 72159930296\n
+fn main() { let x = 201068 let y = 358884 x * y + x - y }
+
+// case pipeline-arithmetic-reference-3 pass 108676458865\n
+fn main() { let x = 315642 let y = 344303 x * y + x - y }
+
+// case pipeline-arithmetic-reference-4 pass 105895054196\n
+fn main() { let x = 254066 let y = 416802 x * y + x - y }
+
+// case pipeline-arithmetic-reference-5 pass 4096679871\n
+fn main() { let x = 33147 let y = 123594 x * y + x - y }
+
+// case pipeline-arithmetic-reference-6 pass -50103726479\n
+fn main() { let x = -116079 let y = 431630 x * y + x - y }
+
+// case pipeline-arithmetic-reference-7 pass -98514340469\n
+fn main() { let x = 404860 let y = -243331 x * y + x - y }
+
+// case pipeline-arithmetic-reference-8 pass -19029020629\n
+fn main() { let x = -73825 let y = 257754 x * y + x - y }
+
+// case pipeline-arithmetic-reference-9 pass -123275390588\n
+fn main() { let x = 246572 let y = -499960 x * y + x - y }
+
+// case pipeline-arithmetic-reference-10 pass -31051639817\n
+fn main() { let x = -134216 let y = 231353 x * y + x - y }
+
+// case pipeline-arithmetic-reference-11 pass 169122135523\n
+fn main() { let x = -493805 let y = -342488 x * y + x - y }
+
+// case pipeline-arithmetic-reference-12 pass -7216190675\n
+fn main() { let x = 273933 let y = -26344 x * y + x - y }
+
+// case pipeline-arithmetic-reference-13 pass 8142639871\n
+fn main() { let x = -339913 let y = -23956 x * y + x - y }
+
+// case pipeline-arithmetic-reference-14 pass 59171682673\n
+fn main() { let x = 373105 let y = 158592 x * y + x - y }
+
+// case pipeline-arithmetic-reference-15 pass -57812037769\n
+fn main() { let x = 215691 let y = -268034 x * y + x - y }
+
+// case pipeline-arithmetic-reference-16 pass -79563405089\n
+fn main() { let x = 267811 let y = -297090 x * y + x - y }
+
+// case pipeline-arithmetic-reference-17 pass -47706100709\n
+fn main() { let x = -420206 let y = 113529 x * y + x - y }
+
+// case pipeline-arithmetic-reference-18 pass 25384835413\n
+fn main() { let x = 95399 let y = 266093 x * y + x - y }
+
+// case pipeline-arithmetic-reference-19 pass -220333802183\n
+fn main() { let x = 442617 let y = -497800 x * y + x - y }
+
+// case pipeline-arithmetic-reference-20 pass 8333455189\n
+fn main() { let x = -23987 let y = -347402 x * y + x - y }
+
+// case pipeline-arithmetic-reference-21 pass 16259383906\n
+fn main() { let x = -170406 let y = -95416 x * y + x - y }
+
+// case pipeline-arithmetic-reference-22 pass -124381372201\n
+fn main() { let x = -397017 let y = 313288 x * y + x - y }
+
+// case pipeline-arithmetic-reference-23 pass 28073298331\n
+fn main() { let x = -94742 let y = -296311 x * y + x - y }
+
+// case pipeline-arithmetic-reference-24 pass 67038966397\n
+fn main() { let x = -178802 let y = -374933 x * y + x - y }
+
+// case pipeline-arithmetic-reference-25 pass 21353824987\n
+fn main() { let x = -209221 let y = -102064 x * y + x - y }
+
+// case pipeline-arithmetic-reference-26 pass -12322690621\n
+fn main() { let x = -105553 let y = 116742 x * y + x - y }
+
+// case pipeline-arithmetic-reference-27 pass -15968684549\n
+fn main() { let x = -494309 let y = 32304 x * y + x - y }
+
+// case pipeline-arithmetic-reference-28 pass -46748001499\n
+fn main() { let x = 145781 let y = -320676 x * y + x - y }
+
+// case pipeline-arithmetic-reference-29 pass 161109445\n
+fn main() { let x = -21276 let y = -7573 x * y + x - y }
+
+// case pipeline-arithmetic-reference-30 pass 152219001533\n
+fn main() { let x = -416337 let y = -365615 x * y + x - y }
+
+// case pipeline-arithmetic-reference-31 pass 9203787328\n
+fn main() { let x = -298136 let y = -30872 x * y + x - y }
+
+// case pipeline-arithmetic-reference-32 pass 31454999659\n
+fn main() { let x = 215835 let y = 145736 x * y + x - y }
+
+// case pipeline-arithmetic-reference-33 pass -52549205542\n
+fn main() { let x = -277968 let y = 189046 x * y + x - y }
+
+// case pipeline-arithmetic-reference-34 pass -90129515279\n
+fn main() { let x = 410786 let y = -219409 x * y + x - y }
+
+// case pipeline-arithmetic-reference-35 pass 20931012108\n
+fn main() { let x = -71986 let y = -290762 x * y + x - y }
+
+// case pipeline-arithmetic-reference-36 pass -6128509594\n
+fn main() { let x = 50402 let y = -121596 x * y + x - y }
+
+// case pipeline-arithmetic-reference-37 pass -51546623503\n
+fn main() { let x = 459533 let y = -112173 x * y + x - y }
+
+// case pipeline-arithmetic-reference-38 pass 68144094259\n
+fn main() { let x = 232942 let y = 292537 x * y + x - y }
+
+// case pipeline-arithmetic-reference-39 pass -81788035919\n
+fn main() { let x = -214659 let y = 381011 x * y + x - y }
+
+// case pipeline-arithmetic-reference-40 pass 81728325813\n
+fn main() { let x = -195228 let y = -418629 x * y + x - y }
+
+// case pipeline-arithmetic-reference-41 pass -79739476991\n
+fn main() { let x = 290529 let y = -274465 x * y + x - y }
+
+// case pipeline-arithmetic-reference-42 pass -4657259086\n
+fn main() { let x = 230684 let y = -20190 x * y + x - y }
+
+// case pipeline-arithmetic-reference-43 pass -4875820199\n
+fn main() { let x = 18121 let y = -269086 x * y + x - y }
+
+// case pipeline-arithmetic-reference-44 pass 448931439\n
+fn main() { let x = -6105 let y = -73524 x * y + x - y }
+
+// case pipeline-arithmetic-reference-45 pass -41351817322\n
+fn main() { let x = -392812 let y = 105270 x * y + x - y }
+
+// case pipeline-arithmetic-reference-46 pass -37906143942\n
+fn main() { let x = -139428 let y = 271866 x * y + x - y }
+
+// case pipeline-arithmetic-reference-47 pass 64849129001\n
+fn main() { let x = 239739 let y = 270499 x * y + x - y }
+
+// case pipeline-arithmetic-reference-48 pass -62606981439\n
+fn main() { let x = -376605 let y = 166239 x * y + x - y }
+
+// case pipeline-arithmetic-reference-49 pass -16285066667\n
+fn main() { let x = 364573 let y = -44670 x * y + x - y }
+
+// case pipeline-arithmetic-reference-50 pass 158234099330\n
+fn main() { let x = 489764 let y = 323082 x * y + x - y }
+
+// case pipeline-arithmetic-reference-51 pass 452649385\n
+fn main() { let x = -190508 let y = -2377 x * y + x - y }
+
+// case pipeline-arithmetic-reference-52 pass 134859117889\n
+fn main() { let x = 299257 let y = 450647 x * y + x - y }
+
+// case pipeline-arithmetic-reference-53 pass -142736282441\n
+fn main() { let x = -324833 let y = 439412 x * y + x - y }
+
+// case pipeline-arithmetic-reference-54 pass -16786740769\n
+fn main() { let x = 72630 let y = -231131 x * y + x - y }
+
+// case pipeline-arithmetic-reference-55 pass 49765841666\n
+fn main() { let x = 460178 let y = 108144 x * y + x - y }
+
+// case pipeline-arithmetic-reference-56 pass 39704914067\n
+fn main() { let x = 177063 let y = 224242 x * y + x - y }
+
+// case pipeline-arithmetic-reference-57 pass 6231420205\n
+fn main() { let x = -41627 let y = -149694 x * y + x - y }
+
+// case pipeline-arithmetic-reference-58 pass -12559025447\n
+fn main() { let x = 69309 let y = -181207 x * y + x - y }
+
+// case pipeline-arithmetic-reference-59 pass -154958357729\n
+fn main() { let x = -422069 let y = 367138 x * y + x - y }
+
+// case pipeline-arithmetic-reference-60 pass 85953574657\n
+fn main() { let x = -199295 let y = -431287 x * y + x - y }
+
+// case pipeline-declarations-and-calls-require-explicit-syntax-1 reject
+main() { 5 }
+
+// case pipeline-declarations-and-calls-require-explicit-syntax-2 reject
+fn fn() { 1 } fn main() { 2 }
+
+// case pipeline-declarations-and-calls-require-explicit-syntax-3 reject
+fn main() { let fn = 2 fn }
+
+// case pipeline-declarations-and-calls-require-explicit-syntax-4 reject
+fn square(x) { x*x } fn main() { 4 |> square }
+
+// case pipeline-declarations-and-calls-require-explicit-syntax-5 reject
+fn square(x) { x*x } fn main() { 4.square }
+
+// case pipeline-declarations-and-calls-require-explicit-syntax-6 reject
+fn square(x) { x*x } fn main() { 4.() }
+
+// case pipeline-dot-calls-check-name-arity-and-type-1 reject
+fn sub(a,b) { a - b } fn main() { 4.missing() }
+
+// case pipeline-dot-calls-check-name-arity-and-type-2 reject
+fn sub(a,b) { a - b } fn main() { 4.sub() }
+
+// case pipeline-dot-calls-check-name-arity-and-type-3 reject
+fn sub(a,b) { a - b } fn main() { 4.sub(2, 1) }
+
+// case pipeline-dot-calls-check-name-arity-and-type-4 reject
+fn sub(a,b) { a - b } fn main() { (4 == 2).sub(1) }
+
+// case pipeline-invalid-even-in-dead-code-1 reject
+fn main() { unknown }
+
+// case pipeline-invalid-even-in-dead-code-2 reject
+fn main() { foo(42) }
+
+// case pipeline-invalid-even-in-dead-code-3 reject
+fn f(x) { x } fn main() { f() }
+
+// case pipeline-invalid-even-in-dead-code-4 reject
+fn main() { 4
+
+// case pipeline-invalid-even-in-dead-code-5 reject
+fn main() { 3 @ 1 }
+
+// case pipeline-invalid-even-in-dead-code-6 reject
+fn main(x) { x }
+
+// case pipeline-invalid-even-in-dead-code-7 reject
+fn f() { 2 }
+
+// case pipeline-invalid-even-in-dead-code-8 reject
+fn f(x,x) { x } fn main() { 0 }
+
+// case pipeline-invalid-even-in-dead-code-9 reject
+fn main() { 0 } fn main() { 1 }
+
+// case pipeline-invalid-even-in-dead-code-10 reject
+fn main() { if 1 { 3 } else { 0 } }
+
+// case pipeline-invalid-even-in-dead-code-11 reject
+fn main() { 9223372036854775808 }
+
+// case pipeline-invalid-even-in-dead-code-12 reject
+fn main() { let x = 1 let x = 2 x }
+
+// case pipeline-invalid-even-in-dead-code-13 reject
+fn main() { if 0 < 1 { 5 } else { missing } }
+
+// case pipeline-invalid-even-in-dead-code-14 reject
+fn main() { 1 + (2 < 3) }
+
+// case pipeline-invalid-even-in-dead-code-15 reject
+fn main() { if 1 < 2 { 1 } else { 2 == 3 } }
+
+// case pipeline-invalid-even-in-dead-code-16 reject
+fn main() { 3 } fn f(a,b,c,d,e,f,g,h,i) { 0 }
+
+// case pipeline-tail-call-arguments-are-simultaneous-1 pass 12\n
+fn swap(a,b,n){if n==0 {a} else {swap(b,a,n-1)}} fn main(){swap(6,12,101)}
+
+// case programs-dot-calls-evaluate-receiver-before-arguments-1 divzero
+fn first(a, b) { a } fn main() { (1 / 0).first(9223372036854775807 + 1) }
+
+// case programs-dot-calls-evaluate-receiver-before-arguments-2 overflow
+fn first(a, b) { a } fn main() { (9223372036854775807 + 1).first(1 / 0) }
+
+// case programs-dot-calls-evaluate-receiver-before-arguments-3 divzero
+fn first(a, b) { a } fn main() { (9).first(1 / 0) }
+
+// case programs-dot-calls-match-ordinary-calls-1 pass 9\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; n.square() }
+
+// case programs-dot-calls-match-ordinary-calls-2 pass 7\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; n.square().sub(2) }
+
+// case programs-dot-calls-match-ordinary-calls-3 pass 345\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; n.digits(4, 5) }
+
+// case programs-dot-calls-match-ordinary-calls-4 pass 7\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; square(n).sub(4.sub(2)) }
+
+// case programs-dot-calls-match-ordinary-calls-5 pass 11\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; 2 + n.square() }
+
+// case programs-dot-calls-match-ordinary-calls-6 pass 25\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; (2 + n).square() }
+
+// case programs-dot-calls-match-ordinary-calls-7 pass -4\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; -2.square() }
+
+// case programs-dot-calls-match-ordinary-calls-8 pass 4\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; (-2).square() }
+
+// case programs-dot-calls-match-ordinary-calls-9 pass -9223372036854775808\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; (-9223372036854775808).identity() }
+
+// case programs-interrupted-and-short-writes-1 pass -9223372036854775808\n
+fn main() { -9223372036854775808 }
+
+// case programs-interrupted-and-short-writes-2 divzero
+fn main() { 1 / 0 }
+
+// case programs-stack-guard-1 stack
+fn deep(n) { if n == 0 { 0 } else { deep(n - 1) + 1 } } fn main() { deep(50000) }
+
+// case programs-traps-and-evaluation-order-1 overflow
+fn main() { 9223372036854775807 + 1 }
+
+// case programs-traps-and-evaluation-order-2 overflow
+fn main() { -9223372036854775808 - 1 }
+
+// case programs-traps-and-evaluation-order-3 overflow
+fn main() { -(-9223372036854775808) }
+
+// case programs-traps-and-evaluation-order-4 overflow
+fn main() { 4611686018427387904 * 2 }
+
+// case programs-traps-and-evaluation-order-5 overflow
+fn main() { -9223372036854775808 / -1 }
+
+// case programs-traps-and-evaluation-order-6 divzero
+fn main() { 1 % 0 }
+
+// case programs-traps-and-evaluation-order-7 divzero
+fn main() { 0 * (1 / 0) }
+
+// case programs-traps-and-evaluation-order-8 divzero
+fn main() { let unused = 1 / 0 7 }
+
+// case programs-traps-and-evaluation-order-9 divzero
+fn main() { (1 / 0) + (9223372036854775807 + 1) }
+
+// case programs-traps-and-evaluation-order-10 overflow
+fn main() { (9223372036854775807 + 1) + (1 / 0) }
+
+// case programs-values-1 pass -5\n
+fn main() { let n = 5 // initial value
+ -n }
+
+// case programs-values-2 pass -3\n
+fn main() { let n = (5
+ - 2)
+ -n }
+
+// case programs-values-3 pass -3\n
+fn main() { let n = 5 -
+ 2
+ -n }
+
+// case programs-values-4 pass -7\n
+fn inc(x){x + 1} fn main(){let n = 5
+ .inc()
+ -n.inc()}
+
+// case programs-values-5 pass 256\n
+fn square(x){x*x}fn main(){4.square().square()}
+
+// case programs-values-6 pass 256\n
+fn square(x) { x * x } fn main() { 4.square() // again
+ .square() }
+
+// case programs-values-7 pass 32\n
+fn main() { let x = 20 let y = 3 x + y * 4 }
+
+// case programs-values-8 pass 5\n
+fn main() { diff(diff(10, 2), diff(8, 5)) } fn diff(a, b) { a - b }
+
+// case programs-values-9 pass 55\n
+fn fib(n) { if n <= 1 { n } else { fib(n-1) + fib(n-2) } } fn main() { fib(10) }
+
+// case programs-values-10 pass 42\n
+fn main() { if 0 == 0 { 42 } else { 1 / 0 } }
+
+// case programs-values-11 pass 9\n
+fn pick(x) { if x < 0 { 1 / x } else { 9 } } fn main() { pick(0) }
+
+// case programs-values-12 pass 9223372036854775807\n
+fn main() { 9223372036854775807 - 1 + 1 }
+
+// case programs-values-13 pass 0\n
+fn main() { -9223372036854775808 % -1 }
+
+// case programs-values-14 pass 1\n
+fn main() { if -9223372036854775808 < 9223372036854775807 { 1 } else { 0 } }
+
+// case programs-values-15 pass -2\n
+fn main() { -7 / 3 }
+
+// case programs-values-16 pass -1\n
+fn main() { -7 % 3 }
+
+// case programs-values-17 pass -9223372036854775808\n
+fn main() { -4611686018427387904 * 2 }
+
+// case optimizer-and-call-equivalence-1 pass 6\n
+fn main() { let x = 5 - 7 let ok = x > -2 if ok { 9 } else { 6 } }
+
+// case optimizer-and-call-equivalence-2 pass hello\n
+fn main() { "hello" }
+
+// case optimizer-and-call-equivalence-3 pass -2\n
+fn main() { 7 / -3 }
+
+// case optimizer-and-call-equivalence-4 pass 1\n
+fn main() { tensor([[1]]).rows() }
+
+// case optimizer-and-call-equivalence-5 pass 72\n
+fn dead() { 3 } fn main() { let a = 8 if a > 1 { a * 9 } else { dead() } }
+
+// case optimizer-and-call-equivalence-6 divzero
+fn main() { (1 / 0 == 0) or true }
+
+// case optimizer-and-call-equivalence-7 pass true\n
+fn main() { true or (1 / 0 == 0) }
+
+// case optimizer-and-call-equivalence-8 pass 7\n
+fn a(x) { if x == 0 { 0 } else { b(x - 1) } }
+fn dead() { dead() }
+fn main() { let unused = if 1 > 2 { dead() } else { a(2) } 7 }
+fn b(x) { a(x) }
+
+// case optimizer-and-call-equivalence-9 pass 8\n12\n8\n
+fn main() {
+    let offset = 4
+    let (a, b) = (offset, 8)
+    for item in [a, b] { print(item + offset) }
+    match Some(a) { Some(x) => x + offset, None => b }
+}
+
+// case optimizer-and-call-equivalence-10 divzero
+fn first(a, b) { a } fn main() { first(1 / 0, 9223372036854775807 + 1) }
+
+// case optimizer-and-call-equivalence-11 pass 2\n
+fn main() { -7 / -3 }
+
+// case optimizer-and-call-equivalence-12 pass 9\n
+fn main() { let x = 5 - 7 let ok = x <= -2 if ok { 9 } else { 6 } }
+
+// case optimizer-and-call-equivalence-13 pass 25\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; square(2 + n) }
+
+// case optimizer-and-call-equivalence-14 pass -9223372036854775808\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; identity(-9223372036854775808) }
+
+// case optimizer-and-call-equivalence-15 divzero
+fn main() { (1 / 0 == 0) and false }
+
+// case optimizer-and-call-equivalence-16 pass 11\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; 2 + square(n) }
+
+// case optimizer-and-call-equivalence-17 pass false\n
+fn main() { not true and (1 / 0 == 0) }
+
+// case optimizer-and-call-equivalence-18 pass 345\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; digits(n, 4, 5) }
+
+// case optimizer-and-call-equivalence-19 pass 2\n
+fn f(x) { 1 * (0 + x + 0 - 0) * 1 / 1 } fn main() { f(2) }
+
+// case optimizer-and-call-equivalence-20 pass 42\n
+fn main() { 6 * 7 }
+
+// case optimizer-and-call-equivalence-21 pass -4\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; -square(2) }
+
+// case optimizer-and-call-equivalence-22 pass 9\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; square(n) }
+
+// case optimizer-and-call-equivalence-23 pass 1\n
+fn main() { 7 % -3 }
+
+// case optimizer-and-call-equivalence-24 pass -1\n
+fn main() { -7 % -3 }
+
+// case optimizer-and-call-equivalence-25 overflow
+fn first(a, b) { a } fn main() { first(9223372036854775807 + 1, 1 / 0) }
+
+// case optimizer-and-call-equivalence-26 pass first\nlast\n7\n
+fn main() {
+    let xs = [1, 2]
+    print("first")
+    let n = xs[9]
+    print("last")
+    7
+}
+
+// case optimizer-and-call-equivalence-27 pass 7\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; sub(square(n), sub(4, 2)) }
+
+// case optimizer-and-call-equivalence-28 divzero
+fn main() { (1 / 0) % 1 }
+
+// case optimizer-and-call-equivalence-29 pass 10\n
+fn main() {
+    var total = 0
+    let bound = 2 + 3
+    for n in 1 to bound {
+        if n == 3 { continue }
+        if n == 4 { break } else { total = total + n }
+    }
+    while total < 10 { total = total + 1 }
+    total
+}
+
+// case optimizer-and-call-equivalence-30 pass 4\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; square(-2) }
+
+// case optimizer-and-call-equivalence-31 pass 6\n
+fn main() { let x = 5 - 7 let ok = x != -2 if ok { 9 } else { 6 } }
+
+// case optimizer-and-call-equivalence-32 pass 6\n
+fn main() { let x = 5 - 7 let ok = x < -2 if ok { 9 } else { 6 } }
+
+// case optimizer-and-call-equivalence-33 divzero
+fn main() { let x = 1 / 0 let y = 9223372036854775807 + 1 let z = 2 z }
+
+// case optimizer-and-call-equivalence-34 pass 14\n
+type Order { amount: Int }
+enum Status { Pending, Paid, Failed(String) }
+fn square(x: Int) -> Int { x * x }
+fn unused() { 0 }
+fn add(x, y) { x + y }
+fn positive(x) { x > 0 }
+fn main() {
+    let numbers: List[Int] = [1, 2, 3]
+    numbers.filter(positive).map(square).fold(0, add)
+}
+
+// case optimizer-and-call-equivalence-35 pass 3074457345618258602\n
+fn main() { 9223372036854775807 / 3 }
+
+// case optimizer-and-call-equivalence-36 pass -9223372036854775808\n
+fn main() { -9223372036854775807 - 1 }
+
+// case optimizer-and-call-equivalence-37 pass 1\n
+fn main() { [1].sum() }
+
+// case optimizer-and-call-equivalence-38 divzero
+fn first(a, b) { a } fn main() { first(9, 1 / 0) }
+
+// case optimizer-and-call-equivalence-39 overflow
+fn main() { 9223372036854775807 * 2 }
+
+// case optimizer-and-call-equivalence-40 pass 7\n
+fn identity(x) { x }
+fn square(x) { x * x }
+fn sub(a, b) { a - b }
+fn digits(a, b, c) { 100 * a + 10 * b + c }
+fn main() { let n = 3; sub(square(n), 2) }
+
+// case optimizer-and-call-equivalence-41 pass 9\n
+fn main() { let x = 5 - 7 let ok = x >= -2 if ok { 9 } else { 6 } }
+
+// case optimizer-and-call-equivalence-42 pass 9\n
+fn main() { let x = 5 - 7 let ok = x == -2 if ok { 9 } else { 6 } }
+
+// case optimizer-and-call-equivalence-43 pass 5\n
+fn main() { let x = -3 let y = x * x y + x - 1 }

@@ -1,0 +1,139 @@
+#!/bin/sh
+# Compile and execute the entire corpus in both modes.
+set -eu
+umask 077
+export LC_ALL=C
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+compiler=${TACHYON:-"$root/bin/tachyon"}
+runner=${RUNNER:-}
+if [ -z "$runner" ]; then
+    "$root/tools/test-mac" --check
+else
+    echo "Emulation only. Apple signature and loader checks require tools/test-mac."
+fi
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-tests.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+ulimit -t 120
+"$root/tests-native/prepare" "$tmp/cases"
+
+fail() { echo "Failed $mode $id. $*" >&2; exit 1; }
+compare() {
+    if ! cmp -s "$1" "$2"; then
+        diff -u "$1" "$2" >&2 || :
+        fail "Unexpected $3."
+    fi
+}
+execute() {
+    if [ -n "$runner" ]; then "$runner" "$1"; else "$1"; fi
+}
+verify() {
+    if [ -z "$runner" ]; then
+        [ -x "$1" ] || fail "Output is not executable."
+        /usr/bin/codesign --verify --strict "$1"
+    fi
+}
+
+# Check-only mode must leave no executable. Failed builds preserve any
+# existing output, and report the same source error in all three modes.
+id=cli
+mode=check
+good="$tmp/good file.ty"
+bad="$tmp/bad file.ty"
+printf 'fn unused(x) { x * x }\nfn main() { 6 * 7 }\n' >"$good"
+printf 'fn main() {\n    unknown_name\n}\n' >"$bad"
+"$compiler" "$good" --check -o "$tmp/app"
+[ ! -e "$tmp/app" ] || fail "Check-only produced an executable."
+for mode in dev production; do
+    "$compiler" "$good" "--$mode" -o "$tmp/app" --stats 2>"$tmp/stats"
+    "$compiler" "$good" "--$mode" -o "$tmp/copy"
+    compare "$tmp/app" "$tmp/copy" "binary after rebuilding identical input"
+    if [ "$mode" = dev ]; then
+        grep -Fq '2 functions,' "$tmp/stats" || fail "Missing development function."
+    else
+        grep -Fq '1 function,' "$tmp/stats" || fail "Unused function survived optimisation."
+    fi
+    verify "$tmp/app"
+done
+for mode in check dev production; do
+    rc=0
+    "$compiler" "$bad" "--$mode" -o "$tmp/app" >"$tmp/out" 2>"$tmp/$mode.err" || rc=$?
+    [ "$rc" = 1 ] && [ ! -s "$tmp/out" ] || fail "Expected a clean compiler error."
+    grep -Fq 'unknown_name' "$tmp/$mode.err" || fail "Missing name in error."
+    grep -Fq '^' "$tmp/$mode.err" || fail "Missing error location."
+    compare "$tmp/check.err" "$tmp/$mode.err" diagnostic
+    compare "$tmp/copy" "$tmp/app" "output after a failed build"
+done
+
+# Use the actual compiler modules and substitute a test entry point.
+for module in "$root"/compiler/*.ty; do
+    case "$module" in */main.ty) continue ;; esac
+    cat "$module"
+    echo
+done >"$tmp/checks.ty"
+cat "$root/tests-native/internals.ty" >>"$tmp/checks.ty"
+check_internals() {
+    "$compiler" "$tmp/checks.ty" "--$mode" -o "$tmp/checks-$mode"
+    verify "$tmp/checks-$mode"
+    sample="$tmp/return42-$mode"
+    execute "$tmp/checks-$mode" </dev/null >"$sample"
+    [ "$(wc -c <"$sample" | tr -d ' ')" = 16704 ] || fail "Invalid sample executable."
+    compare "$tmp/return42-dev" "$sample" "sample executable"
+    if [ -z "$runner" ]; then
+        chmod +x "$sample"
+        verify "$sample"
+        rc=0
+        "$sample" </dev/null || rc=$?
+        [ "$rc" = 42 ] || fail "Sample returned $rc instead of 42."
+    fi
+}
+
+for mode in check dev production; do
+    id=internals
+    echo "Testing the compiler and linker in $mode mode."
+    if [ "$mode" = check ]; then
+        "$compiler" "$tmp/checks.ty" --check -o "$tmp/checks-check"
+        [ ! -e "$tmp/checks-check" ] || fail "Check-only produced an executable."
+    else
+        check_internals
+    fi
+    count=0
+    tab=$(printf '\t')
+    while IFS="$tab" read -r id status; do
+        file="$tmp/cases/$id"
+        app="$tmp/$mode-$id"
+        rc=0
+        "$compiler" "$file.ty" "--$mode" -o "$app" </dev/null >"$tmp/out" 2>"$tmp/err" || rc=$?
+        if [ "$status" = reject ]; then
+            if [ "$rc" != 1 ] || [ -e "$app" ] || [ -s "$tmp/out" ] || [ ! -s "$tmp/err" ]; then
+                cat "$tmp/err" >&2
+                fail "Expected a compiler error. Exit code was $rc."
+            fi
+            if [ "$mode" = check ]; then
+                cp "$tmp/err" "$file.diagnostic"
+            else
+                compare "$file.diagnostic" "$tmp/err" diagnostic
+            fi
+        elif [ "$mode" = check ]; then
+            if [ "$rc" != 0 ] || [ -e "$app" ] || [ -s "$tmp/out" ] || [ -s "$tmp/err" ]; then
+                cat "$tmp/err" >&2
+                fail "Expected a successful check without writing an executable."
+            fi
+        else
+            if [ "$rc" != 0 ] || [ ! -s "$app" ]; then
+                cat "$tmp/err" >&2
+                fail "Compilation failed with exit code $rc."
+            fi
+            case "$id" in example-*) verify "$app" ;; esac
+            expected=0
+            if [ "$status" != pass ]; then expected=1; fi
+            execute "$app" <"$file.in" >"$tmp/out" 2>"$tmp/err" || rc=$?
+            compare "$file.err" "$tmp/err" stderr
+            compare "$file.out" "$tmp/out" stdout
+            [ "$rc" = "$expected" ] || fail "Expected exit code $expected. Got $rc."
+        fi
+        count=$((count + 1))
+    done <"$tmp/cases/manifest.tsv"
+    [ "$count" -ge 784 ] || fail "Incomplete test corpus."
+    echo "Passed $count source cases in $mode mode."
+done

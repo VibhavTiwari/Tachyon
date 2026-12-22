@@ -1,0 +1,95 @@
+#!/bin/sh
+# Test the real installer and hook against a private file-only Git remote.
+set -eu
+umask 077
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon push.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+# This suite may run inside another pre-push hook. Never inherit its index,
+# worktree, hooks, credentials or remote configuration.
+env -i PATH="$PATH" HOME="$tmp" XDG_CONFIG_HOME="$tmp" TMPDIR="$tmp" LC_ALL=C \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file \
+    /bin/sh -eu -s "$root" <<'SUITE'
+fail() { echo "Pre-push test failed. $*" >&2; exit 1; }
+must_fail() { if "$@" >"$HOME/error" 2>&1; then fail "Unexpected success running $*"; fi; }
+commit_marker() {
+    echo "$1" >marker
+    git add .
+    git commit -q -m "$1"
+}
+
+mkdir "$HOME/working copy"
+cd "$HOME/working copy"
+git init -q --bare "$HOME/remote.git"
+git init -q -b main
+git config user.name "Tachyon tests"
+git config user.email "test@example.invalid"
+git remote add origin "$HOME/remote.git"
+mkdir tools
+cp "$1/tools/setup-mac" "$1/tools/pre-push" tools
+cat >tools/test-mac <<'RUNNER'
+#!/bin/sh
+set -eu
+if [ "${1-}" = --check ]; then exit 0; fi
+cat marker >>"$HOME/tested"
+[ "$(cat marker)" != fail ]
+RUNNER
+chmod +x tools/test-mac
+commit_marker first
+
+# Respect existing hooks and custom hook directories.
+hook=.git/hooks/pre-push
+mkdir -p .git/hooks
+echo '# existing hook' >"$hook"
+must_fail tools/setup-mac
+[ "$(cat "$hook")" = '# existing hook' ] || fail "Clobbered an existing hook."
+rm "$hook"
+git config core.hooksPath custom-hooks
+must_fail tools/setup-mac
+[ "$(git config core.hooksPath)" = custom-hooks ] && [ ! -e custom-hooks/pre-push ] ||
+    fail "Changed custom hooks."
+git config --unset core.hooksPath
+
+# Setup should run the tests once each time, without sending any refs.
+tools/setup-mac >/dev/null
+tools/setup-mac >/dev/null
+[ -x "$hook" ] || fail "No executable hook."
+[ "$(cat "$HOME/tested")" = "$(printf 'first\nfirst')" ] || fail "Setup missed the current commit."
+[ -z "$(git ls-remote origin)" ] || fail "Setup pushed to the remote."
+
+# A failure on an unchecked-out branch must stop the entire push.
+git checkout -q -b other
+commit_marker fail
+: >"$HOME/tested"
+must_fail git push origin other
+[ "$(cat "$HOME/tested")" = fail ] || fail "Missed a failing commit."
+git checkout -q main
+: >"$HOME/tested"
+must_fail git push origin main other
+grep -qx fail "$HOME/tested" || fail "Ignored the second branch."
+[ -z "$(git ls-remote origin)" ] || fail "Published part of a failing push."
+
+# The staged file and the working file both differ from the pushed file.
+echo staged >marker
+git add marker
+echo fail >marker
+: >"$HOME/tested"
+git push -q origin main
+[ "$(cat "$HOME/tested")" = first ] || fail "Tested the wrong files."
+[ "$(cat marker)" = fail ] && [ "$(git show :marker)" = staged ] ||
+    fail "Modified the working tree or index."
+
+# A tag and a branch can refer to the same commit. Count it once.
+git branch -f other
+commit_marker second
+git tag -a release -m release
+: >"$HOME/tested"
+git push -q origin other main refs/tags/release
+[ "$(sort "$HOME/tested")" = "$(printf 'first\nsecond')" ] || fail "Wrong number of runs."
+: >"$HOME/tested"
+git push -q origin --delete other
+[ ! -s "$HOME/tested" ] || fail "Built a deleted ref."
+SUITE
+echo "Local Git hook checks passed."

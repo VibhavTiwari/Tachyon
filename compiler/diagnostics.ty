@@ -1,0 +1,88 @@
+// Suggest a name only for a single unambiguous local edit. Include
+// transpositions ("prcie" for "price") as well as insert/delete/replace.
+fn similar(id, candidate) -> Bool {
+    let n = mem(id+2)
+    let m = mem(candidate+2)
+    if n < 2 or n > 64 or n-m > 1 or m-n > 1 { false }
+    else {
+        let x = mem(id+1)
+        let y = mem(candidate+1)
+        var i = 0
+        while i < n and i < m and octet(x+i) == octet(y+i) { i = i+1 }
+        if m > n { byteequal(x+i,y+i+1,n-i) }
+        else if n > m { byteequal(x+i+1,y+i,m-i) }
+        else if i == n { false }
+        else if byteequal(x+i+1,y+i+1,n-i-1) { true }
+        else {
+            i+1 < n and octet(x+i) == octet(y+i+1) and octet(x+i+1) == octet(y+i) and
+                byteequal(x+i+2,y+i+2,n-i-2)
+        }
+    }
+}
+
+fn unknown(id, functions: Bool) {
+    var p = if functions { mem(8) } else { mem(4) }
+    var suggestion = 0
+    while p != 0 {
+        let candidate = if functions { mem(p+8) } else { mem(p+1) }
+        if similar(id,candidate) {
+            if suggestion != 0 { suggestion = 0; break }
+            suggestion = candidate
+        }
+        p = if functions { mem(p+7) } else { mem(p) }
+    }
+    location(mem(mem(3)+2))
+    report("'")
+    warn(mem(id+1),mem(id+2))
+    if functions { report("' isn't a function.") } else { report("' isn't defined here.") }
+    if suggestion != 0 {
+        report(" Did you mean '")
+        warn(mem(suggestion+1),mem(suggestion+2))
+        report("'?\n")
+    } else if functions { report(" Check the spelling or add a definition with 'fn'.\n") }
+    else { report(" Check the spelling or give it a value with 'let'.\n") }
+    quit(1)
+}
+
+fn excerpt(start, p, end) {
+    // Limit the excerpt on generated lines and never replay control codes.
+    var i = start
+    if p-start > 56 {
+        i = p-56
+        report("...")
+    }
+    let first = i
+    let scratch = 1280
+    var column = 0
+    var mark = 0
+    while i < end and column < 100 {
+        if i == p { mark = column }
+        let c = octet(i)
+        if c == 9 {
+            let stop = column+4-column%4
+            while column < stop {
+                setbyte(scratch+column,32)
+                column = column+1
+            }
+        } else {
+            setbyte(scratch+column,if c < 32 or c == 127 {63} else {c})
+            column = column+1
+        }
+        i = i+1
+    }
+    if p >= i { mark = column }
+    if column > 0 { warn(scratch,column) }
+    if i < end { report("...") }
+    report("\n")
+    if first != start { mark = mark+3 }
+    var width = 1
+    if p < end and alpha(octet(p)) {
+        while width < 32 and p+width < end and (alpha(octet(p+width)) or digit(octet(p+width))) {
+            width = width+1
+        }
+    }
+    for j in 0 until mark { setbyte(scratch+j,32) }
+    for j in 0 until width { setbyte(scratch+mark+j,94) }
+    setbyte(scratch+mark+width,10)
+    warn(scratch,mark+width+1)
+}

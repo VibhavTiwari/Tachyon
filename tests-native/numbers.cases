@@ -1,0 +1,164 @@
+// case numeric-compile-scalar-program-1 pass 1.875\n-2.75\n1.0\n1.5\n-12\n4294967295\ntrue\n3.75\n
+fn average(a: Float32, b: Float32) -> Float32 {
+    (a + b) / Float32(2)
+}
+fn main() {
+    print(average(1.25, 2.5))
+    print(Float16(-2.75))
+    print(Float8(1.125))
+    print(BFloat16(1.5))
+    print(Int8(-12.75))
+    print(UInt32(4294967295))
+    print(0.0 == -0.0)
+    1.5 + 2.25
+}
+
+// case native-rebind-during-iteration-1 pass 1\n2\n3\n9\n
+fn main() {
+    var items = [1, 2, 3]
+    for n in items {
+        items = [9]
+        print(n)
+    }
+    items.first()
+}
+
+// case native-ordered-evaluation-1 pass 10\n20\n30\n40\n20\n
+fn item(n) { print(n); n }
+fn main() {
+    let data = (item(10), [item(20), item(30)], item(40))
+    data[1].at(0)
+}
+
+// case native-noncommutative-fold-1 pass 748\n
+fn positive(x) { x > 0 }
+fn double(x) { x * 2 }
+fn digit(x, y) { x * 10 + y }
+fn main() { [-1, 2, 0, 4].filter(positive).map(double).fold(5 + 2, digit) }
+
+// case native-empty-callbacks-1 pass 5\n6\n
+fn boom(x) { 1 / x }
+fn bad(x, y) { 1 / y }
+fn none(x) { 1 / x == 0 }
+fn initial() { print(5); 6 }
+fn main() { [].map(boom).filter(none).fold(initial(), bad) }
+
+// case native-signed-limit-1 pass -3\n
+fn main() { Int8(-7) / Int8(2) }
+
+// case native-signed-limit-2 pass -1\n
+fn main() { Int16(-7) % Int16(2) }
+
+// case native-float-to-integer-1 pass -2\n
+fn main() { Int(-2.25) }
+
+// case native-float-to-integer-2 pass 1\n
+fn main() { Int(1.75) }
+
+// case native-float-to-integer-3 numeric
+fn main() { Int(1e20) }
+
+// case native-float-to-integer-4 numeric
+fn main() { Int8(128.0) }
+
+// case native-round-after-add-1 pass 1.0\n
+fn main() { Float8(1.0) + Float8(0.125) }
+
+// case native-round-after-add-2 pass 1.5\n
+fn main() { Float8(1.25) + Float8(0.125) }
+
+// case native-round-after-multiply-1 pass 1.25\n
+fn main() { Float16(0.5) * Float16(2.5) }
+
+// case native-round-after-subtract-1 pass -1.75\n
+fn main() { Float32(0.5) - Float32(2.25) }
+
+// case native-round-after-divide-1 pass 0.25\n
+fn main() { Float64(2.0) / Float64(8.0) }
+
+// case native-round-negation-1 pass -1.5\n
+fn main() { -BFloat16(1.5) }
+
+// case native-negative-zero-1 divzero
+fn main() { 2.0 / -0.0 }
+
+// case native-overflow-float-1 numeric
+fn main() { Float16(65504.0) + Float16(16.0) }
+
+// case native-overflow-float-2 numeric
+fn main() { 1e308 * 2.0 }
+
+// case native-bounds-Int8-1 pass -128\n127\n
+fn main() { print(Int8(-128)); Int8(127) }
+
+// case native-out-of-range-Int8-1 numeric
+fn main() { Int8(-129) }
+
+// case native-out-of-range-Int8-2 numeric
+fn main() { Int8(128) }
+
+// case native-bounds-UInt8-1 pass 0\n255\n
+fn main() { print(UInt8(0)); UInt8(255) }
+
+// case native-out-of-range-UInt8-1 numeric
+fn main() { UInt8(-1) }
+
+// case native-out-of-range-UInt8-2 numeric
+fn main() { UInt8(256) }
+
+// case native-bounds-Int16-1 pass -32768\n32767\n
+fn main() { print(Int16(-32768)); Int16(32767) }
+
+// case native-out-of-range-Int16-1 numeric
+fn main() { Int16(-32769) }
+
+// case native-out-of-range-Int16-2 numeric
+fn main() { Int16(32768) }
+
+// case native-bounds-UInt16-1 pass 0\n65535\n
+fn main() { print(UInt16(0)); UInt16(65535) }
+
+// case native-out-of-range-UInt16-1 numeric
+fn main() { UInt16(-1) }
+
+// case native-out-of-range-UInt16-2 numeric
+fn main() { UInt16(65536) }
+
+// case native-bounds-Int32-1 pass -2147483648\n2147483647\n
+fn main() { print(Int32(-2147483648)); Int32(2147483647) }
+
+// case native-out-of-range-Int32-1 numeric
+fn main() { Int32(-2147483649) }
+
+// case native-out-of-range-Int32-2 numeric
+fn main() { Int32(2147483648) }
+
+// case native-bounds-UInt32-1 pass 0\n4294967295\n
+fn main() { print(UInt32(0)); UInt32(4294967295) }
+
+// case native-out-of-range-UInt32-1 numeric
+fn main() { UInt32(-1) }
+
+// case native-out-of-range-UInt32-2 numeric
+fn main() { UInt32(4294967296) }
+
+// case native-comparisons-Float64-1 pass false\ntrue\nfalse\nfalse\ntrue\ntrue\n
+fn main() { print(Float64(-2.5) == Float64(0.5)); print(Float64(-2.5) != Float64(0.5)); print(Float64(-2.5) > Float64(0.5)); print(Float64(-2.5) >= Float64(0.5)); print(Float64(-2.5) < Float64(0.5)); print(Float64(-2.5) <= Float64(0.5)) }
+
+// case native-comparisons-Int8-1 pass false\ntrue\nfalse\nfalse\ntrue\ntrue\n
+fn main() { print(Int8(-2) == Int8(1)); print(Int8(-2) != Int8(1)); print(Int8(-2) > Int8(1)); print(Int8(-2) >= Int8(1)); print(Int8(-2) < Int8(1)); print(Int8(-2) <= Int8(1)) }
+
+// case native-sign-zero-and-scientific-1 pass 0.0\n-0.0\n-15.625\n0.0001\n1.0e-5\n1.0e+15\n1.0e+306\n
+fn main() { print(0.0); print(-0.0); print(-15.625); print(0.0001); print(1e-5); print(1e15); 1e306 }
+
+// case native-typed-empty-1 pass abc\n
+fn main() { let xs = if false { ["abc"] } else { [] }; xs.push("abc").first() }
+
+// case native-option-fallback-1 pass 3\n
+fn main() { let x = if false { Some(1) } else { None }; match x { Some(v) => v, None => 3 } }
+
+// case native-eight-register-arguments-1 pass 8\n
+fn eighth(a,b,c,d,e,f,g,h) { h } fn main() { eighth(1,2,3,4,5,6,7,8) }
+
+// case parentheses-before-narrowing pass 64\n
+fn main() { let x: Int8 = (128) / 2; x }

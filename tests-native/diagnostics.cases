@@ -1,0 +1,221 @@
+// case diagnostics-call-shows-the-real-signature-1 reject
+fn discount(price, percent) { price - price*percent/100 }
+fn main() { discount(500) }
+
+// case diagnostics-call-shows-the-real-signature-2 reject
+fn discount(price, percent) { price - price*percent/100 }
+fn main() { 500.discount() }
+
+// case diagnostics-explain-what-is-missing-1 reject
+fn main() { 5 *
+}
+
+// case diagnostics-explain-what-is-missing-2 reject
+fn main() { let x = }
+
+// case diagnostics-explain-what-is-missing-3 reject
+fn main() { 2
+
+// case diagnostics-explain-what-is-missing-4 reject
+fn main() { square(5 }
+
+// case diagnostics-explain-what-is-missing-5 reject
+fn main() { add(3 4) }
+
+// case diagnostics-explain-what-is-missing-6 reject
+fn main() { if 2 = 2 { 1 } else { 0 } }
+
+// case diagnostics-explain-what-is-missing-7 reject
+fn main() { if 3 > 2 { 1 } }
+
+// case diagnostics-explain-what-is-missing-8 reject
+fn main() { 3.5.2 }
+
+// case diagnostics-explain-what-is-missing-9 reject
+fn main() { for i in 1..=5 { i } }
+
+// case diagnostics-explain-what-is-missing-10 reject
+fn main() { let x = 2 }
+
+// case diagnostics-explain-what-is-missing-11 reject
+fn main() { 5. }
+
+// case diagnostics-explain-what-is-missing-12 reject
+fn main() { 1; }
+
+// case diagnostics-explain-what-is-missing-13 reject
+fn main() { 4 |> double }
+
+// case diagnostics-explain-what-is-missing-14 reject
+fn main() { 1 }
+fn main() { 2 }
+
+// case diagnostics-hints-are-scoped-and-conservative-1 reject
+fn calc(price) { price } fn main() { prcie }
+
+// case diagnostics-hints-are-scoped-and-conservative-2 reject
+fn main() { let price = 1 let prize = 2 prine }
+
+// case diagnostics-hints-are-scoped-and-conservative-3 reject
+fn main() { let price = 1 made_up }
+
+// case diagnostics-hints-are-scoped-and-conservative-4 reject
+fn square(n) { n*n } fn main() { 5.sqare() }
+
+// case diagnostics-specific-name-and-location-1 reject
+fn main() {
+    let price = 100
+    prcie * 2
+}
+
+// case diagnostics-tab-alignment-and-long-lines-1 reject
+fn main() {
+	missing
+}
+
+// case syntax-lines-end-complete-expressions-regardless-of-indentation-1 reject
+fn main() {
+    3
+    + 2
+}
+
+// case syntax-lines-end-complete-expressions-regardless-of-indentation-2 reject
+fn main() { print(1) print(2) }
+
+// case syntax-literal-patterns-retain-their-source-spelling-1 reject
+fn main() { match x { -9223372036854775809 => 1, _ => 0 } }
+
+// case syntax-malformed-inputs-are-compile-errors-1 reject
+fn main() { let x = "unclosed }
+
+// case syntax-malformed-inputs-are-compile-errors-2 reject
+fn main() { "\q" }
+
+// case syntax-malformed-inputs-are-compile-errors-3 reject
+fn main() { [] = 0 }
+
+// case syntax-malformed-inputs-are-compile-errors-4 reject
+fn main() { let (a) = 2 }
+
+// case syntax-malformed-inputs-are-compile-errors-5 reject
+fn main() { a[1 }
+
+// case syntax-malformed-inputs-are-compile-errors-6 reject
+fn main() { [1, 2 }
+
+// case syntax-malformed-inputs-are-compile-errors-7 reject
+fn main() { fn }
+
+// case syntax-malformed-inputs-are-compile-errors-8 reject
+fn main() { match x {} }
+
+// case syntax-malformed-inputs-are-compile-errors-9 reject
+fn main() { f(1 2) }
+
+// case syntax-malformed-inputs-are-compile-errors-10 reject
+fn main() { x.() }
+
+// case syntax-malformed-inputs-are-compile-errors-11 reject
+fn main() { x[0..] }
+
+// case syntax-malformed-inputs-are-compile-errors-12 reject
+fn main() { {1 2} }
+
+// case syntax-malformed-inputs-are-compile-errors-13 reject
+fn main() { for i 1 to 5 { i } }
+
+// case syntax-malformed-inputs-are-compile-errors-14 reject
+type A {x: Int, x: Int}fn main() { 0 }
+
+// case syntax-malformed-inputs-are-compile-errors-15 reject
+enum A {X, X}fn main() { 0 }
+
+// case syntax-malformed-inputs-are-compile-errors-16 reject
+enum A {}fn main() { 0 }
+
+// case syntax-ranges-and-sequence-loops-1 reject
+fn main() { for i in 1..=5 { print(i) } }
+
+// case syntax-truncated-lines-point-to-the-unfinished-expression-1 reject
+fn main() {
+    n = // unfinished
+
+    // comment
+}
+
+// case syntax-truncated-lines-point-to-the-unfinished-expression-2 reject
+fn main() {
+    let (x, y) = // unfinished
+
+    // comment
+    for n in [1] { n }
+}
+
+// case syntax-truncated-lines-point-to-the-unfinished-expression-3 reject
+fn main() {
+    if true { 2 * // unfinished
+
+    // comment
+    } else { 1 }
+}
+
+// case syntax-truncated-lines-point-to-the-unfinished-expression-4 reject
+fn main() {
+    let x = not // unfinished
+
+    // comment
+    while true { break }
+}
+
+// case syntax-truncated-lines-point-to-the-unfinished-expression-5 reject
+fn main() {
+    n = 1 + // unfinished
+
+    // comment
+    continue
+}
+
+// case syntax-truncated-lines-point-to-the-unfinished-expression-6 reject
+fn main() {
+    1. // unfinished
+
+    // comment
+    let n = 2
+}
+
+// case syntax-truncated-lines-point-to-the-unfinished-expression-7 reject
+fn main() {
+    f(2, // unfinished
+
+    // comment
+    let n = 2
+}
+
+// case syntax-truncated-lines-point-to-the-unfinished-expression-8 reject
+fn main() {
+    [1, // unfinished
+
+    // comment
+    var n = 3
+}
+
+// case syntax-truncated-lines-point-to-the-unfinished-expression-9 reject
+fn main() {
+    1 + ( // unfinished
+
+    // comment
+    fn other() { 2 }
+}
+
+// case syntax-truncated-lines-point-to-the-unfinished-expression-10 reject
+fn main() {
+    n // complete
+     = 1
+}
+
+// case check-before-folding-tuple-index reject
+fn main() { (2,3,4)[1+1] }
+
+// case check-before-pruning-unused reject
+fn unused() { if true { 1 } else { false } }
+fn main() { 42 }

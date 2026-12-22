@@ -1,0 +1,108 @@
+// Environments are linked stacks. Leaving a scope only restores the head.
+// Slot numbers are unique within a function, even across disjoint branches.
+fn binding(id) {
+    var b = mem(4)
+    while b != 0 and mem(b + 1) != id { b = mem(b) }
+    b
+}
+
+fn bindname(id, t, mut) {
+    if binding(id) != 0 { namederror(id, "already has a value here. Choose another name.") }
+    let b = alloc(5)
+    let slot = freshslot()
+    poke(b, mem(4))
+    poke(b+1, id)
+    poke(b+2, t)
+    poke(b+3, mut)
+    poke(b+4, slot)
+    poke(4, b)
+    slot
+}
+
+// Function descriptor: code position, body, frame size, arity, result,
+// first token, resolution state, next, name, up to eight (name, type) pairs.
+fn signature() {
+    expect(300)
+    let id = name()
+    if mem(id+3) != 0 or mem(id+4) != 0 or mem(id+5) != 0 {
+        namederror(id, "is already defined. Give this function a different name.")
+    }
+    let f = alloc(25)
+    poke(id+3, f)
+    poke(f+8, id)
+    expect(40)
+    var n = 0
+    while token() != 41 {
+        if n == 8 { fail("A function takes up to eight inputs. Split this one into two.") }
+        poke(f+9+2*n, name())
+        var t = 1
+        if accept(58) { t = readtype() }
+        if t == 0 { fail("An input needs a value. Choose a type other than Unit.") }
+        poke(f+10+2*n, t)
+        n = n+1
+        if not accept(44) { break }
+    }
+    expect(41)
+    poke(f+3, n)
+    poke(f+4, if accept(262) { readtype() } else { -1 })
+    poke(f+5, mem(3))
+    expect(123)
+    var depth = 1
+    while depth > 0 {
+        if token() == 0 { fail("Add a closing '}' to finish the function.") }
+        if token() == 123 { depth = depth+1 }
+        if token() == 125 { depth = depth-1 }
+        advance()
+    }
+    if isname(id, "main") {
+        if n != 0 { fail("Remove the inputs from main. Start with 'fn main()'.") }
+        poke(17, f)
+    }
+    f
+}
+
+fn declarations() {
+    predeclare()
+    var last = 0
+    while token() != 0 {
+        if token() == 314 or token() == 315 {
+            datatype()
+        } else {
+            if token() != 300 { fail("Start a function with 'fn', like 'fn main() { 42 }'.") }
+            let f = signature()
+            if last == 0 { poke(8, f) } else { poke(last+7, f) }
+            last = f
+        }
+    }
+    if mem(17) == 0 { fail("There's no main function. Add 'fn main() { 42 }' to get started.") }
+    0
+}
+
+// Parse on demand so a call can infer its result from a later definition.
+// A recursive edge must see a stable type before the body has finished.
+fn resolve(f) -> Int {
+    if mem(f+6) == 0 {
+        let saved = alloc(5)
+        for i in 0 until 5 {
+            poke(saved+i, mem(3+i))
+            poke(3+i, 0)
+        }
+        poke(3, mem(f+5))
+        poke(7, f)
+        poke(f+6, 1)
+        for i in 0 until mem(f+3) {
+            bindname(mem(f+9+2*i), paramtype(f,i), 0)
+        }
+        let body = parseblock(mem(f+4))
+        let answer = typ(body)
+        if mem(f+4) != -1 { need(answer, mem(f+4)) }
+        poke(f+4, answer)
+        poke(f+1, body)
+        poke(f+2, mem(5))
+        poke(f+6, 2)
+        for i in 0 until 5 { poke(3+i, mem(saved+i)) }
+    } else if mem(f+6) == 1 and mem(f+4) == -1 {
+        poke(f+4, 1)
+    }
+    mem(f+4)
+}

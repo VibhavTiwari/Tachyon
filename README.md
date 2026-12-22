@@ -1,37 +1,21 @@
 # Tachyon
 
-Tachyon is an experimental functional language for Apple Silicon. Its compiler generates ARM64 instructions, links them and writes an ad-hoc signed macOS executable. Development and production share the same type checks, runtime checks and machine-code generator. The production build also runs the Vulcan optimiser.
+Tachyon is an experimental language for Apple Silicon Macs. **Tachyon compiles itself.** The compiler, Vulcan optimiser, ARM64 backend, linker, executable writer and runtime are written in Tachyon. Both modes produce a standalone, ad hoc signed macOS executable directly. There is no C or LLVM step and no tracing garbage collector.
 
-[Read the syntax guide](docs/syntax.md) for complete programs, their output and a separate section for proposals.
+The [syntax guide](docs/syntax.md) has complete programs, expected output and a separate section for proposals.
 
-## Set up local testing on a Mac
+## Run your first program
 
-Run this once in a new Terminal window on an Apple Silicon Mac. You need Git, native ARM64 Python 3.9 or newer and macOS `codesign`.
+On an Apple Silicon Mac, use a native Terminal with Git available. Clone from a source you trust. The first invocation runs a small [native compiler seed](bootstrap/README.md) and rebuilds the compiler from source.
 
 ```sh
 git clone https://github.com/VibhavTiwari/Tachyon.git
 cd Tachyon
-./tools/setup-mac
-```
-
-If you already have a clone, open it on the main branch and run `git pull --ff-only && ./tools/setup-mac`. Setup checks the prerequisites, installs a Git pre-push hook for this clone and tests the current commit without pushing it. It leaves any existing custom hook or hooks folder alone.
-
-For later pushes, Git runs the full suite on a temporary copy of each distinct branch or tag tip you are sending. A failed test, skipped test or missing runner blocks the push. Uncommitted files stay untouched. Deleting a branch or tag sends no code to test. Only push revisions you trust, since the hook runs their test code on your Mac.
-
-Run `./bin/tachyon test` to check your current files, including uncommitted changes. It also builds six programs in both modes, verifies all 12 signatures, runs the binaries and checks their output. Tests run locally without network access. Only the initial clone and normal Git synchronisation need GitHub.
-
-Each clone needs its own setup. GitHub edits, API writes and clients that skip Git hooks bypass these checks. To uninstall, remove the installed copy of `pre-push` from this clone's Git hooks folder and run `git config --local --unset tachyon.python`.
-
-## Run your first program
-
-On an Apple Silicon Mac with Python 3.9 or newer, run these commands in the repository root.
-
-```sh
 ./bin/tachyon examples/factorial.ty -o factorial
 ./factorial
 ```
 
-The result is `120`. Git downloads the source. Both `./bin/tachyon` and `python3 -m tachyon` run the same compiler, currently written in Python using its standard library. It invokes no C compiler, LLVM, external assembler, linker or signing tool. The resulting executable runs without Python. You can build on Linux, but running these Mach-O executables requires an ARM64 Mac.
+The result is `120`. The launcher uses the shell and standard Mac tools for file handling. The compiler runs locally without a package manager or network connection.
 
 ```
 fn factorial(n) {
@@ -44,13 +28,29 @@ fn main() { factorial(5) }
 Use `--check` for diagnostics without an output file. Compare the two modes on the same input with these commands.
 
 ```sh
-python3 -m tachyon examples/fold.ty --dev --stats -o dev
-python3 -m tachyon examples/fold.ty --production --stats -o prod
+./bin/tachyon examples/fold.ty --dev --stats -o dev
+./bin/tachyon examples/fold.ty --production --stats -o prod
 ./dev
 ./prod
 ```
 
 Both print `930`. Vulcan folds constant arithmetic and removes the unused branch. The executable can remain the same size because macOS uses aligned segments. Successful builds replace the selected output file. An unsuccessful build leaves the previous output untouched.
+
+## Local testing on a Mac
+
+Run `./tools/setup-mac` once per clone. For an existing checkout on main, use `git pull --ff-only && ./tools/setup-mac`. Setup installs the pre-push check and tests the current commit without pushing it. It upgrades the previous Tachyon hook and leaves unrelated hooks and custom hooks folders alone.
+
+The hook tests a temporary copy of each distinct branch or tag tip being pushed. Uncommitted files stay untouched. A failed build, missing runner or failing test blocks the push. Deleting a ref sends no code to test. Only push revisions you trust because the hook executes their code on your Mac. Web edits, API writes and clients that skip Git hooks bypass local testing. To uninstall, remove the installed copy of `pre-push` from this clone's Git hooks folder.
+
+Use these commands from the repository root.
+
+| Command | What it checks |
+| --- | --- |
+| `./tools/bootstrap --verify` | Rebuilds the compiler three times, verifies each signature with macOS and compares the last two files byte for byte |
+| `./bin/tachyon test` | Rebuilds and tests the working tree, including local edits, Git hook behaviour, compiler internals, guide examples and expected failures |
+| `./tools/bench-mac` | Separately times ten rebuilds of the compiler and ten executions of a ten-million-step sum in each mode |
+
+The [tests](tests-native/README.md) are Tachyon programs with shell scripts to launch separate processes, run Apple signature verification and compare outputs. The checks run offline. Use the benchmark on the same machine under a similar load for each comparison. Self-hosting alone makes no guarantee about compilation time or the speed of generated programs.
 
 ## Calling functions
 
@@ -70,7 +70,7 @@ A dot passes the value on its left as the first argument. Write `x.f()` for `f(x
 
 ## Reading an error
 
-Use `python3 -m tachyon tickets.ty --check` to check the code without creating an executable. For example, if you defined `price` but typed `prcie` on line 3, all three modes show the same problem.
+Use `./bin/tachyon tickets.ty --check` to check the code without creating an executable. For example, if you defined `price` but typed `prcie` on line 3, all three modes show the same problem.
 
 ```text
 tickets.ty:3:5
@@ -111,9 +111,9 @@ This adds 1, 3, 5, 7 and 9 to get 25. Use `to` to include the end and `until` to
 
 ## Memory and ownership
 
-Tachyon requests storage from macOS on demand. The compiler moves owned values and inserts cleanup at scope exits and reassignments, including exits via `break` and `continue`. A function can return a view safely. Shared immutable values use local owner counts similar to Rust’s `Rc`. The final owner releases the value and any children it owns. Published objects are immutable, so the language cannot build a reference cycle. There is no tracing collector, background scan or pause for cycle collection.
+Tachyon requests storage from macOS on demand. The compiler tracks owned values and inserts cleanup at scope exits and reassignments, including exits via `break` and `continue`. A function can return a view safely. Shared immutable values use local owner counts similar to Rust’s `Rc`. The final owner releases the value and any children it owns. Published objects are immutable, so the language cannot build a reference cycle. There is no tracing collector, background scan or pause for cycle collection.
 
-The [allocator](tachyon/allocator.py) reuses small slots and returns large allocations directly to the OS. It can cache one idle 16 KiB slab per size class. A replaced list, array, deque or byte buffer can reuse storage for scalar updates when it has a single owner. Other updates can copy data. [ownership.ty](examples/ownership.ty) keeps an old slice alive, replaces a score 100 times and reads a tensor larger than the previous 384 KiB limit.
+The [allocator](compiler/runtime.ty) reuses small slots and returns large allocations directly to the OS. It can cache one idle 16 KiB slab per size class. A replaced list, array, deque or byte buffer can reuse storage for scalar updates when it has a single owner. Other updates can copy data. [ownership.ty](examples/ownership.ty) keeps an old slice alive, replaces a score 100 times and reads a tensor larger than the previous 384 KiB limit.
 
 ## Typed tensors
 
@@ -139,17 +139,15 @@ Tensor cells currently occupy one 64-bit word each. Narrow numeric types control
 
 ## Compiler design
 
-1. [The parser](tachyon/frontend.py) builds a syntax tree. [The checker](tachyon/checker.py) checks every definition, including unreachable code. It rejects unknown names, wrong arity and inconsistent branch types.
-2. [Vulcan](tachyon/vulcan.py) propagates constants, simplifies identities, evaluates constant branches and removes unreachable functions. It preserves observable errors, even in unused bindings. The compiler checks the resulting program again.
-3. [The backend](tachyon/backend.py) lowers functions into independent, relocatable [ARM64 sections](tachyon/arm64.py). It reserves a fixed frame for each call and keeps the stack aligned.
-4. [The linker](tachyon/linker.py) lays out the runtime, required collection and tensor routines, functions and UTF-8 strings. It resolves PC-relative references, and constructs a [Mach-O image](tachyon/macho.py) with a local ad-hoc signature. It only links Tachyon sections. The image declares Apple's dyld and libSystem for startup. It imports no external functions. The small [runtime](tachyon/runtime.py) uses Darwin system calls for mapping memory, releasing it, output and exit. Those calls are platform-specific and may change.
+1. [The lexer](compiler/lex.ty) reads UTF-8 string bytes and source tokens. [Declarations](compiler/declarations.ty), [the parser](compiler/parser.ty) and [type checks](compiler/types.ty) turn every function, even an unused one, into checked instructions for the backend.
+2. In production, [Vulcan](compiler/vulcan.ty) propagates constants, simplifies arithmetic, folds constant branches and skips unreachable functions. It preserves expressions with effects and possible traps.
+3. [The backend](compiler/lower.ty) generates ARM64 instructions with stack frames and cleanup for owned values. [The runtime](compiler/runtime.ty) handles memory, collections, numbers, tensors, input, output and exit.
+4. [The linker](compiler/link.ty) resolves calls and PC-relative data references. [The executable writer](compiler/image.ty) creates a Mach-O image with a local ad hoc signature. It declares Apple's dyld and libSystem for startup and imports no external functions. The runtime uses platform-specific Darwin system calls.
 
-## Verification
-
-Run `./bin/tachyon test` on Apple Silicon for the full check. For the portable suite alone, run `python3 -m unittest discover -v` with Git installed. The tests check instruction encodings, relocations, signed pages, diagnostics, arithmetic boundaries and emitted code in a test-only ARM64 simulator. On Apple Silicon, the suite also launches generated programs and verifies the signature with the operating system. Treat native execution as the deciding test for compatibility.
+The [bootstrap notes](bootstrap/README.md) explain where the seed came from, what gets verified and how to replace it. The only supported host and target are ARM64 macOS. Development and production share the same type and runtime checks.
 
 ## Scope and direction
 
-This bootstrap supports up to eight parameters per function, up to 4,080 bytes of frame slots, a 512 KiB stack budget and direct branches within ARM64 encoding ranges. Collection capacity depends on available memory and checked 64-bit sizes. A failed allocation ends the program with a diagnostic. A small slice may keep a large backing buffer alive. Maps and sets currently scan entries linearly. Growing collections can copy their contents. There is no general object-file linker, garbage collector or external dependency. Use this build for small experiments.
+The compiler reserves a 1 GiB virtual workspace per invocation. It uses pages as needed and releases them on exit. This workspace is separate from a compiled program’s collections. The current emitter holds up to 16 MiB of code and literal data. A PC-relative string or field table must be within 1 MiB of its use. The language supports up to eight parameters per function, up to 4,080 bytes of frame slots, a 512 KiB stack budget and direct branches within ARM64 encoding ranges. Collection capacity depends on available memory and checked 64-bit sizes. A failed allocation ends the program with a diagnostic. A small slice may keep a large backing buffer alive. Maps and sets currently scan entries linearly. Growing collections can copy their contents. There is no general object-file linker, garbage collector or external dependency. Use this build for small experiments.
 
 The design priorities are readable functional syntax, fast edits, predictable performance and identical safety rules in both modes. Next steps include measurements on real workloads, more static ownership analysis, isolated workers with supervision, compatible live upgrades, machine-checked contracts and numerical libraries for parallel and ML workloads. Those remain future work. Current tests do not establish formal correctness or performance parity with other compilers.

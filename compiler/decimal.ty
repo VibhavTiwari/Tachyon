@@ -1,0 +1,203 @@
+// Convert a positive source literal to binary64. Keep an exact fraction
+// until the one final rounding step. Unary minus is a separate operation.
+//
+// Each integer stores its length followed by little-endian base 2^30
+// digits. Products and carries stay inside a signed 64-bit Int.
+fn decimal_mul(a, factor, extra) {
+    let n = mem(a)
+    var carry = extra
+    var i = 1
+    while i <= n {
+        let v = mem(a + i) * factor + carry
+        poke(a + i, band(v, 1073741823))
+        carry = shr(v, 30)
+        i = i + 1
+    }
+    if carry != 0 {
+        poke(a + n + 1, carry)
+        poke(a, n + 1)
+    }
+    0
+}
+
+fn decimal_compare(a, b) {
+    var i = mem(a)
+    if i != mem(b) {
+        i - mem(b)
+    } else {
+        while i > 0 and mem(a + i) == mem(b + i) { i = i - 1 }
+        mem(a + i) - mem(b + i)
+    }
+}
+
+// Only used when a >= b.
+fn decimal_subtract(a, b) {
+    var i = 1
+    var borrow = 0
+    var n = mem(a)
+    let other = mem(b)
+    while i <= n {
+        var v = mem(a + i) - borrow
+        if i <= other { v = v - mem(b + i) }
+        borrow = if v < 0 { 1 } else { 0 }
+        poke(a + i, band(v, 1073741823))
+        i = i + 1
+    }
+    while n > 0 and mem(a + n) == 0 { n = n - 1 }
+    poke(a, n)
+    0
+}
+
+fn decimal_width(a) {
+    let n = mem(a)
+    var bits = (n - 1) * 30
+    var top = mem(a + n)
+    while top != 0 {
+        top = shr(top, 1)
+        bits = bits + 1
+    }
+    bits
+}
+
+fn decimal_shift(a, distance) {
+    var left = distance
+    while left >= 30 {
+        decimal_mul(a, 1073741824, 0)
+        left = left - 30
+    }
+    if left > 0 { decimal_mul(a, shl(1, left), 0) }
+    0
+}
+
+fn decimal_scale(a, power) {
+    var left = power
+    while left >= 9 {
+        decimal_mul(a, 1000000000, 0)
+        left = left - 9
+    }
+    var factor = 1
+    while left > 0 {
+        factor = factor * 10
+        left = left - 1
+    }
+    if factor > 1 { decimal_mul(a, factor, 0) }
+    0
+}
+
+fn decimal_large() {
+    fail("This decimal is too large. Use a smaller finite value.")
+}
+
+fn decimal_encode(num, den, sticky) {
+    // Scale into [1,2), except for subnormals which use exponent -1022
+    // and a leading zero. The width estimate is at most one bit high.
+    var exponent = decimal_width(num) - decimal_width(den)
+    if exponent < -1022 { exponent = -1022 }
+    if exponent < 0 {
+        decimal_shift(num, -exponent)
+    } else {
+        decimal_shift(den, exponent)
+    }
+    if exponent > -1022 and decimal_compare(num, den) < 0 {
+        decimal_mul(num, 2, 0)
+        exponent = exponent - 1
+    }
+    if exponent > 1023 { decimal_large() }
+
+    var mantissa = 0
+    var remaining = 53
+    while remaining > 0 {
+        mantissa = mantissa * 2
+        if decimal_compare(num, den) >= 0 {
+            decimal_subtract(num, den)
+            mantissa = mantissa + 1
+        }
+        decimal_mul(num, 2, 0)
+        remaining = remaining - 1
+    }
+    // The last doubling compares the remainder with half a unit.
+    let halfway = decimal_compare(num, den)
+    if halfway > 0 or (halfway == 0 and (sticky != 0 or mantissa % 2 == 1)) {
+        mantissa = mantissa + 1
+    }
+    // Include the leading bit in the sum to propagate a carry into
+    // the exponent, including the transition to the first normal value.
+    let bits = shl(exponent + 1022, 52) + mantissa
+    if bits >= 9218868437227405312 { decimal_large() }
+    bits
+}
+
+fn decimal_digit(c) {
+    if c < 48 or c > 57 { fail("Expected a digit in this decimal.") }
+    c - 48
+}
+
+fn decimalbits(start, end) -> Int {
+    // Any rounding boundary is a terminating decimal with at most 768
+    // significant digits. Beyond 800 only the presence of a nonzero digit
+    // matters. The largest denominator is 10^1123, under 125 limbs.
+    let num = alloc(256)
+    let den = num + 128
+    poke(num, 0)
+    poke(den, 1)
+    poke(den + 1, 1)
+    var i = start
+    var fraction = 0
+    var kept = 0
+    var scale = 0
+    var sticky = 0
+    while i < end {
+        let c = octet(i)
+        if c == 69 or c == 101 { break }
+        if c == 46 {
+            if fraction != 0 or i == start or i + 1 == end {
+                fail("Write one decimal point with digits on both sides.")
+            }
+            fraction = 1
+        } else {
+            let digit = decimal_digit(c)
+            scale = scale - fraction
+            if kept < 800 {
+                if digit != 0 or kept > 0 {
+                    decimal_mul(num, 10, digit)
+                    kept = kept + 1
+                }
+            } else {
+                scale = scale + 1
+                if digit != 0 { sticky = 1 }
+            }
+        }
+        i = i + 1
+    }
+    if i == start or octet(i - 1) == 46 {
+        fail("Write a decimal with at least one digit.")
+    }
+    if i < end {
+        i = i + 1
+        var sign = 1
+        if i < end and (octet(i) == 43 or octet(i) == 45) {
+            if octet(i) == 45 { sign = -1 }
+            i = i + 1
+        }
+        if i == end { fail("Add a number after the exponent sign.") }
+        var power = 0
+        while i < end {
+            let part = decimal_digit(octet(i))
+            // A larger power cannot be cancelled by any digits here.
+            if power < end - start + 1000 { power = power * 10 + part }
+            i = i + 1
+        }
+        scale = scale + power * sign
+    }
+    if kept == 0 or scale + kept < -323 {
+        0
+    } else {
+        if scale + kept > 309 { decimal_large() }
+        if scale < 0 {
+            decimal_scale(den, -scale)
+        } else {
+            decimal_scale(num, scale)
+        }
+        decimal_encode(num, den, sticky)
+    }
+}

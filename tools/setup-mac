@@ -12,27 +12,31 @@ if git config --get core.hooksPath >/dev/null; then
     exit 1
 fi
 hook=$(git rev-parse --git-path hooks/pre-push)
-if [ -L "$hook" ] || { [ -e "$hook" ] && ! cmp -s tools/pre-push "$hook"; }; then
+previous=bdd4009494a3b87b814e362e9fcd9245f7fe2495a162eb272a982c019a060caf
+if [ -L "$hook" ] || { [ -e "$hook" ] && [ ! -f "$hook" ]; }; then
     echo "You already have a different hook at $hook. Nothing was changed." >&2
     exit 1
 fi
-python=$(command -v python3) || {
-    echo "Install Apple Silicon Python 3.9 or newer, then run ./tools/setup-mac again." >&2
-    exit 1
-}
-"$python" -E -s -B tools/test_mac.py --check
+if [ -f "$hook" ] && ! cmp -s tools/pre-push "$hook"; then
+    # Upgrade only an exact copy of Tachyon's previous hook.
+    digest=$(shasum -a 256 <"$hook")
+    if [ "${digest%% *}" != "$previous" ]; then
+        echo "You already have a different hook at $hook. Nothing was changed." >&2
+        exit 1
+    fi
+fi
+./tools/test-mac --check
 commit=$(git rev-parse --verify HEAD)
-git cat-file -e HEAD:tools/test_mac.py || {
-    echo "Your current commit needs tools/test_mac.py. Update this checkout before setup." >&2
+git cat-file -e HEAD:tools/test-mac || {
+    echo "Your current commit needs tools/test-mac. Update this checkout before setup." >&2
     exit 1
 }
 mkdir -p "$(dirname "$hook")"
-if [ ! -e "$hook" ]; then
+if [ ! -e "$hook" ] || ! cmp -s tools/pre-push "$hook"; then
     install -m 755 tools/pre-push "$hook"
 elif [ ! -x "$hook" ]; then
     chmod u+x "$hook"
 fi
-git config --local tachyon.python "$python"
 echo "Installed the pre-push check in $(pwd -P). Testing your current commit now."
 # Feed the installed hook one update locally. Nothing is sent to GitHub.
 printf 'HEAD %s HEAD %s\n' "$commit" "$commit" | "$hook"

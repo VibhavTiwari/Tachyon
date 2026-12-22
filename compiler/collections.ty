@@ -1,0 +1,260 @@
+// Collection calls receive type-checked arguments in source order. In a
+// method call the receiver is simply the first input. Only the labels
+// chosen here can reach the native collection routines.
+
+fn seq_constructor(id) {
+    if isname(id, "list") { 20 }
+    else if isname(id, "array") { 21 }
+    else if isname(id, "deque") { 23 }
+    else if isname(id, "heap") { 24 }
+    else if isname(id, "set") { 25 }
+    else if isname(id, "bytes") { 15 }
+    else { 0 }
+}
+
+fn seq_ordered(k) -> Bool { k == 15 or (k >= 20 and k <= 23) }
+fn seq_items(k) -> Bool { seq_ordered(k) or k == 24 or k == 25 }
+fn seq_scalar(t) -> Bool { t == 2 or t == 3 or (numeric(t) and not floating(t)) }
+
+fn seq_check(args, count) {
+    if countargs(args) != count {
+        if count == 1 { fail("This operation needs one input.") }
+        if count == 2 { fail("This operation needs two inputs.") }
+        if count == 3 { fail("This operation needs three inputs.") }
+    }
+    0
+}
+
+fn seq_convert(target, args, hint) {
+    if args == 0 {
+        var t = 15
+        if target != 15 {
+            t = type2(target, 1, 0)
+            if hint > 0 and kind(hint) == target { t = hint }
+        }
+        ir(15, 0, 0, 0, 0, t)
+    } else {
+        seq_check(args, 1)
+        let source = typ(args)
+        if not seq_items(kind(source)) {
+            fail("This needs a collection of items. Try a list like [1, 2, 3].")
+        }
+        let item = itemtype(source)
+        if target == 24 or target == 15 { need(item, 1) }
+        if target == 25 and not seq_scalar(item) {
+            fail("A set can hold whole numbers, strings or booleans.")
+        }
+        let result = if target == 15 { 15 } else { type2(target, item, 0) }
+        if result == source {
+            args
+        } else {
+            var data = args
+            if source == 15 {
+                data = native("rt_unbytes", args, type2(20, 1, 0), 0)
+            }
+            if target == 15 { native("rt_bytes", data, result, 0) }
+            else if target == 24 { native("rt_heap", data, result, 0) }
+            else if target == 25 { native("rt_set", data, result, 0) }
+            else {
+                // Word sequences share immutable storage. The block gives
+                // the expression a new type without changing its producer.
+                ir(4, data, 0, 0, 0, result)
+            }
+        }
+    }
+}
+
+fn seq_native(words: String, bytes_label: String, args, t, flag) {
+    if typ(args) == 15 { native(bytes_label, args, t, flag) }
+    else { native(words, args, t, flag) }
+}
+
+fn seq_key(source) {
+    if kind(source) == 26 { mem(source + 1) } else { 1 }
+}
+
+fn seq_read(args, fallback) {
+    let source = typ(args)
+    let item = itemtype(source)
+    if kind(source) == 26 {
+        if fallback != 0 { native("rt_lookup_or", args, item, 1) }
+        else { native("rt_lookup", args, item, 1) }
+    } else {
+        if fallback != 0 { seq_native("rt_get_or", "rt_byte_get_or", args, item, 1) }
+        else { seq_native("rt_get", "rt_byte_get", args, item, 1) }
+    }
+}
+
+fn seq_var(slot, t) { ir(2, slot, 0, 0, 0, t) }
+
+fn seq_valid(data, index, t, key) {
+    if kind(t) == 26 {
+        let args = linknodes(seq_var(data, t), seq_var(index, key))
+        native("rt_has", args, 2, 0)
+    } else {
+        let length = native("rt_len", seq_var(data, t), 1, 0)
+        let lower_bound = ir(9, 259, seq_var(index, key), num(0), 0, 2)
+        let upper_bound = ir(9, 60, seq_var(index, key), length, 0, 2)
+        ir(9, 260, lower_bound, upper_bound, 0, 2)
+    }
+}
+
+// Like obj.get(key), obj[key] produces Some(value) or None. Bind each
+// expression once so the check and read see the same inputs, even when
+// evaluating the key mutates the variable that originally held the data.
+fn lookupopt(obj, key) {
+    let source = typ(obj)
+    let k = kind(source)
+    poke(obj + 5, 0)
+    poke(key + 5, 0)
+    if k == 30 {
+        tuplefield(obj, key)
+    } else {
+        if not seq_ordered(k) and k != 26 {
+            fail("Use an index on a list, array, slice, deque, byte sequence, tuple or map.")
+        }
+        need(typ(key), seq_key(source))
+        let result = type2(28, itemtype(source), 0)
+        let data = freshslot()
+        let index = freshslot()
+        let first = ir(3, data, obj, 0, 0, 0)
+        let second = ir(3, index, key, 0, 0, 0)
+        let valid = seq_valid(data, index, source, typ(key))
+        let args = linknodes(seq_var(data, source), seq_var(index, typ(key)))
+        let value = seq_read(args, 0)
+        let found = ir(15, linknodes(num(1), value), 0, 0, 0, result)
+        let absent = ir(15, num(0), 0, 0, 0, result)
+        let choice = ir(5, valid, found, absent, 0, result)
+        ir(4, linknodes(first, linknodes(second, choice)), 0, 0, 0, result)
+    }
+}
+
+fn seq_slice(args) {
+    seq_check(args, 3)
+    let source = typ(args)
+    if not seq_ordered(kind(source)) {
+        fail("Slice a list, array, deque, byte sequence or another slice.")
+    }
+    let start = mem(args + 5)
+    need(typ(start), 1)
+    need(typ(mem(start + 5)), 1)
+    let result = type2(22, itemtype(source), 0)
+    if source == 15 {
+        // Slice[Int] stores machine words, so widen just the selected bytes.
+        let view = native("rt_byte_slice", args, 15, 2)
+        native("rt_unbytes", view, result, 0)
+    } else {
+        native("rt_slice", args, result, 2)
+    }
+}
+
+fn seq_sum(args, item) {
+    if item != 1 and numeric(item) {
+        native("rt_tensor_sum", linknodes(args, num(dtype(item))), item, 0)
+    } else {
+        need(item, 1)
+        seq_native("rt_sum", "rt_byte_sum", args, 1, 0)
+    }
+}
+
+fn seq_contains(args, source) {
+    let key = if kind(source) == 26 { seq_key(source) } else { itemtype(source) }
+    if not seq_scalar(key) {
+        fail("You can search for a whole number, a string or a boolean.")
+    }
+    need(typ(mem(args + 5)), key)
+    if kind(source) == 26 { native("rt_has", args, 2, 0) }
+    else { seq_native("rt_contains", "rt_byte_contains", args, 2, 0) }
+}
+
+fn seq_arity(id) {
+    if isname(id, "len") or isname(id, "sum") or isname(id, "first") or isname(id, "front") or isname(id, "peek") or isname(id, "last") or isname(id, "back") or isname(id, "pop") or isname(id, "pop_back") or isname(id, "pop_front") or isname(id, "keys") or isname(id, "values") {
+        1
+    } else if isname(id, "get") or isname(id, "at") or isname(id, "contains") or isname(id, "has") or isname(id, "push") or isname(id, "append") or isname(id, "push_back") or isname(id, "push_front") or isname(id, "prepend") or isname(id, "insert") or isname(id, "remove") or isname(id, "delete") {
+        2
+    } else if isname(id, "slice") or isname(id, "update") or isname(id, "get_or") or isname(id, "put") {
+        3
+    } else { 0 }
+}
+
+fn seq_method(id, args, source, k) {
+    let second = mem(args + 5)
+    let third = if second == 0 { 0 } else { mem(second + 5) }
+    let ordered = seq_ordered(k)
+    let growable = k == 15 or k == 20 or k == 23
+    if isname(id, "len") and (seq_items(k) or k == 26 or k == 27 or k == 30) {
+        native("rt_len", args, 1, 0)
+    } else if k == 30 and isname(id, "at") {
+        poke(args + 5, 0)
+        tuplefield(args, second)
+    } else if seq_items(k) and isname(id, "sum") {
+        seq_sum(args, itemtype(source))
+    } else if (ordered or k == 26) and isname(id, "get") {
+        lookupopt(args, second)
+    } else if (ordered or k == 26) and (isname(id, "at") or isname(id, "get_or")) {
+        need(typ(second), seq_key(source))
+        if third != 0 { need(typ(third), itemtype(source)) }
+        seq_read(args, third)
+    } else if (seq_items(k) or k == 26) and (isname(id, "has") or isname(id, "contains")) {
+        seq_contains(args, source)
+    } else if k == 26 and isname(id, "keys") {
+        native("rt_keys", args, type2(20, seq_key(source), 0), 4)
+    } else if k == 26 and isname(id, "values") {
+        native("rt_values", args, type2(20, itemtype(source), 0), 4)
+    } else if k == 26 and isname(id, "put") {
+        need(typ(second), seq_key(source))
+        need(typ(third), itemtype(source))
+        native("rt_put", args, source, 4)
+    } else if k == 26 and isname(id, "delete") {
+        need(typ(second), seq_key(source))
+        native("rt_delete", args, source, 3)
+    } else if k == 25 and isname(id, "insert") {
+        need(typ(second), itemtype(source))
+        native("rt_insert", args, source, 3)
+    } else if k == 25 and isname(id, "remove") {
+        need(typ(second), itemtype(source))
+        native("rt_remove", args, source, 3)
+    } else if (ordered or k == 24) and (isname(id, "first") or isname(id, "front") or isname(id, "peek")) {
+        seq_read(linknodes(args, num(0)), 0)
+    } else if ordered and (isname(id, "last") or isname(id, "back")) {
+        seq_native("rt_last", "rt_byte_last", args, itemtype(source), 1)
+    } else if ordered and isname(id, "slice") {
+        seq_slice(args)
+    } else if ordered and isname(id, "update") {
+        need(typ(second), 1)
+        need(typ(third), itemtype(source))
+        if source == 15 { native("rt_byte_update", args, source, 6) }
+        else { native("rt_update", args, source, 5) }
+    } else if k == 24 and isname(id, "push") {
+        need(typ(second), 1)
+        native("rt_heap_push", args, source, 0)
+    } else if k == 24 and isname(id, "pop") {
+        native("rt_heap_pop", args, source, 0)
+    } else if growable and (isname(id, "push") or isname(id, "append") or isname(id, "push_back")) {
+        need(typ(second), itemtype(source))
+        seq_native("rt_push", "rt_byte_push", args, source, 4)
+    } else if growable and (isname(id, "push_front") or isname(id, "prepend")) {
+        need(typ(second), itemtype(source))
+        seq_native("rt_prepend", "rt_byte_prepend", args, source, 4)
+    } else if growable and (isname(id, "pop") or isname(id, "pop_back")) {
+        seq_native("rt_pop", "rt_byte_pop", args, source, 2)
+    } else if growable and isname(id, "pop_front") {
+        seq_native("rt_pop_front", "rt_byte_pop_front", args, source, 2)
+    } else {
+        fail("This operation doesn't work on this type. Check the first input.")
+    }
+}
+
+fn collectioncall(id, args, hint) {
+    let target = seq_constructor(id)
+    if target != 0 {
+        seq_convert(target, args, hint)
+    } else {
+        let arity = seq_arity(id)
+        if arity == 0 { 0 }
+        else {
+            seq_check(args, arity)
+            seq_method(id, args, typ(args), kind(typ(args)))
+        }
+    }
+}

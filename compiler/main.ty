@@ -1,0 +1,59 @@
+// The single mode byte and the source are one input stream. The output
+// stream is reserved for the executable. All diagnostics go to stderr.
+fn main() {
+    init()
+    let start = mem(1)*8
+    var size = 0
+    while true {
+        let n = readin(start+size, 65536)
+        if n == 0 { break }
+        size = size+n
+    }
+    if size == 0 { fail("Choose a compiler mode and supply the source.") }
+    alloc((size+7)/8+1)
+    let mode = octet(start)
+    poke(11, bor(mode,32))
+    if mem(11) != 100 and mem(11) != 112 and mem(11) != 99 {
+        fail("Choose development, production or check mode.")
+    }
+    poke(2, start+1)
+    poke(12, start+size)
+    lex()
+    runtime()
+    declarations()
+    var f = mem(8)
+    var count = 0
+    while f != 0 {
+        resolve(f)
+        f = mem(f+7)
+    }
+    let result = mem(mem(17)+4)
+    if kind(result) == 28 { fail("This lookup may find nothing. Match Some(value) and None or use get_or.") }
+    if result > 14 { fail("Return one number, text or boolean from main. Print the items of a collection in a loop.") }
+    if mem(11) == 99 { quit(0) }
+    let production = mem(11) == 112
+    if production { optimize() }
+    f = mem(8)
+    while f != 0 {
+        if not production or mem(f+6) == 3 {
+            count = count+1
+            poke(f, pos())
+            lower(mem(f+1), mem(f+2), mem(f+3), f)
+        }
+        f = mem(f+7)
+    }
+    linkprogram(mem(17))
+    let base = mem(21)*8-4096
+    let bytes = image(base, pos()*4)
+    if mode == 68 or mode == 80 {
+        if mode == 80 { report("Vulcan production, ") } else { report("Development, ") }
+        reportint(count)
+        if count == 1 { report(" function, ") } else { report(" functions, ") }
+        reportint(pos()*4)
+        report(" code and data bytes, ")
+        reportint(bytes)
+        report(" executable bytes\n")
+    }
+    send(base, bytes)
+    quit(0)
+}

@@ -1,0 +1,175 @@
+// All branch addresses and offsets in the linker count instruction words.
+// Mach-O file offsets are only introduced at the final packing step.
+fn pos() { mem(20) }
+fn patch(i, value) {
+    if i < 0 or i >= pos() { fail("Invalid code patch.") }
+    let p = mem(21) + shr(i, 1)
+    if band(i, 1) == 0 {
+        poke(p, bor(band(mem(p), -4294967296), band(value, 4294967295)))
+    } else {
+        poke(p, bor(band(mem(p), 4294967295), shl(value, 32)))
+    }
+    value
+}
+fn emit(word) {
+    let i = pos()
+    if i >= 4194304 { fail("This code section is too large.") }
+    poke(20, i + 1)
+    patch(i, word)
+    i
+}
+fn r_bits(word) { emit(word) }
+fn r_mov_imm(d, value) {
+    var bits = value
+    var shift = 0
+    var op = 3531603968
+    while true {
+        let part = band(bits, 65535)
+        if part != 0 or value == 0 {
+            emit(op + shl(shift, 21) + part * 32 + d)
+            op = 4068474880
+        }
+        bits = shr(bits, 16)
+        if bits == 0 { break }
+        shift = shift + 1
+    }
+    0
+}
+fn r_label(name: String) { poke(symbol(name) + 8, pos() + 1) }
+fn rt(name: String) {
+    let offset = mem(symbol(name) + 8)
+    if offset == 0 { fail("Unknown runtime symbol.") }
+    offset - 1
+}
+fn r_ref(name: String, opcode, mode) {
+    let p = alloc(5)
+    poke(p, mem(22))
+    poke(p + 1, symbol(name))
+    poke(p + 2, emit(0))
+    poke(p + 3, opcode)
+    poke(p + 4, mode)
+    poke(22, p)
+}
+fn r_bl(name: String) { r_ref(name, 2483027968, 0) }
+fn r_b(name: String) { r_ref(name, 335544320, 0) }
+fn r_b_cond(cond, name: String) { r_ref(name, 1409286144 + cond, 1) }
+fn r_adr(reg, name: String) { r_ref(name, 268435456 + reg, 1) }
+fn r_result() {
+    poke(26, emit(3573751839))
+    emit(3573751839)
+}
+fn r_data(s: String) {
+    let start = mem(21) * 8 + pos() * 4
+    let n = textlen(s)
+    var i = 0
+    while i < n {
+        if band(i, 3) == 0 { emit(0) }
+        setbyte(start + i, textbyte(s, i))
+        i = i + 1
+    }
+    0
+}
+fn r_resolve() {
+    var p = mem(22)
+    while p != 0 {
+        let dest = mem(mem(p + 1) + 8)
+        if dest == 0 { fail("Missing runtime label.") }
+        let at = mem(p + 2)
+        let delta = dest - 1 - at
+        let offset = if mem(p + 4) == 0 { band(delta, 67108863) } else { band(delta, 524287) * 32 }
+        patch(at, mem(p + 3) + offset)
+        p = mem(p)
+    }
+    0
+}
+fn callfn(f) {
+    let p = alloc(3)
+    poke(p, mem(23))
+    poke(p + 1, f)
+    poke(p + 2, emit(0))
+    poke(23, p)
+}
+fn poolref(s, reg) {
+    let p = alloc(4)
+    poke(p, mem(24))
+    poke(p + 1, s)
+    poke(p + 2, emit(0))
+    poke(p + 3, reg)
+    poke(24, p)
+}
+fn addr(s) { poolref(s, 0) }
+fn fieldtable(head) {
+    let data = alloc(1 + countargs(head))
+    var p = head
+    var index = 0
+    while p != 0 {
+        if layout(typ(p)) >= 0 {
+            poke(data, mem(data) + 1)
+            poke(data + mem(data), index * 8)
+        }
+        p = mem(p + 5)
+        index = index + 1
+    }
+    let s = alloc(8)
+    poke(s + 1, data * 8)
+    poke(s + 2, (1 + mem(data)) * 8)
+    poolref(s, 10)
+}
+fn linkpool() {
+    var p = mem(24)
+    while p != 0 {
+        let s = mem(p + 1)
+        let at = mem(p + 2)
+        let reg = mem(p + 3)
+        if mem(s + 7) == 0 {
+            if band(pos(), 1) != 0 { emit(0) }
+            poke(s + 7, pos())
+            let n = mem(s + 2)
+            if reg == 0 {
+                emit(n + 1)
+                emit(0)
+            }
+            let dest = mem(21) * 8 + pos() * 4
+            var i = 0
+            while i < n {
+                if band(i,3) == 0 { emit(0) }
+                setbyte(dest + i, octet(mem(s + 1) + i))
+                i = i + 1
+            }
+            if reg == 0 {
+                if band(n,3) == 0 { emit(0) }
+                setbyte(dest + n, 10)
+            }
+        }
+        let distance = mem(s + 7) - at
+        if distance > 262143 { fail("A string is too far from the code that uses it.") }
+        patch(at, 268435456 + reg + distance * 32)
+        p = mem(p)
+    }
+    0
+}
+fn linkprogram(f) {
+    let result = mem(f + 4)
+    patch(mem(25), 2483027968 + band(mem(f) - mem(25), 67108863))
+    if result != 0 {
+        var target = rt("rt_print")
+        if result == 2 { target = rt("rt_print_bool") }
+        if result == 3 { target = rt("rt_print_text") }
+        if result >= 4 {
+            if not numeric(result) { fail("Return one number, text or boolean from main.") }
+            target = rt("rt_num_print")
+            patch(mem(26), 3531603969 + dtype(result) * 32)
+        }
+        let at = mem(26) + 1
+        patch(at, 2483027968 + band(target - at, 67108863))
+    }
+    var p = mem(23)
+    while p != 0 {
+        let target = mem(mem(p + 1))
+        if target == 0 { fail("A function was not linked.") }
+        let at = mem(p + 2)
+        patch(at, 2483027968 + band(target - at, 67108863))
+        p = mem(p)
+    }
+    linkpool()
+}

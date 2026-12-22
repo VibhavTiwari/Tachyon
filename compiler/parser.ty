@@ -1,0 +1,150 @@
+fn precedence(k) {
+    if k == 261 { 1 }
+    else if k == 260 { 2 }
+    else if k == 60 or k == 62 or (k >= 256 and k <= 259) { 3 }
+    else if k == 43 or k == 45 { 4 }
+    else if k == 42 or k == 47 or k == 37 { 5 }
+    else { 0 }
+}
+
+fn binary(op, left, right) {
+    let a = typ(left)
+    let b = typ(right)
+    if numeric(a) and numeric(b) and (a != 1 or b != 1) {
+        numericbinary(op,left,right)
+    } else if (op == 256 or op == 257) and simpleenum(a) {
+        need(b,a)
+        ir(9,op,field(left,0,1),field(right,0,1),0,2)
+    } else {
+        if (op == 256 or op == 257) and (a == 2 or a == 3) {
+            need(b,a)
+        } else {
+            let required = if op == 260 or op == 261 {2} else {1}
+            need(a,required)
+            need(b,required)
+        }
+        let t = if precedence(op) == 3 { 2 } else { a }
+        ir(9,op,left,right,0,t)
+    }
+}
+
+fn ifexpr(hint) -> Int {
+    expect(303)
+    if token() == 123 { fail("What should 'if' check? Add a condition like 'count > 0'.") }
+    let condition = expr(1,0,-1)
+    if token() == 61 { fail("Use '==' to compare two values.") }
+    need(typ(condition),2)
+    let yes = parseblock(hint)
+    var no = 0
+    var t = 0
+    if accept(304) {
+        let context = if hint == -1 { typ(yes) } else { hint }
+        no = if token() == 303 { ifexpr(context) } else { parseblock(context) }
+        if hint != -2 {
+            t = typ(yes)
+            need(typ(no),t)
+        }
+    } else if hint != -2 and typ(yes) != 0 {
+        fail("This 'if' needs an 'else'. What should happen if the condition is false?")
+    }
+    ir(5,condition,yes,no,0,t)
+}
+
+fn namedvalue(joined, hint) -> Int {
+    let id = name()
+    let entry = binding(id)
+    if token() == 40 and (joined == 1 or not newline()) {
+        callvalue(id,0,hint)
+    } else if entry != 0 {
+        local(mem(entry+4),mem(entry+2))
+    } else if kind(mem(id+4)) == 32 and accept(46) {
+        let member = name()
+        let owner = mem(id+4)
+        if varianttag(member,owner) < 0 { namederror(member,"isn't a case of this enum.") }
+        if token() == 40 { callvalue(member,0,owner) } else { variant(member,0,owner) }
+    } else {
+        let n = variant(id,0,hint)
+        if n == 0 {
+            poke(3,mem(3)-4)
+            unknown(id,false)
+        }
+        n
+    }
+}
+
+fn atom(joined,hint) -> Int {
+    let k = token()
+    if k == 270 { namedvalue(joined,hint) }
+    else if k == 271 { num(advance()) }
+    else if k == 272 { ir(1,advance(),0,0,0,10) }
+    else if k == 273 { ir(14,advance(),0,0,0,3) }
+    else if k == 274 { fail("This whole number is too large for an Int.") }
+    else if k == 310 or k == 311 {
+        advance()
+        ir(1,311-k,0,0,0,2)
+    } else if k == 303 { ifexpr(hint) }
+    else if accept(313) { matchvalue(hint) }
+    else if k == 40 { literal_group(hint) }
+    else if k == 91 { literal_list(hint) }
+    else if k == 123 { literal_map(hint) }
+    else if accept(312) {
+        let operand = expr(6,joined,-1)
+        need(typ(operand),2)
+        ir(11,operand,0,0,0,2)
+    } else if accept(45) {
+        if token() == 274 { num(advance()) }
+        else {
+            let operand = expr(6,joined,-1)
+            if typ(operand) == 1 {
+                ir(10,operand,0,0,0,1)
+            } else {
+                if not numeric(typ(operand)) { fail("Use '-' before a number.") }
+                numericnegate(operand)
+            }
+        }
+    } else {
+        if newline() and precedence(k) > 0 { fail("Put the operator at the end of the previous line, or use parentheses.") }
+        fail("This expression needs a value. Try a number, a name or a function call.")
+    }
+}
+
+fn subscript(obj) -> Int {
+    expect(91)
+    let index = expr(1,1,-1)
+    if token() == 264 or word("until") {
+        advance()
+        let end = expr(1,1,-1)
+        expect(93)
+        seq_slice(linknodes(obj,linknodes(index,end)))
+    } else {
+        expect(93)
+        lookupopt(obj,index)
+    }
+}
+
+fn expr(minimum,joined,hint) -> Int {
+    var left = atom(joined,hint)
+    while true {
+        if accept(46) {
+            if token() != 270 { fail("Add a name after the dot, like 'value.square()'.") }
+            let id = name()
+            if token() == 40 and (joined == 1 or not newline()) {
+                left = callvalue(id,left,hint)
+            } else { left = recordfield(left,id) }
+        } else if token() == 91 and (joined == 1 or not newline()) {
+            left = subscript(left)
+        } else { break }
+    }
+    while precedence(token()) >= minimum and (joined == 1 or not newline()) {
+        let op = token()
+        advance()
+        let k = token()
+        if k == 125 or k == 0 or k == 44 or k == 59 or k == 301 or k == 302 or k == 305 or k == 306 or k == 308 or k == 309 {
+            poke(3,mem(3)-4)
+            fail("Add a value after this operator or remove it.")
+        }
+        let other = expr(precedence(op)+1,joined,if numeric(typ(left)) { -1 } else { typ(left) })
+        left = binary(op,left,other)
+    }
+    if hint > 0 { convert(left,hint) } else { left }
+}

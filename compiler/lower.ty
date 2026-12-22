@@ -1,0 +1,788 @@
+// ARM64 lowering. Call inputs use x0..x7 and results use x0. The stack
+// pointer stays aligned at 16 bytes. x24 saves results across destruction,
+// x27 anchors the runtime and x28 is the lowest permitted stack address.
+//
+// Only one function is being emitted at a time. The five scratch words are
+// 100 frame high-water mark, 101 this function, 102 tail entry, 103 active
+// owners (a stack of slot numbers) and 104 the innermost loop's labels.
+
+fn cg_immediate(reg, value) {
+    // MOVZ starts the constant. MOVK replaces subsequent nonzero halves.
+    var bits = value
+    var shift = 0
+    var opcode = 3531603968
+    if bits == 0 {
+        emit(opcode + reg)
+    }
+    while bits != 0 {
+        let part = band(bits, 65535)
+        if part != 0 {
+            emit(opcode + shift + part * 32 + reg)
+            opcode = 4068474880
+        }
+        shift = shift + 2097152
+        bits = shr(bits, 16)
+    }
+    0
+}
+
+fn cg_move(dest, src) { emit(2852127712 + src * 65536 + dest) }
+fn cg_compare(left, right) { emit(3942645791 + right * 65536 + left * 32) }
+
+// LDR and STR use offsets in eight-byte slots.
+fn cg_load(reg, base, slot) {
+    if slot > 4095 {
+        cg_immediate(12, slot * 8)
+        emit(2332819468 + 32 * base) // add x12, base, x12
+        emit(4181721472 + reg)
+    } else {
+        emit(4181721088 + slot * 1024 + base * 32 + reg)
+    }
+    0
+}
+
+fn cg_store(reg, base, slot) {
+    if slot > 4095 {
+        cg_immediate(12, slot * 8)
+        emit(2332819468 + 32 * base)
+        emit(4177527168 + reg)
+    } else {
+        emit(4177526784 + slot * 1024 + base * 32 + reg)
+    }
+    0
+}
+
+fn cg_save(reg, slot) {
+    if slot >= mem(100) { poke(100, slot + 1) }
+    cg_store(reg, 31, slot)
+}
+
+fn cg_jump_word(opcode, site, target) {
+    let distance = target - site
+    if distance < -33554432 or distance >= 33554432 {
+        fail("This jump is too far. Split the program into smaller files.")
+    }
+    opcode + band(distance, 67108863)
+}
+
+fn cg_jump(target) { emit(cg_jump_word(335544320, pos(), target)) }
+fn cg_call_native(target) { emit(cg_jump_word(2483027968, pos(), target)) }
+fn cg_end(site) { patch(site, cg_jump_word(335544320, site, pos())) }
+fn cg_when(site, target, condition) {
+    let distance = target - site
+    if distance < -262144 or distance >= 262144 {
+        fail("This conditional jump is too far. Split this function into smaller pieces.")
+    }
+    patch(site, 1409286144 + band(distance, 524287) * 32 + condition)
+}
+
+fn cg_test(condition, target) {
+    let distance = target - pos()
+    if distance < -262144 or distance >= 262144 {
+        // The inverse condition skips a longer, unconditional branch.
+        emit(1409286208 + bxor(condition, 1))
+        cg_jump(target)
+    } else {
+        emit(1409286144 + band(distance, 524287) * 32 + condition)
+    }
+    0
+}
+
+fn cg_owned(n) -> Bool { n != 0 and layout(mem(n + 6)) >= 0 }
+fn cg_owner(slot) {
+    let cell = alloc(2)
+    poke(cell, slot)
+    poke(cell + 1, mem(103))
+    poke(103, cell)
+}
+
+// Generate cleanup without changing the compiler's lexical state. Early
+// exits need cleanup but subsequent code can also be reached by other paths.
+fn cg_release(stop, preserve) {
+    var cell = mem(103)
+    if cell != stop {
+        if preserve != 0 { cg_move(24, 0) }
+        while cell != stop {
+            cg_load(0, 31, mem(cell))
+            cg_call_native(rt("rt_drop"))
+            cell = mem(cell + 1)
+        }
+        if preserve != 0 { cg_move(0, 24) }
+    }
+    0
+}
+
+fn cg_close(stop) {
+    cg_release(stop, 1)
+    poke(103, stop)
+}
+
+fn cg_loop_start() {
+    let loop = alloc(4)
+    poke(loop, mem(104))
+    poke(loop + 1, mem(103))
+    poke(104, loop)
+}
+
+// Loop records keep two forward patch lists, one for each kind of exit.
+fn cg_exit(which) {
+    let loop = mem(104)
+    if loop == 0 { fail("Use break or continue inside a loop.") }
+    cg_release(mem(loop + 1), 0)
+    let list = loop + which
+    let item = alloc(2)
+    poke(item, emit(0))
+    poke(item + 1, mem(list))
+    poke(list, item)
+}
+
+fn cg_resolve(which) {
+    let loop = mem(104)
+    var item = mem(loop + which)
+    while item != 0 {
+        cg_end(mem(item))
+        item = mem(item + 1)
+    }
+    if which == 2 { poke(104, mem(loop)) }
+    0
+}
+
+// Arithmetic consumes x9 (left) and x0 (right). Only comparisons and
+// boolean operators can return an unchecked result.
+fn cg_condition(op) {
+    var condition = 0
+    if op == 257 { condition = 1 } // !=
+    if op == 60 { condition = 11 } // <
+    if op == 62 { condition = 12 } // >
+    if op == 258 { condition = 13 } // <=
+    if op == 259 { condition = 10 } // >=
+    condition
+}
+
+fn cg_binary(op) {
+    if op == 43 or op == 45 {
+        if op == 43 { emit(2868904224) } else { emit(3942646048) } // adds, subs
+        cg_test(6, rt("err_overflow"))
+    } else if op == 42 {
+        emit(2604694826) // smulh x10, x9, x0
+        emit(2600500512) // mul x0, x9, x0
+        emit(2474638347) // asr x11, x0, #63
+        cg_compare(10, 11)
+        cg_test(1, rt("err_overflow"))
+    } else if op == 47 or op == 37 {
+        cg_compare(0, 31)
+        cg_test(0, rt("err_divzero"))
+        if op == 47 {
+            // SDIV does not trap on INT64_MIN divided by -1.
+            cg_immediate(10, shl(1, 63))
+            cg_compare(9, 10)
+            let divide = emit(0)
+            emit(2432697354) // add x10, x0, #1
+            cg_compare(10, 31)
+            cg_test(0, rt("err_overflow"))
+            cg_when(divide, pos(), 1)
+            emit(2596277536) // sdiv x0, x9, x0
+        } else {
+            emit(2596277546) // sdiv x10, x9, x0
+            emit(2600510784) // msub x0, x10, x0, x9
+        }
+    } else {
+        cg_compare(9, 0)
+        // CSET x0, condition encodes the inverse condition in CSINC.
+        emit(2594113504 + bxor(cg_condition(op), 1) * 4096)
+    }
+    0
+}
+
+// A constant or unowned slot can be loaded directly into its final register.
+fn cg_simple(n) -> Bool {
+    mem(n) == 1 or (mem(n) == 2 and not cg_owned(n))
+}
+
+fn cg_direct(n, reg) {
+    if mem(n) == 1 {
+        cg_immediate(reg, mem(n + 1))
+    } else {
+        cg_load(reg, 31, mem(n + 1))
+    }
+    0
+}
+
+fn cg_operands(left, right, free) {
+    if cg_simple(right) {
+        if cg_simple(left) {
+            cg_direct(left, 9)
+        } else {
+            cg_expr(left, free, 0)
+            cg_move(9, 0)
+        }
+        cg_direct(right, 0)
+    } else {
+        cg_expr(left, free, 0)
+        cg_save(0, free)
+        cg_expr(right, free + 1, 0)
+        cg_load(9, 31, free)
+    }
+    0
+}
+
+fn cg_layout(mode) {
+    emit(3506462729) // sub x9, x0, #24
+    cg_immediate(10, mode)
+    cg_store(10, 9, 0)
+}
+
+fn cg_native_result(n, free) {
+    let mode = layout(mem(n + 6))
+    let flag = mem(n + 3)
+    if mode >= 0 {
+        if flag == 1 {
+            cg_call_native(rt("rt_retain"))
+        } else if flag == 2 {
+            // A view owns its original backing allocation, even when the
+            // source itself is a view.
+            cg_layout(3)
+            cg_load(10, 31, free)
+            emit(3506463051) // sub x11, x10, #24
+            cg_load(12, 11, 0)
+            cg_immediate(13, 3)
+            cg_compare(12, 13)
+            let original = emit(0)
+            cg_load(10, 11, 1)
+            cg_when(original, pos(), 1)
+            cg_store(10, 9, 1)
+            cg_call_native(rt("rt_adopt"))
+        } else {
+            var done = 0
+            if flag == 3 {
+                cg_load(9, 31, free)
+                cg_compare(0, 9)
+                let copied = emit(0)
+                cg_call_native(rt("rt_retain"))
+                done = emit(0)
+                cg_when(copied, pos(), 1)
+            }
+            if mode == 1 or mode == 2 {
+                cg_layout(mode)
+                cg_call_native(rt("rt_adopt"))
+            }
+            if flag == 3 { cg_end(done) }
+        }
+    }
+    0
+}
+
+// The receiver was retained while evaluating the index and new item.
+// Exactly two owners (the variable and this temporary) permit an update
+// when the variable still points to the same object and it is a leaf.
+fn cg_update(slot, flag, target) {
+    cg_load(9, 31, slot)
+    cg_compare(0, 9)
+    let changed = emit(0)
+    emit(3506470921) // sub x9, x0, #32
+    cg_load(10, 9, 0)
+    cg_immediate(11, 2)
+    cg_compare(10, 11)
+    let shared = emit(0)
+    cg_load(10, 9, 1)
+    cg_compare(10, 31)
+    let view = emit(0)
+    if flag == 6 {
+        cg_immediate(9, 255)
+        cg_compare(2, 9)
+        cg_test(8, rt("err_byte"))
+    }
+    cg_load(9, 0, 0)
+    cg_compare(1, 9)
+    cg_test(2, rt("err_bounds"))
+    cg_load(9, 0, 1)
+    if flag == 6 {
+        emit(2332098857) // add x9, x9, x1
+        emit(956301602) // strb w2, [x9]
+    } else {
+        emit(2332101929) // add x9, x9, x1, lsl #3
+        cg_store(2, 9, 0)
+    }
+    cg_call_native(rt("rt_retain"))
+    let done = emit(0)
+    cg_when(changed, pos(), 1)
+    cg_when(shared, pos(), 1)
+    cg_when(view, pos(), 1)
+    cg_call_native(target)
+    cg_end(done)
+}
+
+fn cg_call(n, free, tail, update) {
+    let native = mem(n) == 13
+    let target = mem(n + 1)
+    let again = not native and tail != 0 and target == mem(101)
+    let marker = mem(103)
+    let first = mem(n + 2)
+    var arg = first
+    var count = 0
+    var staged = 0
+    while arg != 0 {
+        count = count + 1
+        if not cg_simple(arg) { staged = count }
+        arg = mem(arg + 5)
+    }
+    if count > 8 { fail("Calls can pass at most eight inputs.") }
+    // Evaluate complex arguments from left to right. A suffix of plain
+    // scalar loads cannot modify any earlier arguments.
+    arg = first
+    var i = 0
+    while i < staged {
+        cg_expr(arg, free + i, 0)
+        if staged != 1 or again or cg_owned(arg) {
+            cg_save(0, free + i)
+            if cg_owned(arg) { cg_owner(free + i) }
+        }
+        i = i + 1
+        arg = mem(arg + 5)
+    }
+    if again {
+        poke(103, marker)
+        cg_release(0, 0)
+    }
+    i = 0
+    if not again and staged == 1 and not cg_owned(first) { i = 1 }
+    while i < staged {
+        cg_load(i, 31, free + i)
+        i = i + 1
+    }
+    while i < count {
+        cg_direct(arg, i)
+        i = i + 1
+        arg = mem(arg + 5)
+    }
+    if native {
+        if update >= 0 {
+            cg_update(update, mem(n + 3), target)
+        } else {
+            cg_call_native(target)
+            cg_native_result(n, free)
+        }
+        cg_close(marker)
+    } else {
+        poke(103, marker)
+        if again {
+            cg_jump(mem(102))
+        } else {
+            callfn(target)
+        }
+    }
+    0
+}
+
+fn cg_pack(head, pairs, free) {
+    var count = 0
+    var owned = 0
+    var arg = head
+    while arg != 0 {
+        count = count + 1
+        if cg_owned(arg) { owned = owned + 1 }
+        arg = mem(arg + 5)
+    }
+    cg_immediate(0, 24 + count * 8)
+    cg_call_native(rt("rt_alloc"))
+    cg_immediate(9, if pairs == 1 { count / 2 } else { count })
+    cg_store(9, 0, 0)
+    emit(2432720905) // add x9, x0, #24
+    cg_store(9, 0, 1)
+    cg_store(31, 0, 2)
+    cg_save(0, free)
+    let marker = mem(103)
+    cg_owner(free)
+    if owned != 0 {
+        if pairs == 1 {
+            cg_layout(2)
+        } else if owned == count {
+            cg_layout(1)
+        } else {
+            cg_layout(4)
+            fieldtable(head)
+            cg_store(10, 9, 1)
+        }
+        // A break or continue can leave some owned fields uninitialised.
+        if mem(104) != 0 {
+            arg = head
+            var j = 3
+            while arg != 0 {
+                if cg_owned(arg) { cg_store(31, 0, j) }
+                j = j + 1
+                arg = mem(arg + 5)
+            }
+        }
+    }
+    var slot = 3
+    arg = head
+    while arg != 0 {
+        cg_expr(arg, free + 1, 0)
+        cg_load(9, 31, free)
+        cg_store(0, 9, slot)
+        slot = slot + 1
+        arg = mem(arg + 5)
+    }
+    cg_load(0, 31, free)
+    poke(103, marker)
+}
+
+fn cg_field(n, free) {
+    let parent = mem(n + 1)
+    let borrow = mem(parent) == 2
+    if borrow {
+        cg_load(0, 31, mem(parent + 1))
+    } else {
+        cg_expr(parent, free, 0)
+        cg_move(25, 0)
+    }
+    cg_load(9, 0, 1)
+    cg_load(0, 9, mem(n + 2))
+    if cg_owned(n) { cg_call_native(rt("rt_retain")) }
+    if not borrow and cg_owned(parent) {
+        cg_move(24, 0)
+        cg_move(0, 25)
+        cg_call_native(rt("rt_drop"))
+        cg_move(0, 24)
+    }
+    0
+}
+
+fn cg_bind(slot, rhs, replacing, free) {
+    var reuse = false
+    if replacing != 0 and mem(rhs) == 13 and layout(mem(rhs + 6)) == 0 {
+        let flag = mem(rhs + 3)
+        let receiver = mem(rhs + 2)
+        reuse = (flag == 5 or flag == 6) and mem(receiver) == 2 and mem(receiver + 1) == slot
+    }
+    if reuse {
+        cg_call(rhs, free, 0, slot)
+    } else {
+        cg_expr(rhs, free, 0)
+    }
+    if cg_owned(rhs) {
+        if replacing == 0 {
+            cg_owner(slot)
+        } else {
+            cg_move(24, 0)
+            cg_load(0, 31, slot)
+            cg_call_native(rt("rt_drop"))
+            cg_move(0, 24)
+        }
+    }
+    cg_save(0, slot)
+    0
+}
+
+fn cg_discard(n, free) {
+    cg_expr(n, free, 0)
+    if cg_owned(n) { cg_call_native(rt("rt_drop")) }
+    0
+}
+
+fn cg_block(n, free, tail) {
+    let marker = mem(103)
+    let unit = mem(n + 6) == 0
+    var child = mem(n + 1)
+    while child != 0 {
+        let next = mem(child + 5)
+        if next == 0 and not unit {
+            cg_expr(child, free, tail)
+        } else {
+            cg_discard(child, free)
+        }
+        child = next
+    }
+    cg_close(marker)
+    if unit { cg_immediate(0, 0) }
+    0
+}
+
+fn cg_if(n, free, tail) {
+    let test = mem(n + 1)
+    let op = mem(test + 1)
+    var condition = 0
+    if mem(test) == 9 and (op == 60 or op == 62 or (op >= 256 and op <= 259)) {
+        cg_operands(mem(test + 2), mem(test + 3), free)
+        cg_compare(9, 0)
+        condition = bxor(cg_condition(op), 1)
+    } else {
+        cg_expr(test, free, 0)
+        cg_compare(0, 31)
+    }
+    let otherwise = emit(0)
+    let unit = mem(n + 6) == 0
+    if unit {
+        cg_discard(mem(n + 2), free)
+    } else {
+        cg_expr(mem(n + 2), free, tail)
+    }
+    let no = mem(n + 3)
+    if no != 0 {
+        let done = emit(0)
+        cg_when(otherwise, pos(), condition)
+        if unit {
+            cg_discard(no, free)
+        } else {
+            cg_expr(no, free, tail)
+        }
+        cg_end(done)
+    } else {
+        cg_when(otherwise, pos(), condition)
+    }
+    0
+}
+
+fn cg_while(test, body, free) {
+    let start = pos()
+    cg_expr(test, free, 0)
+    cg_compare(0, 31)
+    let done = emit(0)
+    cg_loop_start()
+    cg_discard(body, free)
+    cg_resolve(3)
+    cg_jump(start)
+    cg_when(done, pos(), 0)
+    cg_resolve(2)
+    cg_immediate(0, 0)
+}
+
+// Evaluate range inputs exactly once. If the next mathematical value
+// overflows it has passed every bound representable as an Int.
+fn cg_range(n, free) {
+    let counter = mem(n + 1)
+    let inclusive = mem(n) == 17
+    cg_expr(mem(n + 2), free, 0)
+    cg_save(0, counter)
+    cg_expr(mem(n + 3), free, 0)
+    cg_save(0, free)
+    cg_expr(mem(n + 4), free + 1, 0)
+    cg_save(0, free + 1)
+    cg_compare(0, 31)
+    cg_test(0, rt("err_step"))
+    let start = pos()
+    cg_load(9, 31, counter)
+    cg_load(10, 31, free)
+    cg_load(11, 31, free + 1)
+    cg_compare(11, 31)
+    let negative = emit(0)
+    cg_compare(9, 10)
+    let over = emit(0)
+    let body = emit(0)
+    cg_when(negative, pos(), 11)
+    cg_compare(9, 10)
+    let under = emit(0)
+    cg_end(body)
+    cg_loop_start()
+    cg_discard(mem(n + 7), free + 2)
+    cg_resolve(3)
+    cg_load(9, 31, counter)
+    cg_load(10, 31, free + 1)
+    emit(2869559593) // adds x9, x9, x10
+    let overflow = emit(0)
+    cg_save(9, counter)
+    cg_jump(start)
+    cg_when(overflow, pos(), 6)
+    cg_when(over, pos(), if inclusive { 12 } else { 10 })
+    cg_when(under, pos(), if inclusive { 11 } else { 13 })
+    cg_resolve(2)
+    cg_immediate(0, 0)
+}
+
+// Keep the source alive throughout iteration. Map and filter allocate space
+// for at most one result per input. Fold instead owns one accumulator.
+fn cg_callback_start(n, free) {
+    if mem(n) == 22 {
+        cg_expr(mem(n + 3), free + 4, 0)
+    } else {
+        cg_immediate(10, 8)
+        r_mul(0, 9, 10)
+        r_add_imm(0, 0, 24)
+        cg_call_native(rt("rt_alloc"))
+        r_str(31, 0, 0)
+        r_add_imm(9, 0, 24)
+        r_str(9, 0, 8)
+        r_str(31, 0, 16)
+        if layout(mem(n + 6)) == 1 { cg_layout(1) }
+    }
+    cg_save(0, free + 3)
+    0
+}
+
+fn cg_callback(n, free, start) {
+    let op = mem(n)
+    let state = free + 3
+    let managed = layout(mem(n + 7)) >= 0
+    // Calls consume their inputs. Give the callback an independent owner
+    // of the borrowed element, and move the accumulator when folding.
+    r_mov(0, 11)
+    if managed { cg_call_native(rt("rt_retain")) }
+    if op == 22 {
+        r_mov(1, 0)
+        cg_load(0, 31, state)
+    }
+    callfn(mem(n + 1))
+    if op == 22 {
+        cg_save(0, state)
+    } else {
+        if op == 21 {
+            r_cmp(0, 31)
+            cg_test(0, start)
+            // A true predicate keeps the original element, not the bool.
+            cg_load(10, 31, free + 2)
+            let width = mem(n + 4)
+            r_sub_imm(10, 10, width)
+            if width == 1 { r_ldrb(0, 10, 0) }
+            else { r_ldr(0, 10, 0) }
+            if managed { cg_call_native(rt("rt_retain")) }
+        }
+        cg_load(9, 31, state)
+        r_ldr(10, 9, 0)
+        emit(2332691755) // add x11, x9, x10, lsl #3
+        r_str(0, 11, 24)
+        r_add_imm(10, 10, 1)
+        r_str(10, 9, 0)
+    }
+    0
+}
+
+fn cg_each(n, free) {
+    let callback = mem(n) != 19
+    let marker = mem(103)
+    let source = mem(n + 2)
+    let width = mem(n + 4)
+    cg_expr(source, free, 0)
+    cg_save(0, free)
+    if cg_owned(source) { cg_owner(free) }
+    cg_load(9, 0, 0)
+    cg_load(10, 0, 1)
+    cg_save(9, free + 1)
+    cg_save(10, free + 2)
+    if callback { cg_callback_start(n, free) }
+    let start = pos()
+    cg_load(9, 31, free + 1)
+    cg_compare(9, 31)
+    let done = emit(0)
+    cg_load(10, 31, free + 2)
+    if width == 1 {
+        emit(960495947) // ldrb w11, [x10]
+    } else {
+        cg_load(11, 10, 0)
+    }
+    emit(3506439465) // sub x9, x9, #1
+    emit(2432696650 + width * 1024) // add x10, x10, #width
+    cg_save(9, free + 1)
+    cg_save(10, free + 2)
+    if callback {
+        cg_callback(n, free, start)
+    } else {
+        cg_save(11, mem(n + 1))
+        cg_loop_start()
+        cg_discard(mem(n + 3), free + 3)
+        cg_resolve(3)
+    }
+    cg_jump(start)
+    cg_when(done, pos(), 0)
+    if callback {
+        cg_load(0, 31, free + 3)
+    } else {
+        cg_resolve(2)
+        cg_immediate(0, 0)
+    }
+    cg_close(marker)
+    0
+}
+
+fn cg_expr(n, free, tail) -> Int {
+    let op = if n == 0 { 0 } else { mem(n) }
+    let a = mem(n + 1)
+    let b = mem(n + 2)
+    let c = mem(n + 3)
+    if op == 1 {
+        cg_immediate(0, a)
+    } else if op == 2 {
+        cg_load(0, 31, a)
+        if cg_owned(n) { cg_call_native(rt("rt_retain")) }
+    } else if op == 3 {
+        cg_bind(a, b, c, free)
+    } else if op == 4 {
+        cg_block(n, free, tail)
+    } else if op == 5 {
+        cg_if(n, free, tail)
+    } else if op == 6 {
+        cg_while(a, b, free)
+    } else if op == 7 or op == 8 {
+        cg_exit(op - 5)
+    } else if op == 9 {
+        if a == 260 or a == 261 {
+            cg_expr(b, free, 0)
+            cg_compare(0, 31)
+            let short = emit(0)
+            cg_expr(c, free, tail)
+            cg_when(short, pos(), a - 260)
+        } else {
+            cg_operands(b, c, free)
+            cg_binary(a)
+        }
+    } else if op == 10 {
+        cg_expr(a, free, 0)
+        emit(3942646752) // subs x0, xzr, x0
+        cg_test(6, rt("err_overflow"))
+    } else if op == 11 {
+        cg_expr(a, free, 0)
+        cg_immediate(9, 1)
+        emit(3405775136) // sub x0, x9, x0
+    } else if op == 12 or op == 13 {
+        cg_call(n, free, tail, -1)
+    } else if op == 14 {
+        addr(a)
+    } else if op == 15 {
+        cg_pack(a, b, free)
+    } else if op == 16 {
+        cg_field(n, free)
+    } else if op == 17 or op == 18 {
+        cg_range(n, free)
+    } else if op >= 19 and op <= 22 {
+        cg_each(n, free)
+    } else if n == 0 {
+        cg_immediate(0, 0)
+    } else {
+        fail("Unknown instruction in the checked program.")
+    }
+    0
+}
+
+fn lower(body, locals, params, self) -> Int {
+    poke(100, locals)
+    poke(101, self)
+    poke(103, 0)
+    poke(104, 0)
+    // Reserve space for the guard and allocation until the peak number of
+    // simultaneous argument and expression slots is known.
+    let guard = emit(0)
+    emit(3506454825) // sub x9, x9, #16
+    cg_compare(9, 28)
+    cg_test(3, rt("err_stack"))
+    emit(2847898621) // stp x29, x30, [sp, #-16]!
+    emit(2432697341) // mov x29, sp
+    let extend = emit(0)
+    poke(102, pos())
+    var i = 0
+    while i < params {
+        cg_save(i, i)
+        if layout(paramtype(self, i)) >= 0 { cg_owner(i) }
+        i = i + 1
+    }
+    cg_expr(body, locals, 1)
+    cg_close(0)
+    let frame = (mem(100) + 1) / 2 * 16
+    if frame > 4080 {
+        fail("This function needs too many values at once. Split it into smaller functions.")
+    }
+    patch(guard, 3506439145 + frame * 1024) // sub x9, sp, #frame
+    patch(extend, 3506439167 + frame * 1024) // sub sp, sp, #frame
+    emit(2432697343 + frame * 1024) // add sp, sp, #frame
+    emit(2831252477) // ldp x29, x30, [sp], #16
+    emit(3596551104) // ret
+    0
+}

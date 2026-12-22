@@ -1,0 +1,197 @@
+// Fold only after both sides have passed type checking. Preserve the order
+// of effects and leave every potential trap in the generated program.
+fn truth(b: Bool) { ir(1,if b {1} else {0},0,0,0,2) }
+fn vulcan(n) {
+    let op = mem(n+1)
+    let left = mem(n+2)
+    let right = mem(n+3)
+    let a = mem(left+1)
+    let b = mem(right+1)
+    let l = mem(left) == 1
+    let r = mem(right) == 1
+    let small = a >= -2147483648 and a <= 2147483647 and b >= -2147483648 and b <= 2147483647
+    if l and op == 260 { if a == 0 { left } else { right } }
+    else if l and op == 261 { if a != 0 { left } else { right } }
+    else if r and ((b == 0 and (op == 43 or op == 45)) or (b == 1 and (op == 42 or op == 47))) { left }
+    else if l and ((a == 0 and op == 43) or (a == 1 and op == 42)) { right }
+    else if not l or not r { n }
+    else if op == 60 { truth(a < b) }
+    else if op == 62 { truth(a > b) }
+    else if op == 256 { truth(a == b) }
+    else if op == 257 { truth(a != b) }
+    else if op == 258 { truth(a <= b) }
+    else if op == 259 { truth(a >= b) }
+    else if op == 43 and small { num(a+b) }
+    else if op == 45 and small { num(a-b) }
+    else if op == 42 and small { num(a*b) }
+    else if op == 47 and b != 0 and not (a == -9223372036854775808 and b == -1) { num(a/b) }
+    else if op == 37 and b != 0 { num(a%b) }
+    else { n }
+}
+
+// Run only on checked IR. A work list follows calls that survive folding,
+// including callbacks. Mark before enqueueing so recursive groups terminate.
+fn v_mark(f, pending) {
+    if mem(f + 6) != 3 {
+        poke(f + 6, 3)
+        let entry = alloc(2)
+        poke(entry, f)
+        poke(entry + 1, mem(pending))
+        poke(pending, entry)
+    }
+    0
+}
+
+// A parent may own a linked list of arguments or statements. Keep that
+// link at +5 even when the implementation of this expression changes.
+fn v_replace(n, value) {
+    if n != value {
+        for i in 0 until 9 {
+            if i != 5 { poke(n + i, mem(value + i)) }
+        }
+    }
+    0
+}
+
+fn v_unit(n) { v_replace(n, ir(1, 0, 0, 0, 0, 0)) }
+
+fn v_list(head, ctx) {
+    var arg = head
+    while arg != 0 {
+        v_visit(arg, ctx)
+        arg = mem(arg + 5)
+    }
+    0
+}
+
+fn v_block(n, ctx) {
+    var link = n + 1
+    var step = mem(link)
+    while step != 0 {
+        let next = mem(step + 5)
+        v_visit(step, ctx)
+        if mem(step) == 1 and next != 0 {
+            // A discarded literal has no effects and cannot trap.
+            poke(link, next)
+        } else {
+            link = step + 5
+        }
+        step = next
+    }
+    let head = mem(n + 1)
+    if head != 0 and mem(head) == 1 and mem(head + 5) == 0 and typ(head) == typ(n) {
+        v_replace(n, head)
+    }
+    0
+}
+
+fn v_branch(n, ctx) {
+    let test = mem(n + 1)
+    let yes = mem(n + 2)
+    let no = mem(n + 3)
+    v_visit(test, ctx)
+    if mem(test) == 1 {
+        let selected = if mem(test + 1) != 0 { yes } else { no }
+        if selected == 0 {
+            v_unit(n)
+        } else {
+            v_visit(selected, ctx)
+            if typ(n) == typ(selected) {
+                v_replace(n, selected)
+            } else {
+                // A discarded arm still has to release its final result.
+                v_replace(n, blockof(selected, 0))
+            }
+        }
+    } else {
+        v_visit(yes, ctx)
+        if no != 0 { v_visit(no, ctx) }
+    }
+    0
+}
+
+fn v_binary(n, ctx) {
+    let op = mem(n + 1)
+    let left = mem(n + 2)
+    let right = mem(n + 3)
+    v_visit(left, ctx)
+    let value = mem(left + 1)
+    if mem(left) == 1 and ((op == 260 and value == 0) or (op == 261 and value != 0)) {
+        v_replace(n, left)
+    } else {
+        v_visit(right, ctx)
+        v_replace(n, vulcan(n))
+    }
+    0
+}
+
+// Slots are unique across the whole function. Only immutable bindings of
+// literal integers and booleans can disappear. Every other initializer,
+// including checked conversions and allocations, remains in its own scope.
+fn v_visit(n, ctx) -> Int {
+    let op = mem(n)
+    let a = mem(n + 1)
+    let b = mem(n + 2)
+    let c = mem(n + 3)
+    if op == 2 {
+        let constant = mem(ctx + 1 + a)
+        if constant != 0 { v_replace(n, constant) }
+    } else if op == 3 {
+        v_visit(b, ctx)
+        if c == 0 and mem(n + 4) == 0 and mem(b) == 1 and (typ(b) == 1 or typ(b) == 2) {
+            poke(ctx + 1 + a, b)
+            v_unit(n)
+        }
+    } else if op == 4 {
+        v_block(n, ctx)
+    } else if op == 5 {
+        v_branch(n, ctx)
+    } else if op == 6 {
+        v_visit(a, ctx)
+        if mem(a) == 1 and mem(a + 1) == 0 { v_unit(n) }
+        else { v_visit(b, ctx) }
+    } else if op == 9 {
+        v_binary(n, ctx)
+    } else if op == 10 or op == 11 {
+        v_visit(a, ctx)
+        if mem(a) == 1 {
+            let value = mem(a + 1)
+            if op == 11 { v_replace(n, truth(value == 0)) }
+            else if value != -9223372036854775808 { v_replace(n, num(-value)) }
+        }
+    } else if op == 12 or op == 13 {
+        v_list(b, ctx)
+        if op == 12 { v_mark(a, mem(ctx)) }
+    } else if op == 15 {
+        v_list(a, ctx)
+    } else if op == 16 {
+        v_visit(a, ctx)
+    } else if op == 17 or op == 18 {
+        v_visit(b, ctx)
+        v_visit(c, ctx)
+        v_visit(mem(n + 4), ctx)
+        v_visit(mem(n + 7), ctx)
+    } else if op == 19 {
+        v_visit(b, ctx)
+        v_visit(c, ctx)
+    } else if op >= 20 and op <= 22 {
+        v_visit(b, ctx)
+        if op == 22 { v_visit(c, ctx) }
+        v_mark(a, mem(ctx))
+    }
+    0
+}
+
+fn optimize() {
+    let pending = alloc(1)
+    v_mark(mem(17), pending)
+    while mem(pending) != 0 {
+        let entry = mem(pending)
+        let f = mem(entry)
+        poke(pending, mem(entry + 1))
+        let ctx = alloc(1 + mem(f + 2))
+        poke(ctx, pending)
+        v_visit(mem(f + 1), ctx)
+    }
+    0
+}

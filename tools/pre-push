@@ -2,7 +2,6 @@
 # Installed by tools/setup-mac. Test the pushed tips, not the working tree.
 set -eu
 umask 077
-python=$(git config --local --get tachyon.python || printf '%s' python3)
 git_vars=$(git rev-parse --local-env-vars)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-push.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -26,8 +25,8 @@ while read -r local_ref oid remote_ref old_oid; do
     mkdir "$snapshot"
     git archive --format=tar --output="$tmp/source.tar" "$commit"
     tar -xf "$tmp/source.tar" -C "$snapshot"
-    if [ ! -f "$snapshot/tools/test_mac.py" ]; then
-        echo "Push stopped. This commit is missing tools/test_mac.py." >&2
+    if [ ! -x "$snapshot/tools/test-mac" ]; then
+        echo "Push stopped. This commit needs an executable tools/test-mac." >&2
         exit 1
     fi
     # Keep the other ref updates on stdin out of the tests. Commands in
@@ -35,7 +34,7 @@ while read -r local_ref oid remote_ref old_oid; do
     if ! (
         unset $git_vars
         cd "$snapshot" || exit 1
-        exec "$python" -E -s -B tools/test_mac.py
+        exec ./tools/test-mac
     ) </dev/null; then
         echo "Push stopped. Fix the failing checks for $remote_ref and push again." >&2
         exit 1

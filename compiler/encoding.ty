@@ -1,0 +1,35 @@
+// AArch64 instruction encodings. Memory displacements are in bytes.
+fn r_add(d, n, m) { emit(2332033024 + d + n * 32 + m * 65536) }
+fn r_add_imm(d, n, m) { emit(2432696320 + d + n * 32 + m * 1024) }
+fn r_adds(d, n, m) { emit(2868903936 + d + n * 32 + m * 65536) }
+fn r_asr(d, n, m) { emit(2470509568 + d + n * 32 + m * 65536) }
+fn r_cmp(d, n) { emit(3942645791 + d * 32 + n * 65536) }
+fn r_fabs(d, n) { emit(509657088 + d + n * 32) }
+fn r_fadd(d, n, m) { emit(509618176 + d + n * 32 + m * 65536) }
+fn r_fcmp(d, n) { emit(509616128 + d * 32 + n * 65536) }
+fn r_fcvtns(d, n) { emit(2657091584 + d + n * 32) }
+fn r_fcvtzs(d, n) { emit(2658664448 + d + n * 32) }
+fn r_fdiv(d, n, m) { emit(509614080 + d + n * 32 + m * 65536) }
+fn r_fmov_dx(d, n) { emit(2657550336 + d + n * 32) }
+fn r_fmov_xd(d, n) { emit(2657484800 + d + n * 32) }
+fn r_fmul(d, n, m) { emit(509609984 + d + n * 32 + m * 65536) }
+fn r_fneg(d, n) { emit(509689856 + d + n * 32) }
+fn r_fsub(d, n, m) { emit(509622272 + d + n * 32 + m * 65536) }
+fn r_ldp_post(t, u, base, offset) { emit(2831155200 + band(offset / 8, 127) * 32768 + u * 1024 + base * 32 + t) }
+fn r_ldr(d, n, m) { emit(4181721088 + d + n * 32 + m * 128) }
+fn r_ldrb(d, n, m) { emit(960495616 + d + n * 32 + m * 1024) }
+fn r_mov(d, n) { emit(2852127712 + d + n * 65536) }
+fn r_msub(d, n, m, a) { emit(2600501248 + d + n * 32 + m * 65536 + a * 1024) }
+fn r_mul(d, n, m) { emit(2600500224 + d + n * 32 + m * 65536) }
+fn r_ret() { emit(3596551104) }
+fn r_scvtf(d, n) { emit(2657222656 + d + n * 32) }
+fn r_sdiv(d, n, m) { emit(2596277248 + d + n * 32 + m * 65536) }
+fn r_smulh(d, n, m) { emit(2604694528 + d + n * 32 + m * 65536) }
+fn r_stp_pre(t, u, base, offset) { emit(2843738112 + band(offset / 8, 127) * 32768 + u * 1024 + base * 32 + t) }
+fn r_str(d, n, m) { emit(4177526784 + d + n * 32 + m * 128) }
+fn r_strb(d, n, m) { emit(956301312 + d + n * 32 + m * 1024) }
+fn r_sub(d, n, m) { emit(3405774848 + d + n * 32 + m * 65536) }
+fn r_sub_imm(d, n, m) { emit(3506438144 + d + n * 32 + m * 1024) }
+fn r_subs(d, n, m) { emit(3942645760 + d + n * 32 + m * 65536) }
+fn r_svc(d) { emit(3556769793 + d * 32) }
+fn r_udiv(d, n, m) { emit(2596276224 + d + n * 32 + m * 65536) }
