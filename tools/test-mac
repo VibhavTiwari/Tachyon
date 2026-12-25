@@ -26,8 +26,16 @@ if [ "${1-}" = --check ]; then exit 0; fi
 
 # The push gate always uses this snapshot and Apple's native loader.
 unset TACHYON RUNNER
+echo "Native test host: $(uname -srm), $(sysctl -n machdep.cpu.brand_string)"
 ./tools/bootstrap --verify
 ./tests-native/hooks
 ./tests-native/targets
 ./tools/test-incremental ./bin/tachyon
 ./tests-native/run
+echo "Apple signature checks passed for the compiler, examples and linker samples."
+./tests-native/owners
+./tests-native/differential
+./tests-native/projects
+./tests-native/files
+./tests-native/orders
+./tests-native/package

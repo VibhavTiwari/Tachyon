@@ -21,14 +21,15 @@ fn bindname(id, t, mut) {
 }
 
 // Function descriptor: code position, body, frame size, arity, result,
-// first token, resolution state, next, name, up to eight (name, type) pairs, runtime groups.
+// first token, resolution state, next, name, up to eight (name, type) pairs,
+// runtime groups and a flag for early exits from this function.
 fn signature() {
     expect(300)
     let id = name()
     if mem(id+3) != 0 or mem(id+4) != 0 or mem(id+5) != 0 {
         namederror(id, "is already defined. Give this function a different name.")
     }
-    let f = alloc(26)
+    let f = alloc(27)
     poke(id+3, f)
     poke(f+8, id)
     expect(40)
@@ -55,9 +56,12 @@ fn signature() {
         if token() == 125 { depth = depth-1 }
         advance()
     }
-    if isname(id, "main") {
-        if n != 0 { fail("Remove the inputs from main. Start with 'fn main()'.") }
-        poke(17, f)
+    if isname(id, "main") or isname(id, "$entry") {
+        if n != 0 {
+            poke(3, mem(f+5))
+            fail("Remove the inputs from main. Start with 'fn main()'.")
+        }
+        if isname(id, "main") { poke(17, f) }
     }
     f
 }
@@ -96,7 +100,20 @@ fn resolve(f) -> Int {
         }
         let body = parseblock(mem(f+4))
         let answer = typ(body)
-        if mem(f+4) != -1 { need(answer, mem(f+4)) }
+        // Parsing already advanced past the closing brace, possibly into
+        // the next module. Point failures back at this function's result.
+        if mem(f+4) != -1 and answer != mem(f+4) {
+            poke(3, mem(body+7))
+            need(answer, mem(f+4))
+        }
+        if answer > 14 and isname(mem(f+8), "$entry") {
+            poke(3, mem(body+7))
+            fail("Return one number, text or boolean from main. Print the items of a collection in a loop.")
+        }
+        if answer != 0 and isname(mem(f+8), "$test") {
+            poke(3, mem(body+7))
+            fail("A test ends with a step like 'assert result == 42'. Use assert to check this value.")
+        }
         poke(f+4, answer)
         poke(f+1, body)
         poke(f+2, mem(5))

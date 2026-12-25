@@ -1,0 +1,380 @@
+// Project input consists of independent length-delimited source files.
+// The first file is the entry. A module is lexed only on its first visit.
+// 131 module list, 132 entry, 133..134 dependency order, 135 token count,
+// 136 output cursor, 137 mode (P project, T tests, S compiler), 138 tests,
+// 139 name filter, 140 end of token storage, 141 last test, 142 single
+// test file, 144 possible test declaration in a standalone file.
+// Each module stores next, name, source bounds, DFS state, bindings,
+// first and last token, next in dependency order and the parent import.
+fn module_find(id) {
+    var m = mem(131)
+    while m != 0 and mem(m+1) != id { m = mem(m) }
+    m
+}
+fn module_at(p) {
+    var m = mem(131)
+    while m != 0 and (p < mem(m+2) or p > mem(m+3)) { m = mem(m) }
+    m
+}
+fn module_filename(m) {
+    if mem(137) == 83 { report("compiler/") } else if mem(142) == 0 { report("src/") }
+    let id = mem(m+1)
+    warn(mem(id+1),mem(id+2))
+    report(".ty:")
+}
+fn module_header(p,end) {
+    var i = p
+    while i < end and octet(i) != 10 { i = i+1 }
+    if i >= end { fail("The project header is incomplete. Rebuild the project.") }
+    i
+}
+fn module_index(start,end) {
+    var mode = octet(start+1)
+    if mode == 85 { poke(142,1); mode = 84 }
+    if mode != 83 and mode != 80 and mode != 84 { fail("Invalid source file.") }
+    poke(137,mode)
+    let last = module_header(start+2,end)
+    if last > start+2 { poke(139,intern(start+2,last-start-2)) }
+    var p = last+1
+    var count = 0
+    var tail = 131
+    while p < end {
+        if end-p < 14 { fail("The module header is incomplete.") }
+        let n = inc_digits(p,10)
+        p = p+10
+        let stop = module_header(p,end)
+        if stop == p or stop-p > 255 or (mem(142) == 0 and not alpha(octet(p))) { fail("Use a short module name starting with a letter or underscore.") }
+        for j in p until stop {
+            if octet(j) < 32 or octet(j) == 127 or (mem(142) == 0 and not alpha(octet(j)) and not digit(octet(j))) {
+                fail("Use letters, digits and underscores in module names.")
+            }
+        }
+        let id = intern(p,stop-p)
+        if module_find(id) != 0 { namederror(id,"names two files in the project.") }
+        let m = alloc(10)
+        poke(tail,m)
+        tail = m
+        poke(m+1,id)
+        p = stop+1
+        if n > end-p-2 or octet(p+n) != 0 or octet(p+n+1) != 0 {
+            fail("A module changed while reading it. Try building again.")
+        }
+        poke(m+2,p)
+        poke(m+3,p+n)
+        p = p+n+2
+        count = count+1
+        if count > 1024 { fail("Split this project into groups of at most 1,024 files.") }
+    }
+    if count == 0 { fail("Add the entry file to src/.") }
+    poke(132,mem(131))
+}
+
+// Bindings hold a local spelling, a distinct symbol and an export bit.
+// Symbol identity, not a textual replacement, separates private functions.
+fn module_lookup(m,id) {
+    var b = mem(m+5)
+    while b != 0 and mem(b+1) != id { b = mem(b) }
+    b
+}
+fn module_private(id) {
+    let s = alloc(10)
+    poke(s+1,mem(id+1))
+    poke(s+2,mem(id+2))
+    s
+}
+fn module_bind(m,id,target,exported) {
+    if module_lookup(m,id) != 0 { namederror(id,"is already in scope. Use a different name or import it with 'as'.") }
+    let b = alloc(4)
+    poke(b,mem(m+5))
+    poke(b+1,id)
+    poke(b+2,target)
+    poke(b+3,exported)
+    poke(m+5,b)
+}
+fn module_path(m) -> Int {
+    if mem(m+9) != 0 {
+        module_path(mem(m+9))
+        report(" -> ")
+    }
+    let id = mem(m+1)
+    warn(mem(id+1),mem(id+2))
+}
+fn module_import(m,depth) -> Int {
+    advance()
+    let id = name()
+    let other = module_find(id)
+    if other == 0 { namederror(id,"has no matching file. Add it to src/ or correct the import.") }
+    if mem(other+4) == 1 {
+        location(mem(mem(3)-2))
+        report("Import cycle. ")
+        module_path(m)
+        report(" -> ")
+        warn(mem(id+1),mem(id+2))
+        report("\nMove shared functions into a separate module.\n")
+        quit(1)
+    }
+    if not word("import") { fail("Use 'from prices import total'.") }
+    advance()
+    let at = mem(3)
+    let remote = name()
+    var alias = remote
+    if word("as") { advance(); alias = name() }
+    if isname(alias,"main") { fail("Keep main for the project entry point.") }
+    let next = mem(3)
+    if mem(other+4) == 0 {
+        poke(other+9,m)
+        module_visit(other,depth+1)
+    }
+    poke(3,at)
+    let b = module_lookup(other,remote)
+    if b == 0 or mem(b+3) == 0 { namederror(remote,"is not exported. Check the spelling or use 'pub fn' in the source module.") }
+    module_bind(m,alias,mem(b+2),0)
+    poke(3,next)
+    0
+}
+fn module_top_line() {
+    if token() != 0 and not accept(59) and not newline() {
+        fail("Put each module declaration and import on its own line.")
+    }
+    0
+}
+
+// Check block boundaries within a single file. A missing closing brace
+// must never consume the first declaration of the next file.
+fn module_body() {
+    while token() != 0 and token() != 123 {
+        if token() == 125 or token() == 300 { fail("Start this definition with '{'.") }
+        advance()
+    }
+    expect(123)
+    var level = 1
+    while level > 0 {
+        if token() == 0 { fail("Add a closing '}' before the end of this file.") }
+        if token() == 123 { level = level+1 }
+        if token() == 125 { level = level-1 }
+        advance()
+    }
+    0
+}
+
+fn module_visit(m,depth) -> Int {
+    if depth > 128 { fail("The import chain is too deep. Split it into shorter paths.") }
+    poke(m+4,1)
+    poke(2,mem(m+2))
+    poke(12,mem(m+3))
+    poke(3,0)
+    lex()
+    let stop = mem(13)
+    if mem(137) != 83 {
+        if word("module") {
+            advance()
+            if name() != mem(m+1) { fail("Give this module the same name as its file.") }
+            module_top_line()
+        } else if m != mem(132) { fail("Start this file with 'module' and the file name without .ty.") }
+        while word("from") {
+            module_import(m,depth)
+            module_top_line()
+        }
+    }
+    poke(m+6,mem(3))
+    poke(m+7,stop)
+    poke(135,mem(135)+stop-mem(3))
+    while token() != 0 {
+        if word("test") and mem(137) != 83 {
+            advance()
+            if token() != 273 or mem(value()+2) == 0 { fail("Give the test a name in quotes.") }
+            advance()
+            if token() != 123 { fail("Start this test with '{'.") }
+            poke(135,mem(135)+64)
+        } else {
+            var exported = 0
+            if word("pub") and mem(137) != 83 { exported = 1; advance() }
+            if token() == 300 {
+                advance()
+                let id = name()
+                if mem(137) != 83 {
+                    if isname(id,"main") and (m != mem(132) or exported != 0) {
+                        fail("Define main only in the entry file, without 'pub'.")
+                    }
+                    let alias = if isname(id,"main") and mem(137) == 84 { symbol("$entry") } else { module_private(id) }
+                    module_bind(m,id,alias,exported)
+                }
+            } else if (token() == 314 or token() == 315) and m == mem(132) and exported == 0 {
+                advance()
+                name()
+            } else { fail("Start a function with 'fn'. Keep record and enum declarations in the entry file.") }
+        }
+        module_body()
+    }
+    poke(m+4,2)
+    if mem(133) == 0 { poke(133,m) } else { poke(mem(134)+8,m) }
+    poke(134,m)
+    0
+}
+
+fn module_emit(k,id,p,nl) {
+    let t = mem(136)
+    if t >= mem(140) { fail("Too many generated test instructions.") }
+    poke(t,k)
+    poke(t+1,id)
+    poke(t+2,p)
+    poke(t+3,nl)
+    poke(136,t+4)
+}
+
+fn test_declaration(m,p) {
+    let nameid = mem(p+5)
+    let size = mem(nameid+2)
+    if size > 200 { fail("Use a test name of at most 200 bytes.") }
+    for j in 0 until size {
+        let c = octet(mem(nameid+1)+j)
+        if c < 32 or c == 127 { fail("Use one line for the test name.") }
+    }
+    var prev = mem(138)
+    while prev != 0 {
+        if mem(prev+1) == m and mem(prev+2) == nameid { fail("Use different names for tests in this file.") }
+        prev = mem(prev)
+    }
+    let item = alloc(5)
+    poke(item+1,m)
+    poke(item+2,nameid)
+    let id = module_private(symbol("$test"))
+    poke(item+3,id)
+    let at = mem(p+2)
+    poke(item+4,at)
+    if mem(138) == 0 { poke(138,item) } else { poke(mem(141),item) }
+    poke(141,item)
+    module_emit(300,0,at,1)
+    module_emit(270,id,at,0)
+    module_emit(40,0,at,0)
+    module_emit(41,0,at,0)
+}
+
+fn module_tokens(m) {
+    var p = mem(m+6)
+    var level = 0
+    var testing = false
+    while p < mem(m+7) {
+        poke(3,p)
+        if level == 0 and word("pub") and mem(p+4) == 300 { p = p+4; continue }
+        if level == 0 and word("test") and mem(p+4) == 273 {
+            if mem(137) != 84 {
+                poke(3,p+8)
+                module_body()
+                p = mem(3)
+                continue
+            }
+            testing = true
+            test_declaration(m,p)
+            p = p+8
+            continue
+        }
+        var k = mem(p)
+        var id = mem(p+1)
+        if k == 123 { level = level+1 }
+        if k == 125 {
+            level = level-1
+            if level == 0 { testing = false }
+        }
+        if k == 270 and mem(137) != 83 {
+            if testing and isname(id,"assert") { k = 317 }
+            let b = module_lookup(m,id)
+            if b != 0 { id = mem(b+2) }
+        }
+        module_emit(k,id,mem(p+2),mem(p+3))
+        p = p+4
+    }
+    0
+}
+
+fn test_driver() {
+    let at = mem(mem(132)+2)
+    module_emit(300,0,at,1)
+    module_emit(270,symbol("main"),at,0)
+    module_emit(40,0,at,0)
+    module_emit(41,0,at,0)
+    module_emit(123,0,at,0)
+    var t = mem(138)
+    var count = 0
+    while t != 0 {
+        if mem(139) == 0 or mem(t+2) == mem(139) {
+            let a = mem(t+4)
+            module_emit(270,symbol("print"),a,1)
+            module_emit(40,0,a,0)
+            module_emit(273,mem(t+2),a,0)
+            module_emit(41,0,a,0)
+            module_emit(270,mem(t+3),a,1)
+            module_emit(40,0,a,0)
+            module_emit(41,0,a,0)
+            count = count+1
+        }
+        t = mem(t)
+    }
+    if count == 0 { fail("No matching tests. Add a named test or check the filter.") }
+    module_emit(270,symbol("print"),at,1)
+    module_emit(40,0,at,0)
+    module_emit(273,symbol("Tests passed."),at,0)
+    module_emit(41,0,at,0)
+    module_emit(125,0,at,1)
+}
+
+fn project_sources() {
+    let start = mem(2)
+    let end = mem(12)
+    if end-start >= 3 and octet(start) == 0 {
+        module_index(start,end)
+        var m = mem(131)
+        while m != 0 {
+            module_visit(m,0)
+            if mem(137) != 83 { break }
+            m = mem(m)
+        }
+        let first = alloc(mem(135)+64)
+        poke(140,first+mem(135)+56)
+        poke(136,first)
+        m = mem(133)
+        while m != 0 {
+            module_tokens(m)
+            m = mem(m+8)
+        }
+        if mem(137) == 84 { test_driver() }
+        poke(2,start)
+        poke(12,end)
+        poke(15,first)
+        poke(3,first)
+        poke(13,mem(136))
+        poke(mem(136)+2,mem(mem(132)+3))
+    } else {
+        lex()
+        if mem(144) != 0 { omit_tests() }
+    }
+    0
+}
+
+// A standalone executable never runs its user tests. Compact the token
+// buffer in place instead of allocating a second copy of the program.
+fn omit_tests() {
+    let first = mem(15)
+    let end = mem(13)
+    var next = first
+    var level = 0
+    while token() != 0 {
+        if level == 0 and word("test") and mem(mem(3)+4) == 273 {
+            advance()
+            advance()
+            if token() != 123 { fail("Start this test with '{'.") }
+            module_body()
+        } else {
+            if token() == 123 { level = level+1 }
+            if token() == 125 { level = level-1 }
+            if next != mem(3) {
+                for j in 0 until 4 { poke(next+j,mem(mem(3)+j)) }
+            }
+            next = next+4
+            advance()
+        }
+    }
+    for i in 0 until 4 { poke(next+i,mem(end+i)) }
+    poke(13,next)
+    poke(3,first)
+}

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Produce or verify SHA-256 lists in the same format on both hosts.
+set -eu
+if command -v sha256sum >/dev/null 2>&1; then
+    exec sha256sum "$@"
+fi
+exec shasum -a 256 "$@"

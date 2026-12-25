@@ -14,9 +14,9 @@ The compiler is written in Tachyon. A fresh checkout starts with a small native 
 ```
 
 1. The script copies the host seed to a fresh directory and checks its digest. On macOS it also verifies the ad hoc signature of the seed and each compiler build.
-2. It combines `compiler/*.ty` in bytewise filename order under `LC_ALL=C`. The first input byte selects the native production target.
+2. The pinned seeds accept one source file. Only for this first step, the script combines `compiler/*.ty` in bytewise filename order under `LC_ALL=C`. The first input byte selects the native production target.
 3. The seed builds stage one. Only the original Mac seed needs [compat.ty](compat.ty) appended to its input. This selects portable hashing until the new compiler can recognise the hardware instruction.
-4. Stage one builds stage two from the unmodified compiler sources. With `--verify`, stage two builds stage three. The script compares stages two and three byte for byte, including signatures, before installing stage two in `build/tachyon`.
+4. Stage one builds stage two from individual compiler modules in a shared namespace. The [project reader](../tools/project) sends a separate frame for each file. Each file has its own lexer boundaries and source locations. With `--verify`, stage two builds stage three from the same frames. The script compares stages two and three byte for byte, including signatures, and logs their hashes before installing stage two in `build/tachyon`.
 
 The launcher rebuilds when a compiler source, seed or build script is newer than the cached compiler. After deleting a module or switching to an older checkout, run `./tools/bootstrap --verify` explicitly. The bundled seeds stay pinned across source changes.
 

@@ -1,0 +1,34 @@
+// case text-pieces pass aβcd\nβc\ntrue\n\n
+fn main() {
+    let parts = ["-", "a", "β", "cd", "-"]
+    let text = join_text(parts[1 until 4])
+    print(text)
+    print(text_slice(text, 1, 4))
+    print(text == concat("aβ", "cd"))
+    print(text_slice(text, 5, 5))
+}
+
+// case text-number pass 0\n-9223372036854775808\n9223372036854775807\n
+fn main() {
+    print(text_int(0))
+    print(text_int(-9223372036854775808))
+    print(text_int(9223372036854775807))
+}
+
+// case text-empty-join pass true\n
+fn main() {
+    let parts: List[String] = []
+    join_text(parts) == ""
+}
+
+// case text-middle-of-character input_utf8
+fn main() { text_slice("aβ", 0, 2) }
+
+// case text-negative bounds
+fn main() { text_slice("abc", -1, 2) }
+
+// case text-past-end bounds
+fn main() { text_slice("abc", 0, 4) }
+
+// case text-wrong-type reject
+fn main() { join_text([1, 2]) }

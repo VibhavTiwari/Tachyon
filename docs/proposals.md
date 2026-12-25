@@ -29,17 +29,6 @@ Pass any type in and get the same type back. T stands for that type.
 fn identity[T](x: T) -> T { x }
 ```
 
-### Early return
-
-Leave a function immediately for a free item. Today, write an if with an else branch.
-
-```text
-fn fee(free: Bool) {
-    if free { return 0 }
-    20
-}
-```
-
 ### Short, unnamed functions
 
 Create a function inside an expression and save it for later use.
@@ -70,48 +59,9 @@ orders.filter(paid)
     .sum()
 ```
 
-### Pass an error to the caller
+## Proofs
 
-A question mark would extract a successful value or immediately return the error.
-
-```text
-fn adult(n: Int) -> Result[Bool, String] {
-    let age = check_age(n)?
-    Ok(age >= 18)
-}
-```
-
-## Modules and proofs
-
-These examples describe possible tools for sharing and checking code. A proof feature would need a formal verifier.
-
-### Modules and exports
-
-Group related code together. Make double visible outside its module.
-
-```text
-module prices
-pub fn double(x: Int) -> Int { x * 2 }
-```
-
-### Imports
-
-Bring functions into scope. Use a local name to avoid a clash.
-
-```text
-from prices import double
-from stats import mean as average
-```
-
-### Tests
-
-Run one example and check the answer against the expected value.
-
-```text
-test "square of three" {
-    assert square(3) == 9
-}
-```
+These ideas need a formal verifier.
 
 ### Contracts
 

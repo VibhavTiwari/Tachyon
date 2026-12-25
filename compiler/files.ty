@@ -1,0 +1,493 @@
+// Before lowering, the function-number slot in each symbol is unused.
+// Mark calls that can create text once, so the lexer need not compare
+// their spellings at every opening parenthesis.
+fn file_keywords() {
+    poke(symbol("arg")+9,-1)
+    poke(symbol("open_file")+9,-2)
+    poke(symbol("read_line")+9,-3)
+    poke(symbol("write_file")+9,-4)
+    poke(symbol("concat")+9,-5)
+    poke(symbol("text_int")+9,-6)
+    poke(symbol("text_slice")+9,-7)
+    poke(symbol("join_text")+9,-8)
+}
+
+fn file_name(id) { mem(id+9) < 0 }
+
+// Group 34 enables file I/O. 37, 38 and 39 select the argument,
+// reader and writer code independently, including in dead-code removal.
+fn file_call(id,args) {
+    let n = mem(id+9)
+    if n >= 0 { 0 }
+    else if n <= -5 { text_ops_call(id,args) }
+    else {
+        if mem(40) == 5 or mem(40) == 6 {
+            fail("File and argument calls need a macOS, Linux or Android target.")
+        }
+        require_runtime(34)
+        if n != -4 { seq_check(args,1) }
+        if n == -1 {
+            require_runtime(37)
+            need(typ(args),1)
+            native("rt_arg",args,type2(29,3,3),0)
+        } else if n == -4 {
+            require_runtime(39)
+            let count = countargs(args)
+            if count != 2 and count != 3 {
+                fail("Use write_file(path, text). To protect an input file, add its open File as a third input.")
+            }
+            need(typ(args),3)
+            need(typ(mem(args+5)),3)
+            if count == 3 {
+                need(typ(mem(mem(args+5)+5)),16)
+                native("rt_write_checked",args,type2(29,1,3),0)
+            } else { native("rt_write_file",args,type2(29,1,3),0) }
+        } else {
+            require_runtime(38)
+            require_runtime(36)
+            if n == -2 {
+                need(typ(args),3)
+                native("rt_open_file",args,type2(29,16,3),0)
+            } else {
+                need(typ(args),16)
+                native("rt_read_line",args,type2(29,3,3),0)
+            }
+        }
+    }
+}
+
+// LC_MAIN supplies argc and argv in x0 and x1. ELF starts with argc
+// on the original stack, just above the backend and runtime frames.
+fn file_startup() {
+    r_str(31,27,176)
+    if mem(37) != 0 {
+        if mem(40) != 0 {
+            let offset = runtime_frame_size() + (if mem(40) == 2 {256} else {0})
+            r_ldr(0,27,offset)
+            r_add_imm(1,27,offset+8)
+        }
+        r_str(0,27,184)
+        r_str(1,27,192)
+    }
+    0
+}
+
+fn file_argument() {
+    r_label("rt_arg")
+    r_ldr(1,27,184)
+    r_cmp(0,1)
+    r_b_cond(2,".file.argument")
+    r_add_imm(0,0,1)
+    r_cmp(0,1)
+    r_b_cond(2,".file.argument")
+    r_mov_imm(1,8)
+    r_mul(0,0,1)
+    r_ldr(3,27,192)
+    r_add(3,3,0)
+    r_ldr(3,3,0)
+    r_mov(4,3)
+    r_label(".arg.scan")
+    r_ldrb(5,4,0)
+    r_add_imm(4,4,1)
+    r_cmp(5,31)
+    r_b_cond(1,".arg.scan")
+    r_sub(4,4,3)
+    input_frame(16)
+    r_add_imm(0,4,8)
+    r_bl("rt_alloc")
+    r_str(4,0,0)
+    r_mov(1,0)
+    r_sub_imm(2,4,1)
+    r_cmp(2,31)
+    r_b_cond(0,".arg.end")
+    r_label(".arg.copy")
+    r_ldrb(5,3,0)
+    r_strb(5,1,8)
+    r_add_imm(3,3,1)
+    r_add_imm(1,1,1)
+    r_sub_imm(2,2,1)
+    r_cmp(2,31)
+    r_b_cond(1,".arg.copy")
+    r_label(".arg.end")
+    r_mov_imm(5,10)
+    r_strb(5,1,8)
+    r_sub_imm(3,4,1)
+    r_bl(".input.utf8.check")
+    r_cmp(1,31)
+    r_b_cond(1,".arg.invalid")
+    r_bl(".text.intern")
+    r_mov_imm(1,0)
+    input_leave(16)
+    r_b("rt_result_text")
+    r_label(".arg.invalid")
+    r_bl("rt_free")
+    input_leave(16)
+    r_b(".file.utf8")
+    cg_error_text(".file.argument","argument")
+    cg_error_text(".file.utf8","utf8")
+}
+
+fn file_at() { mem(40) == 1 or mem(40) == 3 or mem(40) == 4 }
+
+fn file_open(write: Bool) {
+    let flags = if not write {0} else if mem(40) == 0 {2561} else {193}
+    if file_at() {
+        r_mov(1,0)
+        r_mov_imm(0,-100)
+        r_mov_imm(2,flags)
+        r_mov_imm(3,384)
+    } else {
+        r_mov_imm(1,flags)
+        r_mov_imm(2,384)
+    }
+    host_syscall(5)
+}
+
+// Convert a length-prefixed path to a private, NUL-terminated copy.
+// Never alter interned text, and never let an embedded zero truncate it.
+// Include scratch space for a second path and a temporary file suffix.
+fn file_path() {
+    r_label(".file.path")
+    r_ldr(4,0,0)
+    r_sub_imm(4,4,1)
+    r_cmp(4,31)
+    r_b_cond(0,".file.bad_path")
+    r_mov_imm(2,if mem(40) == 0 {1024} else {4096})
+    r_cmp(4,2)
+    r_b_cond(2,".file.bad_path")
+    r_add_imm(3,0,8)
+    r_mov(1,3)
+    r_add(2,3,4)
+    r_label(".file.check")
+    r_ldrb(5,1,0)
+    r_cmp(5,31)
+    r_b_cond(0,".file.bad_path")
+    r_add_imm(1,1,1)
+    r_cmp(1,2)
+    r_b_cond(1,".file.check")
+    input_frame(16)
+    r_add(0,4,4)
+    r_add_imm(0,0,32)
+    r_bl("rt_alloc")
+    input_leave(16)
+    r_mov(1,0)
+    r_label(".file.copy")
+    r_ldrb(5,3,0)
+    r_strb(5,1,0)
+    r_add_imm(3,3,1)
+    r_add_imm(1,1,1)
+    r_cmp(3,2)
+    r_b_cond(1,".file.copy")
+    r_strb(31,1,0)
+    r_add_imm(1,1,1)
+    r_ret()
+    r_label(".file.bad_path")
+    r_mov_imm(0,0)
+    r_ret()
+    cg_error_text(".file.path_error","path")
+}
+
+// A File owns its stream buffer. Header word -24 is the layout tag,
+// -16 holds the descriptor and -8 remains available to the drop stack.
+// Destruction runs once when the final alias leaves scope.
+fn file_close_last() {
+    r_sub_imm(1,0,24)
+    r_ldr(2,1,0)
+    r_mov_imm(3,8)
+    r_cmp(2,3)
+    r_b_cond(1,".file.released")
+    r_mov(9,0)
+    r_ldr(0,1,8)
+    host_syscall(6)
+    r_mov(0,9)
+    r_label(".file.released")
+}
+
+fn file_reader() {
+    r_label("rt_open_file")
+    input_frame(32)
+    r_bl(".file.path")
+    r_cmp(0,31)
+    r_b_cond(0,".open.bad_path")
+    r_str(0,31,8)
+    r_label(".open.again")
+    r_ldr(0,31,8)
+    file_open(false)
+    r_b_cond(2,".open.error")
+    r_str(0,31,16)
+    r_ldr(0,31,8)
+    r_bl("rt_free")
+    r_mov_imm(0,4048)
+    r_bl("rt_alloc")
+    r_str(31,0,0)
+    r_str(31,0,8)
+    r_sub_imm(1,0,24)
+    r_mov_imm(2,8)
+    r_str(2,1,0)
+    r_ldr(2,31,16)
+    r_str(2,1,8)
+    r_mov_imm(1,0)
+    input_leave(32)
+    r_b("rt_result_text")
+    r_label(".open.error")
+    r_mov_imm(1,4)
+    r_cmp(0,1)
+    r_b_cond(0,".open.again")
+    r_ldr(0,31,8)
+    r_bl("rt_free")
+    input_leave(32)
+    r_b(".file.open_error")
+    r_label(".open.bad_path")
+    input_leave(32)
+    r_b(".file.path_error")
+    cg_error_text(".file.open_error","open")
+
+    // The checked line decoder has a per-stream cursor and read-ahead.
+    // Borrow this File's buffer for one synchronous read. Restore stdin
+    // on success, EOF, and every recoverable error.
+    r_label("rt_read_line")
+    input_frame(16)
+    r_ldr(1,27,168)
+    r_str(1,31,8)
+    r_str(0,27,168)
+    r_sub_imm(1,0,16)
+    r_ldr(1,1,0)
+    r_str(1,27,176)
+    r_mov_imm(0,0)
+    r_bl("rt_read_input_text")
+    r_ldr(1,31,8)
+    r_str(1,27,168)
+    r_str(31,27,176)
+    input_leave(16)
+    r_ret()
+}
+
+// st_dev is 32 bits on Darwin and 64 on Linux. The inode follows it
+// at offset 8 on all supported file ABIs.
+fn file_device() {
+    r_ldr(3,31,64)
+    if mem(40) == 0 {
+        r_mov_imm(2,4294967295)
+        r_bits(2315255808+3+3*32+2*65536) // and x3, x3, x2
+    }
+    0
+}
+
+// Refuse to replace directories, links, pipes or device nodes. The
+// stat buffer stays on the checked stack and is used only on success.
+fn file_destination() {
+    r_ldr(0,31,8)
+    if file_at() {
+        r_mov(1,0)
+        r_mov_imm(0,-100)
+        r_add_imm(2,31,64)
+        r_mov_imm(3,256)
+    } else { r_add_imm(1,31,64) }
+    host_syscall(340)
+    r_b_cond(3,".write.exists")
+    r_mov_imm(1,2)
+    r_cmp(0,1)
+    r_b_cond(1,".write.bad_mode")
+    r_b(".write.prepare")
+    r_label(".write.exists")
+    // Inspect the file-type nibble of st_mode in each little-endian ABI.
+    let offset = if mem(40) == 0 {4} else if mem(40) == 2 {24} else {16}
+    r_ldrb(2,31,65+offset)
+    r_mov_imm(3,128)
+    r_cmp(2,3)
+    r_b_cond(3,".write.bad_mode")
+    r_mov_imm(3,144)
+    r_cmp(2,3)
+    r_b_cond(2,".write.bad_mode")
+
+    // Compare the actual open input against the destination. This also
+    // catches aliases through hard links, symlinks and relative paths.
+    r_ldr(0,31,304)
+    r_cmp(0,31)
+    r_b_cond(0,".write.prepare")
+    file_device()
+    r_str(3,31,288)
+    r_ldr(3,31,72)
+    r_str(3,31,296)
+    r_sub_imm(0,0,16)
+    r_ldr(0,0,0)
+    r_add_imm(1,31,64)
+    host_syscall(339)
+    r_b_cond(2,".write.bad_mode")
+    file_device()
+    r_ldr(2,31,288)
+    r_cmp(2,3)
+    r_b_cond(1,".write.prepare")
+    r_ldr(2,31,296)
+    r_ldr(3,31,72)
+    r_cmp(2,3)
+    r_b_cond(0,".write.same_file")
+}
+
+// Place the temporary file beside its destination. Exclusive creation
+// prevents a collision from truncating another file, even after a crash.
+fn file_temporary() {
+    r_label(".write.prepare")
+    host_syscall(20)
+    r_ldr(1,31,8)
+    r_ldr(2,31,16)
+    r_label(".write.name")
+    r_ldrb(3,1,0)
+    r_cmp(3,31)
+    r_b_cond(0,".write.suffix")
+    r_strb(3,2,0)
+    r_add_imm(1,1,1)
+    r_add_imm(2,2,1)
+    r_b(".write.name")
+    r_label(".write.suffix")
+    let suffix = ".tmp."
+    for i in 0 until textlen(suffix) {
+        r_mov_imm(3,textbyte(suffix,i))
+        r_strb(3,2,i)
+    }
+    r_add_imm(2,2,textlen(suffix))
+    r_mov_imm(3,10)
+    r_label(".write.pid")
+    r_udiv(4,0,3)
+    r_msub(5,4,3,0)
+    r_add_imm(5,5,48)
+    r_strb(5,2,0)
+    r_add_imm(2,2,1)
+    r_mov(0,4)
+    r_cmp(0,31)
+    r_b_cond(1,".write.pid")
+    r_strb(31,2,0)
+    r_ldr(0,31,16)
+    file_open(true)
+    r_b_cond(2,".write.create_error")
+    r_str(0,31,32)
+}
+
+fn file_transfer() {
+    r_ldr(1,31,24)
+    r_ldr(2,1,0)
+    r_add_imm(1,1,8)
+    r_sub_imm(2,2,1)
+    r_str(2,31,56)
+    r_label(".write.next")
+    r_cmp(2,31)
+    r_b_cond(0,".write.flush")
+    r_str(1,31,40)
+    r_str(2,31,48)
+    r_label(".write.retry")
+    r_ldr(0,31,32)
+    r_ldr(1,31,40)
+    r_ldr(2,31,48)
+    r_mov_imm(3,1048576)
+    r_cmp(2,3)
+    r_b_cond(9,".write.chunk")
+    r_mov(2,3)
+    r_label(".write.chunk")
+    host_syscall(4)
+    r_b_cond(2,".write.failed")
+    r_cmp(0,31)
+    r_b_cond(0,".write.abort")
+    r_ldr(1,31,40)
+    r_ldr(2,31,48)
+    r_add(1,1,0)
+    r_sub(2,2,0)
+    r_b(".write.next")
+    r_label(".write.failed")
+    r_mov_imm(1,4)
+    r_cmp(0,1)
+    r_b_cond(0,".write.retry")
+    r_b(".write.abort")
+
+    r_label(".write.flush")
+    r_ldr(0,31,32)
+    host_syscall(95)
+    r_b_cond(2,".write.abort")
+    r_ldr(0,31,32)
+    host_syscall(6)
+    r_b_cond(2,".write.remove")
+    if file_at() {
+        r_mov_imm(0,-100)
+        r_ldr(1,31,16)
+        r_mov_imm(2,-100)
+        r_ldr(3,31,8)
+        r_mov_imm(4,0)
+    } else {
+        r_ldr(0,31,16)
+        r_ldr(1,31,8)
+    }
+    host_syscall(128)
+    r_b_cond(2,".write.rename_error")
+}
+
+fn file_cleanup_path() {
+    if file_at() {
+        r_mov_imm(0,-100)
+        r_ldr(1,31,16)
+        r_mov_imm(2,0)
+    } else { r_ldr(0,31,16) }
+    host_syscall(10)
+}
+
+fn file_dispose() {
+    r_ldr(0,31,8)
+    r_bl("rt_free")
+    input_leave(320)
+}
+
+// Stack slots hold the live paths, input string, descriptor, transfer
+// cursor and counts. Only the final rename publishes the new contents.
+fn file_writer() {
+    r_label("rt_write_file")
+    r_mov_imm(2,0)
+    r_label("rt_write_checked")
+    input_frame(320)
+    r_str(1,31,24)
+    r_str(2,31,304)
+    r_bl(".file.path")
+    r_cmp(0,31)
+    r_b_cond(0,".write.bad_path")
+    r_str(0,31,8)
+    r_str(1,31,16)
+    file_destination()
+    file_temporary()
+    file_transfer()
+    r_ldr(0,31,8)
+    r_bl("rt_free")
+    r_ldr(0,31,56)
+    input_leave(320)
+    r_b("rt_result_int")
+
+    r_label(".write.bad_path")
+    input_leave(320)
+    r_b(".file.path_error")
+    r_label(".write.same_file")
+    file_dispose()
+    r_b(".file.same_file")
+    r_label(".write.create_error")
+    file_dispose()
+    r_b(".file.create_error")
+    r_label(".write.abort")
+    r_ldr(0,31,32)
+    host_syscall(6)
+    r_label(".write.remove")
+    file_cleanup_path()
+    file_dispose()
+    r_b(".file.write_error")
+    r_label(".write.rename_error")
+    file_cleanup_path()
+    r_label(".write.bad_mode")
+    file_dispose()
+    r_b(".file.replace_error")
+    cg_error_text(".file.create_error","create")
+    cg_error_text(".file.write_error","write")
+    cg_error_text(".file.replace_error","replace")
+    cg_error_text(".file.same_file","same_file")
+}
+
+fn runtime_files() {
+    if mem(37) != 0 { file_argument() }
+    if mem(38) != 0 or mem(39) != 0 { file_path() }
+    if mem(38) != 0 { file_reader() }
+    if mem(39) != 0 { file_writer() }
+    0
+}

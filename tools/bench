@@ -1,0 +1,124 @@
+#!/bin/sh
+# Host measurements only. Exercise the launcher as well as native programs.
+set -eu
+umask 077
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+fail() { echo "$*" >&2; exit 1; }
+[ "$#" = 0 ] || fail 'Usage: ./tools/bench'
+case "$(uname -s):$(uname -m)" in
+    Darwin:arm64)
+        ./tools/test-mac --check
+        timer=darwin
+        echo "Host: $(uname -srm), $(sysctl -n machdep.cpu.brand_string)" >&2 ;;
+    Linux:x86_64)
+        ./tools/test-linux --check
+        echo "Host: $(uname -srm)" >&2
+        if [ -x /usr/bin/time ]; then timer=gnu
+        elif command -v zsh >/dev/null; then timer=zsh
+        else fail 'Install GNU time or zsh to measure elapsed time and peak memory.'; fi ;;
+    *) fail 'Use an Apple Silicon Mac or x86-64 Linux.' ;;
+esac
+./tools/bootstrap --verify
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-bench.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+work=$(CDPATH= cd "$work" && pwd -P)
+export HOME=$work/home
+mkdir "$HOME"
+echo "Timer: $timer. Files are warm. Timings include process launch." >&2
+
+# Two snapshots differ in one literal in one helper. Every helper is
+# reachable, including in an optimised build. Never use the user's cache.
+for n in 1 2; do
+    awk -v delta="$n" 'BEGIN {
+        print "fn base(n) { n + " delta " }"
+        for (i=0; i<512; i++)
+            printf "fn step%d(n) { %s(n) + %d }\n", i, (i ? "step" (i-1) : "base"), i+1
+        print "fn main() { step511(0) }"
+    }' >"$work/$n.ty"
+done
+cat >"$work/sum.ty" <<'PROGRAM'
+fn sum(n, total) {
+    if n == 0 { total } else { sum(n - 1, total + n) }
+}
+fn main() { sum(10000000, 0) }
+PROGRAM
+echo 'fn main() { fill(3, [2048, 1024]).flatten().sum() }' >"$work/tensor.ty"
+
+# Read the OS high-water mark, never the 1 GiB virtual workspace size.
+# Darwin time uses bytes, GNU time KiB, Linux zsh whole MiB.
+sample() {
+    case "$timer" in
+        darwin) /usr/bin/time -l "$@" ;;
+        gnu) /usr/bin/time -f 'sample %e %M' "$@" ;;
+        zsh) zsh -fc 'TIMEFMT="sample %*E %M"; { time "$@" }' sh "$@" ;;
+    esac >"$work/out" 2>"$work/time" || { cat "$work/time" >&2; exit 1; }
+    awk -v timer="$timer" '
+        $2 == "real" { seconds=$1 }
+        $2 == "maximum" && $3 == "resident" { memory=$1/1048576 }
+        $1 == "sample" { seconds=$2; memory=$3/(timer=="gnu" ? 1024 : 1) }
+        END {
+            if (seconds !~ /^[0-9]+([.][0-9]+)?$/ || length(memory)==0) exit 1
+            printf "%.3f %.3f\n", seconds*1000, memory
+        }
+    ' "$work/time" >>"$work/samples" || { cat "$work/time" >&2; fail "Cannot parse timer output."; }
+}
+summary() {
+    sort -n "$work/samples" >"$work/sorted"
+    # For 30 samples the median is the mean of 15 and 16. The 95th
+    # percentile by nearest rank is the 29th smallest sample.
+    awk -v mode="$mode" -v workload="$1" '
+        NR==15 || NR==16 { mid+=$1 }
+        NR==29 { p95=$1 }
+        $2>peak { peak=$2 }
+        END {
+            if (NR!=30) exit 1
+            printf "%s,%s,%d,%.2f,%.2f,%s\n", mode, workload, NR, mid/2, p95,
+                   (peak ? sprintf("%.2f", peak) : "below-resolution")
+        }
+    ' "$work/sorted"
+    : >"$work/samples"
+}
+printf 'mode,workload,samples,median_ms,p95_ms,peak_rss_mib\n'
+for mode in dev production; do
+    for n in 1 2; do
+        ./bin/tachyon "$work/$n.ty" "--$mode" -o "$work/expected$n"
+        [ "$("$work/expected$n")" = "$((131328+n))" ] || fail "Incorrect baseline result."
+    done
+    cp "$work/1.ty" "$work/sample.ty"
+    i=0
+    while [ "$i" -lt 30 ]; do
+        sample ./bin/tachyon "$work/sample.ty" "--$mode" -o "$work/clean"
+        cmp "$work/expected1" "$work/clean"
+        i=$((i+1))
+    done
+    summary clean-build
+
+    ./bin/tachyon "$work/sample.ty" "--$mode" --incremental --stats -o "$work/edit" 2>"$work/setup"
+    cmp "$work/expected1" "$work/edit"
+    i=0
+    while [ "$i" -lt 30 ]; do
+        n=$((2-i%2))
+        cp "$work/$n.ty" "$work/sample.ty"
+        sample ./bin/tachyon "$work/sample.ty" "--$mode" --incremental --stats -o "$work/edit"
+        grep -Eq '^[1-9][0-9]* functions loaded, 1 lowered' "$work/time" ||
+            { cat "$work/time" >&2; fail 'Expected only one function to need lowering.'; }
+        cmp "$work/expected$n" "$work/edit"
+        i=$((i+1))
+    done
+    summary one-function-edit
+
+    for program in sum tensor; do
+        ./bin/tachyon "$work/$program.ty" "--$mode" -o "$work/app"
+        case "$program" in sum) answer=50000005000000 ;; tensor) answer=6291456 ;; esac
+        [ "$("$work/app")" = "$answer" ] || fail "Incorrect $program result."
+        i=0
+        while [ "$i" -lt 30 ]; do
+            sample "$work/app"
+            [ "$(cat "$work/out")" = "$answer" ] || fail "Incorrect $program result."
+            i=$((i+1))
+        done
+        summary "run-$program"
+    done
+done

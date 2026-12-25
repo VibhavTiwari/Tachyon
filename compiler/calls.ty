@@ -30,7 +30,9 @@ fn systemcall(id, args, at) {
 
 fn builtin(id, args, hint, at) {
     if isname(id,"input") {
-        inputvalue(3,args)
+        inputvalue(3,args,false)
+    } else if isname(id,"read_input") {
+        inputvalue(3,args,true)
     } else if isname(id,"print") {
         seq_check(args,1)
         let t = typ(args)
@@ -49,6 +51,7 @@ fn builtin(id, args, hint, at) {
         var n = variant(id,args,hint)
         if n == 0 { n = tensorcall(id,args) }
         if n == 0 { n = collectioncall(id,args,hint) }
+        if n == 0 { n = file_call(id,args) }
         if n == 0 { n = systemcall(id,args,at) }
         n
     }

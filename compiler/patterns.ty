@@ -132,11 +132,13 @@ fn matcharm(id, t, slot, hint) {
     }
     if not accept(263) { fail("Use '=>' between this case and its result.") }
     var body = if token() == 123 { parseblock(hint) } else { expr(1, 0, hint) }
-    if hint > 0 and typ(body) > 0 { body = convert(body, hint) }
+    if hint > 0 and typ(body) > 0 and mem(body+8) == 0 { body = convert(body, hint) }
     poke(4, env)
     if tail == 0 { body } else {
         poke(tail + 5, body)
-        blockof(head, typ(body))
+        let wrapped = blockof(head, typ(body))
+        poke(wrapped+8, mem(body+8))
+        wrapped
     }
 }
 
@@ -180,10 +182,12 @@ fn matchvalue(hint) -> Int {
         // nested if or match, even if an earlier arm produced a value.
         let requested = if hint == -1 { result } else { hint }
         let body = matcharm(id, t, slot, requested)
-        if hint == -2 { result = 0 }
-        else if result < 0 { result = typ(body) }
-        else if result == 0 or typ(body) == 0 { result = 0 }
-        else { need(typ(body), result) }
+        if mem(body+8) == 0 {
+            if hint == -2 { result = 0 }
+            else if result < 0 { result = typ(body) }
+            else if result == 0 or typ(body) == 0 { result = 0 }
+            else { need(typ(body), result) }
+        }
         let entry = alloc(3)
         poke(entry, key)
         poke(entry + 1, body)
@@ -205,6 +209,8 @@ fn matchvalue(hint) -> Int {
 
     // Exhaustiveness makes the last arm unconditional. Store the subject
     // once even when the only arm is '_', to preserve side effects.
+    let exits = result < 0
+    if exits { result = if hint == -2 { 0 } else { mem(mem(7)+4) } }
     var branch = mem(arms + 1)
     arms = mem(arms + 2)
     while arms != 0 {
@@ -217,5 +223,7 @@ fn matchvalue(hint) -> Int {
         branch = ir(5, test, mem(arms + 1), branch, 0, result)
         arms = mem(arms + 2)
     }
-    blockof(linknodes(store(slot, subject), branch), result)
+    let matched = blockof(linknodes(store(slot, subject), branch), result)
+    if exits { poke(matched+8, 1) }
+    matched
 }

@@ -1,0 +1,56 @@
+module totals
+
+// Prices are whole paise. Check before multiplying or adding.
+pub fn amount(text: String) -> Result[Int, String] {
+    if textlen(text) == 0 { return Err("Enter an amount in paise.") }
+    var n = 0
+    for i in 0 until textlen(text) {
+        let digit = textbyte(text, i) - 48
+        if digit < 0 or digit > 9 { return Err("Use digits for the amount in paise.") }
+        if n > (9223372036854775807 - digit) / 10 { return Err("The amount is too large.") }
+        n = n * 10 + digit
+    }
+    Ok(n)
+}
+
+fn valid_date(date: String) -> Bool {
+    if textlen(date) != 10 { return false }
+    var number = 0
+    for i in 0 until 10 {
+        let c = textbyte(date, i)
+        if i == 4 or i == 7 {
+            if c != 45 { return false }
+        } else {
+            if c < 48 or c > 57 { return false }
+            number = number * 10 + (c - 48)
+        }
+    }
+    let year = number / 10000
+    let month = number / 100 % 100
+    let day = number % 100
+    if year == 0 or month < 1 or month > 12 or day == 0 { return false }
+    let leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    day <= days.at(month - 1)
+}
+
+pub fn paid_total(row: List[String], previous) -> Result[Int, String] {
+    if not valid_date(row.at(0)) { return Err("Use a date like 2026-12-28.") }
+    let price = amount(row.at(2))?
+    if row.at(1) == "unpaid" { return Ok(previous) }
+    if row.at(1) != "paid" { return Err("Use paid or unpaid for the status.") }
+    if previous > 9223372036854775807 - price { return Err("The daily total is too large.") }
+    Ok(previous + price)
+}
+
+test "valid dates" {
+    assert valid_date("2028-02-29")
+    assert valid_date("2027-02-29") == false
+}
+
+test "paid orders add to the daily total" {
+    match paid_total(["2026-12-28", "paid", "7500"], 12500) {
+        Ok(total) => { assert total == 20000 }
+        Err(error) => { assert error == "" }
+    }
+}

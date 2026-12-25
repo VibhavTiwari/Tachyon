@@ -13,15 +13,18 @@ To uninstall, remove the copy of `pre-push` installed by setup from this clone's
 ## What runs
 
 - The compiler rebuilds itself three times. The second and third executables must be byte-identical.
-- The [hook tests](hooks) use a local Git remote in a temporary directory to exercise successful and blocked pushes.
+- The [hook tests](hooks) use a local Git remote in a temporary directory. A broken commit must fail even if a fix is present in the working tree or index.
 - [Target tests](targets) build each output format twice, inspect headers, check literal alignment and verify iOS relocation records. Only local executables run in the native suite.
-- [Incremental tests](../tools/test-incremental) compare clean and cached builds after edits and check damaged entries, unsafe cache paths and parallel output.
+- [Incremental tests](../tools/test-incremental) compare clean and cached builds after edits and check stale, truncated and damaged entries, unsafe cache paths and parallel output.
 - [Compiler tests](internals.ty) check instruction encoding, relocations, decimal conversion and the signed Mach-O layout against fixed reference outputs.
 - Each source case runs through check-only, development and production modes. A successful check must leave no executable. All modes must reject invalid programs with the same diagnostic.
 - The suite runs valid programs in both build modes and compares standard output, standard error and exit status. The comparisons include embedded NUL bytes.
 - macOS `codesign` verifies the compiler stages, repository examples, compiler tests and the small executable those tests generate.
+- The [allocation probe](owners) builds a temporary instrumented compiler. It checks that live block counts return to baseline after 100,000 updates, 20,000 distinct lines and 3,000 success and failure paths in each build mode.
+- The [generated tests](differential) check 10,000 small programs in both modes. Run `./tests-native/differential 315` after bootstrapping to replay a single numbered case.
+- [Projects](projects), [file handling](files) and the [orders report](orders) exercise the launcher and the native runtime. The [package test](package) rebuilds a private installation, compares digests and removes it.
 
-The ownership tests check observable results. They do not count allocations. The suite does not simulate interrupted system calls or partial writes.
+Read the [safety rules](../docs/safety.md), [benchmark procedure](../docs/compiler.md#measure-performance) and [release checks](../docs/releasing.md). Benchmarks and release rehearsals run separately from ordinary pushes.
 
 ## Add a case
 

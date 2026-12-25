@@ -24,6 +24,19 @@ cd Tachyon
 
 The first build runs the [compiler included in the repository](bootstrap/README.md) to build the compiler from source. The launcher caches it in `build/tachyon`. Subsequent builds and tests work offline.
 
+## Build a project
+
+The [orders report](docs/projects.md) reads a CSV file, totals paid orders by date and reports invalid rows. Run its tests and try it in a fresh directory.
+
+```sh
+work=$(mktemp -d)
+./bin/tachyon test examples/report
+./bin/tachyon run examples/report -- examples/report/orders.csv "$work/daily.csv"
+cat "$work/daily.csv"
+```
+
+The sample total is 20,000 paise. The [first project guide](docs/projects.md) shows how to edit the program and investigate a failed test.
+
 ## Compile a program
 
 | Command | Result |
@@ -62,6 +75,7 @@ Copy the output to a machine matching its target. The [target table](docs/compil
 The [syntax guide](docs/syntax.md) pairs each program with its expected output.
 
 - [Variables and printing](docs/syntax.md#the-basics) and [reading input](docs/syntax.md#read-standard-input)
+- [Modules and tests](docs/syntax.md#projects-and-tests), [early returns and errors](docs/syntax.md#handle-bad-input-and-return-early) and [file operations](docs/files.md)
 - [Functions and types](docs/syntax.md#calls-and-types), [newlines](docs/syntax.md#newline-rules) and [loops](docs/syntax.md#loops)
 - [Collections](examples/collections.ty), [pattern matching](examples/jobs.ty) and [memory ownership](docs/syntax.md#memory-and-ownership)
 - [Tensor shapes](docs/syntax.md#tensors-and-shapes), [numeric types](docs/syntax.md#typed-tensors) and [matrix multiplication](examples/tensor.ty)

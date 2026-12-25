@@ -1,0 +1,187 @@
+#!/bin/sh
+# Exercise real host descriptors and rename, including failures after a
+# partial write. Only the private test directory is modified.
+set -eu
+umask 077
+export LC_ALL=C
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+compiler="$root/bin/tachyon"
+dir=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-files.XXXXXXXX")
+dir=$(CDPATH= cd -P "$dir" && pwd)
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$dir"
+
+# Run the guide's program exactly as printed, including argument forwarding
+# through the launcher and its process status on failure.
+awk '/^```tachyon$/ {show=1; next} /^```$/ {show=0} show' "$root/docs/files.md" >count.ty
+printf 'first\n\nlast' >'my notes.txt'
+printf '3\n' >count.expected
+
+cat >read.ty <<'TY'
+fn first(path: String) -> Result[String, String] {
+    let f = open_file(path)?
+    read_line(f)
+}
+
+fn read() -> Result[Int, String] {
+    let path = arg(0)?
+    let file = open_file(path)?
+    let alias = file
+    print(input())
+    print(textlen(read_line(file)?))
+    print(read_line(alias)?)
+    print(input())
+    print(read_line(file)?)
+    match read_line(file) {
+        Err(e) => print(e)
+        Ok(value) => print(value)
+    }
+    print(read_line(alias)?)
+    // A failed read and a successful one must both release the handle.
+    for i in 0 until 128 {
+        match first(arg(1)?) {
+            Ok(value) => print(value)
+            Err(e) => { if e != "utf8" { print(e) } }
+        }
+        let line = first(path)?
+        if textlen(line) != 4034 { print("wrong line") }
+    }
+    read_line(file)?
+    Ok(1)
+}
+
+fn main() {
+    match read() {
+        Ok(n) => print(n)
+        Err(e) => print(e)
+    }
+}
+TY
+
+cat >write.ty <<'TY'
+fn save() -> Result[Int, String] {
+    let path = arg(0)?
+    write_file(path, input())
+}
+
+fn main() {
+    match save() {
+        Ok(n) => print(n)
+        Err(e) => print(e)
+    }
+}
+TY
+
+cat >arg.ty <<'TY'
+fn show(n) {
+    match arg(n) {
+        Ok(value) => print(value)
+        Err(e) => print(e)
+    }
+}
+fn main() {
+    show(-1)
+    show(0)
+    show(1)
+    show(2)
+    show(3)
+    show(9223372036854775807)
+}
+TY
+
+cat >protected.ty <<'TY'
+fn report() -> Result[Int, String] {
+    let input_file = open_file(arg(0)?)?
+    write_file(arg(1)?, "report", input_file)
+}
+fn main() {
+    match report() {
+        Ok(n) => print(n)
+        Err(e) => print(e)
+    }
+}
+TY
+
+cat >path.ty <<'TY'
+fn main() {
+    match open_file("data file\u0000a") {
+        Ok(f) => print("opened")
+        Err(e) => print(e)
+    }
+    match write_file("report\u0000a", "new") {
+        Ok(n) => print(n)
+        Err(e) => print(e)
+    }
+}
+TY
+
+# The first byte of the three-byte euro sign ends the first 4,032-byte
+# read. Include CRLF, an empty line, malformed text and a final bare line.
+printf '%04031d\342\202\254\r\nsecond\n\n\300\nlast' 0 >'data file'
+printf '\355\240\200\n' >bad
+printf 'alpha\nbeta\n' >stdin
+printf 'alpha\n4034\nsecond\nbeta\n\nutf8\nlast\neof\n' >expected
+printf 'argument\n\nhello world\nutf8\nargument\nargument\n' >args
+printf 'path\npath\n' >paths
+printf 'first' >destination
+ln -s destination link
+ln destination hardlink
+printf 'keep' >report
+for expr in 'read_line(0)' 'read_line("data file")' 'open_file(1)' 'arg(true)' \
+            'write_file("out", "text", 3)' 'write_file("out", 2)' 'File(3)'; do
+    printf 'fn main() { %s; 0 }\n' "$expr" >reject.ty
+    if "$compiler" reject.ty --check >actual 2>err; then
+        echo "Expected invalid call to fail: $expr" >&2
+        exit 1
+    fi
+    [ -s err ]
+done
+for mode in --dev --production; do
+    "$compiler" run count.ty "$mode" -- 'my notes.txt' count.txt >actual
+    [ "$(cat actual)" = "Count saved." ]
+    cmp count.expected count.txt
+    status=0
+    "$compiler" run count.ty "$mode" -- bad count.txt >actual || status=$?
+    [ "$status" = 1 ]
+    [ "$(cat actual)" = utf8 ]
+    cmp count.expected count.txt
+    for name in read write arg path protected; do
+        "$compiler" "$name.ty" "$mode" -o "$name.app"
+    done
+    ./arg.app '' 'hello world' "$(printf '\300')" >actual
+    cmp args actual
+    printf 'keep' >report
+    ./path.app >actual
+    cmp paths actual
+    [ "$(cat report)" = keep ]
+    [ "$(./read.app nowhere)" = open ]
+    (ulimit -n 32; ./read.app 'data file' bad <stdin >actual)
+    cmp expected actual
+
+    [ "$(printf 'hello world\n' | ./write.app 'data out')" = 11 ]
+    printf 'hello world' >expected.out
+    cmp 'data out' expected.out
+    [ "$(printf '\n' | ./write.app 'data out')" = 0 ]
+    [ ! -s 'data out' ]
+    [ "$(printf 'bad\n' | ./write.app link)" = replace ]
+    [ -L link ] && [ "$(cat destination)" = first ]
+    [ "$(./protected.app destination ./destination)" = same_file ]
+    [ "$(./protected.app destination hardlink)" = same_file ]
+    [ "$(./protected.app link destination)" = same_file ]
+    [ "$(./protected.app destination link)" = replace ]
+    [ "$(cat destination)" = first ]
+    [ "$(./protected.app destination 'data out')" = 6 ]
+    [ "$(cat 'data out')" = report ]
+    [ "$(printf 'bad\n' | ./write.app .)" = replace ]
+    [ "$(printf 'bad\n' | ./write.app missing/file)" = create ]
+
+    # Hit the host's output size limit after some data has been written.
+    # Ignore SIGXFSZ so the application can handle the write error.
+    printf '%032768d\n' 0 >large
+    (trap '' XFSZ; ulimit -f 4; ./write.app report <large >actual)
+    [ "$(cat actual)" = write ]
+    [ "$(cat report)" = keep ]
+    for leftover in report.tmp.*; do [ ! -e "$leftover" ]; done
+done
+echo "File lifetime, streaming UTF-8, arguments and atomic replacement passed in both modes."

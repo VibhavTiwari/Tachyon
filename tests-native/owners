@@ -1,0 +1,141 @@
+#!/bin/sh
+# Build a private copy of the compiler that counts live heap blocks.
+# No probe, counter updates or access to the counter ship in user programs.
+set -eu
+umask 077
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) dev=d; prod=p ;;
+    Linux:x86_64) dev=x; prod=y ;;
+    *) exit 1 ;;
+esac
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-owners.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+printf '%s' "$prod" >"$tmp/source"
+
+# Reserve an extra aligned slot at the end of the runtime frame. Increment
+# after allocation succeeds, and subtract once per block entering rt_free.
+# Refuse to run if a hook point moves or disappears.
+awk '
+/^fn runtime_frame_size\(\)/ {
+    sub("fn runtime_frame_size", "fn original_size")
+    frame++
+}
+/^fn builtin\(/ {
+    print
+    print "    if isname(id, \"live_blocks\") {"
+    print "        seq_check(args,0)"
+    print "        require_runtime(28)"
+    print "        native(\"rt_live_blocks\",0,1,0)"
+    print "    } else {"
+    inside=1
+    builtin++
+    next
+}
+inside && /^}/ { inside=0; print "    }" }
+{print}
+/^    r_add_imm\(27, 31, 0\)$/ { init++; print "    r_str(31,27,original_size())" }
+/^    r_label\("rt_alloc_ready"\)$/ {
+    alloc++
+    print "    r_ldr(16,27,original_size())"
+    print "    r_add_imm(16,16,1)"
+    print "    r_str(16,27,original_size())"
+}
+/^    r_label\("rt_free"\)$/ {
+    free++
+    print "    r_ldr(16,27,original_size())"
+    print "    r_cmp(16,31)"
+    print "    r_b_cond(0,\"err_free\")"
+    print "    r_sub_imm(16,16,1)"
+    print "    r_str(16,27,original_size())"
+}
+/^    r_label\("rt_allocator_end"\)$/ {
+    observe++
+    print "    r_label(\"rt_live_blocks\")"
+    print "    r_ldr(0,27,original_size())"
+    print "    r_ret()"
+}
+END {
+    if (frame!=1 || init!=1 || alloc!=1 || free!=1 || builtin!=1 || observe!=1 || inside) {
+        print "Update the ownership probes for this runtime." >"/dev/stderr"
+        exit 1
+    }
+    print "fn runtime_frame_size() { original_size() + 16 }"
+}
+' compiler/*.ty >>"$tmp/source"
+build/tachyon <"$tmp/source" >"$tmp/compiler"
+chmod 700 "$tmp/compiler"
+
+cat >"$tmp/check.ty" <<'PROGRAM'
+fn change() {
+    var values = [0, 3]
+    print(live_blocks())
+    for i in 1 to 100000 {
+        let before = values[0 until 1]
+        values = values.update(0, i)
+        if before.first() + 1 != values.first() { quit(1) }
+        if i % 2 == 0 { continue }
+        let nested = (before, [values, values])
+        if nested[1].first().sum() != i + 3 { quit(1) }
+    }
+    print(live_blocks())
+    values.sum()
+}
+
+fn words() {
+    let word = input()
+    let table = {word: [word, word]}
+    if table.at(word).first() != word { quit(1) }
+    0
+}
+
+// The designated failures unwind from inside a partially built list.
+// On success an owned value escapes, and is dropped by the caller.
+fn part(n) -> Result[List[String], String] {
+    if n % 3 == 0 { return Err("bad") }
+    Ok(["ok", "also ok"])
+}
+
+fn nested(n) -> Result[List[List[String]], String] {
+    let rows = [["left"], part(n)?, if n % 3 == 1 { return Err("early") } else { ["right"] }]
+    Ok(rows)
+}
+
+fn check_result(n) {
+    match nested(n) {
+        Ok(rows) => { if rows.at(1).first() != "ok" { quit(1) } }
+        Err(reason) => { if reason != "early" and reason != "bad" { quit(1) } }
+    }
+    match read_input[Int]() {
+        Ok(value) => quit(1)
+        Err(message) => { if message != "eof" { quit(1) } }
+    }
+    0
+}
+
+fn main() {
+    print(live_blocks())
+    print(change())
+    print(live_blocks())
+    words()
+    print(live_blocks())
+    for i in 1 to 20000 { words() }
+    print(live_blocks())
+    for i in 1 to 3000 { check_result(i) }
+    live_blocks()
+}
+PROGRAM
+awk 'BEGIN { for (i=0; i<=20000; i++) print "word " i }' >"$tmp/in"
+# Before reading, only the list owned by change stays alive inside that
+# function. Input retains its read buffer and a weak string table.
+printf '0\n1\n1\n100003\n0\n2\n2\n2\n' >"$tmp/expected"
+for mode in "$dev" "$prod"; do
+    { printf '%s' "$mode"; cat "$tmp/check.ty"; } >"$tmp/input"
+    "$tmp/compiler" <"$tmp/input" >"$tmp/app-$mode"
+    chmod 700 "$tmp/app-$mode"
+    "$tmp/app-$mode" <"$tmp/in" >"$tmp/out"
+    diff -u "$tmp/expected" "$tmp/out"
+done
+echo "Live allocation counts returned to baseline after 100,000 updates, 20,000 distinct lines and 3,000 Result paths per mode."

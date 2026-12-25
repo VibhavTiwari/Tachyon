@@ -1,0 +1,24 @@
+module main
+from reader import report
+
+fn save() -> Result[Int, String] {
+    let source = arg(0)?
+    let destination = arg(1)?
+    if source == destination { return Err("Choose a separate output path.") }
+    let file = open_file(source)?
+    let text = report(file)?
+    write_file(destination, text, file)
+}
+
+fn main() {
+    match save() {
+        Ok(count) => print("Report saved.")
+        Err(reason) => {
+            if reason == "argument" { print("Give me an orders file and a separate report path.") }
+            else if reason == "open" { print("I couldn't open the orders file. Check the path and permissions.") }
+            else if reason == "same_file" { print("Choose a separate output path.") }
+            else { print(reason) }
+            quit(1)
+        }
+    }
+}

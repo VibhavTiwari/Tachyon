@@ -1,0 +1,231 @@
+// case recover-input pass Age? integer\n43\neof\n
+// stdin no
+// stdin 42
+fn add_one(prompt: String) -> Result[Int, String] {
+    let n = read_input[Int](prompt)?
+    Ok(n + 1)
+}
+fn main() {
+    for prompt in ["Age? ", "", ""] {
+        match add_one(prompt) {
+            Ok(n) => print(n)
+            Err(reason) => print(reason)
+        }
+    }
+}
+
+// case recover-invalid-utf8 pass utf8\nnext\neof\neof\n
+fn main() {
+    for i in 1 to 4 {
+        match read_input() {
+            Ok(line) => print(line)
+            Err(reason) => print(reason)
+        }
+    }
+}
+
+// case recover-input-text pass empty\nhello\ntrue\nfalse\nboolean\n
+// stdin empty
+// stdin hello
+// stdin true
+// stdin false
+// stdin nope
+fn main() {
+    match read_input[String]() { Ok(s) => print(s), Err(s) => print(s) }
+    print(input())
+    for i in 1 to 3 {
+        match read_input[Bool]() { Ok(b) => print(b), Err(s) => print(s) }
+    }
+}
+
+// case recover-overflow pass 127\n-128\noverflow\noverflow\noverflow\n255\noverflow\noverflow\n9223372036854775807\n-9223372036854775808\noverflow\noverflow\ninteger\n
+// stdin 127
+// stdin -128
+// stdin 128
+// stdin -129
+// stdin 333
+// stdin +255
+// stdin 256
+// stdin -1
+// stdin 9223372036854775807
+// stdin -9223372036854775808
+// stdin -9223372036854775809
+// stdin 9223372036854775808
+// stdin +
+fn main() {
+    for i in 1 to 5 {
+        match read_input[Int8]() { Ok(x) => print(x), Err(s) => print(s) }
+    }
+    for i in 1 to 3 {
+        match read_input[UInt8]() { Ok(x) => print(x), Err(s) => print(s) }
+    }
+    for i in 1 to 5 {
+        match read_input[Int]() { Ok(x) => print(x), Err(s) => print(s) }
+    }
+}
+
+// case recover-preserve-old-eof input_eof
+fn main() { read_input(); input() }
+
+// case recover-preserve-old-overflow overflow
+// stdin 11
+// stdin 9223372036854775808
+fn main() { read_input[Int](); input[Int]() }
+
+// case recover-preserve-old-boolean input_boolean
+// stdin false
+// stdin no
+fn main() { read_input[Bool](); input[Bool]() }
+
+// case recover-preserve-old-integer input_integer
+// stdin 11
+// stdin nope
+fn main() { read_input[Int](); input[Int]() }
+
+// case return-inferred pass 0\n20\n42\n
+fn fee(free: Bool) {
+    if free { return 0 }
+    20
+}
+fn main() {
+    print(fee(true))
+    print(fee(false))
+    return 42
+}
+
+// case return-unit pass ok\n
+fn emit(x) -> Unit {
+    if x == 0 { return }
+    print("ok")
+}
+fn main() { emit(0); emit(1) }
+
+// case return-both-branches pass 10\n20\n
+fn choose(b: Bool) {
+    if b { return 10 } else { return 20 }
+}
+fn main() { print(choose(true)); choose(false) }
+
+// case return-through-match pass text\nfallback\nother\n
+fn choose(n: Int) -> String {
+    let x = match n {
+        1 => { return "text" }
+        2 => true
+        _ => false
+    }
+    if x { "fallback" } else { "other" }
+}
+fn main() { print(choose(1)); print(choose(2)); choose(3) }
+
+// case return-through-conditional pass yes\nno\n
+fn name(x) -> String {
+    let small = if x < 4 { return "yes" } else { false }
+    if small { "oops" } else { "no" }
+}
+fn main() { print(name(1)); name(5) }
+
+// case return-tail-call pass 100000\n
+fn count(x, sum) {
+    if x == 0 { return sum }
+    return count(x-1, sum+1)
+}
+fn main() { count(100000, 0) }
+
+// case return-from-loops pass 3\n
+fn find(xs: List[List[Int]]) -> List[Int] {
+    for row in xs {
+        for cell in row {
+            if cell == 3 { return row }
+        }
+    }
+    [0]
+}
+fn main() { find([[1,2], [3,4]]).first() }
+
+// case propagate-text-result pass first\neof\n
+// stdin first
+fn first() -> Result[String, String] { Ok(read_input()?) }
+fn main() {
+    for i in 1 to 2 {
+        match first() { Ok(text) => print(text), Err(reason) => print(reason) }
+    }
+}
+
+// case propagate-owned-error pass 7\n2\n
+fn checked(x) -> Result[List[Int], List[Int]] {
+    if x == 0 { return Err([2,3]) }
+    Ok([x,x])
+}
+fn add(a: List[Int], b: List[Int]) { a.first() + b.first() }
+fn plus(x) -> Result[Int, List[Int]] {
+    let items = [[1,2],[3,4]]
+    Ok(add(items.first(), checked(x)?))
+}
+fn main() {
+    for i in [6,0] {
+        match plus(i) { Ok(n) => print(n), Err(xs) => print(xs.first()) }
+    }
+}
+
+// case propagate-partial-pack pass 123\n5\n
+fn read(n) -> Result[List[Int], Int] {
+    if n == 5 { return Err(n) }
+    Ok([n])
+}
+fn list(n) -> Result[List[List[Int]], Int] {
+    Ok([[1,2],read(n)?,[3,4]])
+}
+fn main() {
+    for i in 1 to 200 {
+        let val = match list(i) { Ok(xs) => xs.at(1).first(), Err(n) => n }
+        if i == 123 { print(val) }
+    }
+    match list(5) { Ok(xs) => 0, Err(n) => n }
+}
+
+// case propagate-from-argument pass 6\nbad\n
+fn parse(n) -> Result[Int, String] {
+    if n == 0 { return Err("bad") }
+    Ok(n)
+}
+fn combine(items: List[Int], n, extra) { items.first()+n+extra }
+fn answer(n) -> Result[Int, String] {
+    Ok(combine([1,2], parse(n)?, 6 / n))
+}
+fn main() {
+    for n in [3,0] {
+        match answer(n) { Ok(x) => print(x), Err(e) => print(e) }
+    }
+}
+
+// case propagate-unmatched-error-type reject
+fn main() { 0 }
+fn broken() -> Result[Int, Bool] { Ok(read_input[Int]()?) }
+
+// case propagate-outside-result reject
+fn main() { read_input[Int]()? }
+
+// case propagate-non-result reject
+fn broken() -> Result[Int, Bool] { Ok(5?) }
+fn main() { 0 }
+
+// case return-wrong-annotated-type reject
+fn main() -> Int { return false }
+
+// case return-wrong-inferred-type reject
+fn main() { if true { return 42 }; "wrong" }
+
+// case return-missing-value reject
+fn main() -> Int { return }
+
+// case return-unreachable reject
+fn main() { return 42; print(42) }
+
+// case recover-invalid-type reject
+fn main() { read_input[Float32]() }
+
+// case recover-invalid-prompt reject
+fn main() { read_input[Int](123) }
+
+// case recover-invalid-count reject
+fn main() { read_input("a","b") }

@@ -1,0 +1,92 @@
+#!/bin/sh
+# Exercise an offline install in a directory with no checkout, compiler
+# cache or network fetch. Unpack only the archive created by this test.
+set -eu
+umask 077
+export LC_ALL=C
+unset TAR_OPTIONS GZIP
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon package.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+work=$(CDPATH= cd -P "$work" && pwd)
+mkdir "$work/home" "$work/installation"
+export HOME=$work/home
+cd "$work"
+"$root/tools/package" dist
+if "$root/tools/package" dist >/dev/null 2>&1; then
+    echo "Packaging must leave an existing directory alone." >&2
+    exit 1
+fi
+(
+    cd dist
+    "$root/tools/digest" -c SHA256SUMS
+    set -- tachyon-*.tar.gz
+    [ "$#" = 1 ]
+    tar -xzf "$1" -C "$work/installation"
+    printf 'damaged' >>"$1"
+    if "$root/tools/digest" -c SHA256SUMS >/dev/null 2>&1; then
+        echo "A damaged archive passed verification." >&2
+        exit 1
+    fi
+)
+(
+    cd installation/tachyon
+    cmp MANIFEST.sha256 "$work/dist/MANIFEST.sha256"
+    ./tools/digest -c MANIFEST.sha256
+    ./tools/bootstrap --verify
+    ./tools/digest -c MANIFEST.sha256
+    if [ -x "$root/build/tachyon" ]; then cmp build/tachyon "$root/build/tachyon"; fi
+)
+installed=$work/installation/tachyon
+project=$installed/examples/report
+for mode in --dev --production; do
+    "$installed/bin/tachyon" test "$project" "$mode"
+    "$installed/bin/tachyon" run "$project" "$mode" -- "$project/orders.csv" "$work/report.csv"
+    cmp "$work/report.csv" "$project/expected.csv"
+    rm "$work/report.csv"
+done
+rm -rf "$installed"
+rmdir "$work/installation"
+[ -z "$(ls -A "$HOME")" ]
+echo "Offline package verification, report, rebuild and removal passed."
+
+# Synthetic fixtures exercise the gate locally. These are never release
+# records, and are deleted along with the temporary installation.
+revision=0000000000000000000000000000000000000000
+awk -v rev="$revision" 'BEGIN {
+    for (i=1; i<=6; i++) print "A0" i "\t" rev "\ttest"
+    for (i=1; i<=8; i++) print "B0" i "\t" rev "\ttest"
+    for (i=1; i<=9; i++) print "C0" i "\t" rev "\ttest"
+    print "limits\t" rev "\thttps://example.invalid/limits"
+}' >signoff
+{
+    printf 'revision\t%s\n' "$revision"
+    for i in 1 2 3 4; do
+        printf 'participant\tuser%s\t900\tunaided\tnone\n' "$i"
+    done
+    printf 'participant\tuser5\t950\tfailed\tpath\n'
+    printf 'retest\tpath\tpassed\tfixture\n'
+} >pilot
+"$root/tools/check-evidence" "$revision" pilot signoff
+reject() {
+    if "$root/tools/check-evidence" "$revision" "$1" "$2" >log 2>&1; then
+        echo "The release gate accepted invalid records." >&2
+        exit 1
+    fi
+}
+sed 's/user2/user1/' pilot >bad
+reject bad signoff
+sed 's/900/901/' pilot >bad
+reject bad signoff
+sed 's/passed/needed/' pilot >bad
+reject bad signoff
+sed 's/^A02/A03/' signoff >bad
+reject pilot bad
+sed '/^C09/d' signoff >bad
+reject pilot bad
+sed '/^limits/d' signoff >bad
+reject pilot bad
+sed 's/00000000/10000000/' pilot >bad
+reject bad signoff
+echo "Release record checks rejected incomplete, stale and below-threshold fixtures."

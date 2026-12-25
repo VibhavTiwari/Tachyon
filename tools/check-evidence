@@ -1,0 +1,39 @@
+#!/bin/sh
+# Check the structure and thresholds of human records. Independently
+# review the underlying evidence before any public release.
+set -eu
+export LC_ALL=C
+[ "$#" = 3 ] || { echo "Usage: ./tools/check-evidence COMMIT PILOT.tsv SIGNOFF.tsv" >&2; exit 2; }
+case "$1" in *[!0-9a-f]*) exit 2 ;; esac
+[ "${#1}" = 40 ] || exit 2
+tab=$(printf '\t')
+awk -F "$tab" -v revision="$1" '
+function bad() { invalid=1; exit 1 }
+NR==1 {
+    if (NF!=2 || $1!="revision" || $2!=revision) bad()
+    next
+}
+NR>=2 && NR<=6 {
+    if (NF!=5 || $1!="participant" || $2!~/^[A-Za-z0-9_-]+$/ || seen[$2]++ ||
+        $3!~/^[1-9][0-9]*$/ || $4!~/^(unaided|assisted|failed)$/ ||
+        $5!~/^[A-Za-z0-9_-]+$/) bad()
+    if ($4=="unaided" && $3+0<=900) passed++
+    else if ($5=="none") bad()
+    if ($5!="none" && ++issues[$5]>max_count) max_count=issues[$5]
+    next
+}
+NR==7 {
+    if (NF!=4 || $1!="retest") bad()
+    if (max_count>0) {
+        if (issues[$2]!=max_count || $3!="passed" || $4=="none" || $4!~/[^[:space:]]/) bad()
+    } else if ($2!="none" || $3!="unneeded" || $4!="none") bad()
+}
+END { if (invalid || NR!=7 || passed<4) exit 1 }
+' <"$2" || { echo "Pilot results are missing, stale, below threshold or need a retest." >&2; exit 1; }
+awk -F "$tab" -v revision="$1" '
+    NF!=3 || $2!=revision || $3!~/[^[:space:]]/ || seen[$1]++ { exit 1 }
+    $1=="limits" && $3~/^https:\/\/[^[:space:]]+$/ { next }
+    $1~/^(A0[1-6]|B0[1-8]|C0[1-9])$/ && $3!="none" { next }
+    { exit 1 }
+    END { if (NR!=24) exit 1 }
+' <"$3" || { echo "Supply evidence for A01 to C09 plus the published limits for this revision." >&2; exit 1; }

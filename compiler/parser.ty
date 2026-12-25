@@ -42,23 +42,25 @@ fn ifexpr(hint) -> Int {
     var no = 0
     var t = 0
     if accept(304) {
-        let context = if hint == -1 { typ(yes) } else { hint }
+        let context = if hint == -1 and mem(yes+8) == 0 { typ(yes) } else { hint }
         no = if token() == 303 { ifexpr(context) } else { parseblock(context) }
         if hint != -2 {
-            t = typ(yes)
-            need(typ(no),t)
+            t = if mem(yes+8) == 0 { typ(yes) } else { typ(no) }
+            if mem(no+8) == 0 { need(typ(no),t) }
         }
     } else if hint != -2 and typ(yes) != 0 {
         fail("This 'if' needs an 'else'. What should happen if the condition is false?")
     }
-    ir(5,condition,yes,no,0,t)
+    let node = ir(5,condition,yes,no,0,t)
+    if no != 0 and mem(yes+8) != 0 and mem(no+8) != 0 { poke(node+8,1) }
+    node
 }
 
 fn namedvalue(joined, hint) -> Int {
     let id = name()
     let entry = binding(id)
-    if entry == 0 and token() == 91 and (joined == 1 or not newline()) and isname(id,"input") and mem(id+3) == 0 {
-        typedinput()
+    if entry == 0 and token() == 91 and (joined == 1 or not newline()) and (isname(id,"input") or isname(id,"read_input")) and mem(id+3) == 0 {
+        typedinput(isname(id,"read_input"))
     } else if token() == 40 and (joined == 1 or not newline()) {
         callvalue(id,0,hint)
     } else if entry != 0 {
@@ -128,6 +130,17 @@ fn subscript(obj) -> Int {
     }
 }
 
+fn propagate(value) {
+    let t = typ(value)
+    if kind(t) != 29 { fail("Use '?' after a Result. This value has no error to pass on.") }
+    let f = mem(7)
+    let result = mem(f+4)
+    if kind(result) != 29 { fail("To pass an error on, give the function a Result return type or use match here.") }
+    need(mem(t+2),mem(result+2))
+    poke(f+26,1)
+    ir(24,value,0,0,0,itemtype(t))
+}
+
 fn expr(minimum,joined,hint) -> Int {
     var left = atom(joined,hint)
     while true {
@@ -139,6 +152,9 @@ fn expr(minimum,joined,hint) -> Int {
             } else { left = recordfield(left,id) }
         } else if token() == 91 and (joined == 1 or not newline()) {
             left = subscript(left)
+        } else if token() == 63 and not newline() {
+            left = propagate(left)
+            advance()
         } else { break }
     }
     while precedence(token()) >= minimum and (joined == 1 or not newline()) {

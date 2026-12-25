@@ -6,7 +6,8 @@
 // 100 frame high-water mark, 101 this function, 102 tail entry, 103 active
 // owners (a stack of slot numbers), 104 the innermost loop's labels,
 // 105 register-only frame, 106 the target-specific intrinsic table,
-// 107 the tail entry after scalar arguments have been saved.
+// 107 the tail entry after scalar arguments have been saved,
+// 108 jumps to the shared epilogue from returns and propagated errors.
 
 fn cg_immediate(reg, value) {
     // MOVZ starts the constant. MOVK replaces subsequent nonzero halves.
@@ -441,8 +442,9 @@ fn cg_pack(head, pairs, free) {
             fieldtable(head)
             cg_store(10, 9, 1)
         }
-        // A break or continue can leave some owned fields uninitialised.
-        if mem(104) != 0 {
+        // An early exit may drop a partially built pack. A missing managed
+        // field must be null, including on reused allocator pages.
+        if mem(104) != 0 or mem(mem(101)+26) != 0 {
             arg = head
             var j = 3
             while arg != 0 {
@@ -744,6 +746,37 @@ fn cg_each(n, free) {
     0
 }
 
+// The outgoing value is an independent owner in x0. Release all the
+// other live owners, including call arguments and unfinished containers.
+// The lexical stack must still describe the fall-through path.
+fn cg_return() {
+    cg_release(0, 1)
+    let item = alloc(2)
+    poke(item, emit(0))
+    poke(item + 1, mem(108))
+    poke(108, item)
+}
+
+// The tagged Err representation depends only on the error type. Move
+// that result straight to the caller, even if the success types differ.
+// A successful extraction must outlive the original Result wrapper.
+fn cg_propagate(n, free) {
+    cg_expr(mem(n + 1), free, 0)
+    cg_load(9, 0, 1)
+    cg_load(10, 9, 0)
+    cg_compare(10, 31)
+    let success = emit(0)
+    cg_return()
+    cg_when(success, pos(), 0)
+    cg_move(25, 0)
+    cg_load(0, 9, 1)
+    if cg_owned(n) { cg_call_native(rt("rt_retain")) }
+    cg_move(24, 0)
+    cg_move(0, 25)
+    cg_call_native(rt("rt_drop"))
+    cg_move(0, 24)
+}
+
 fn cg_expr(n, free, tail) -> Int {
     let op = if n == 0 { 0 } else { mem(n) }
     let a = mem(n + 1)
@@ -797,6 +830,11 @@ fn cg_expr(n, free, tail) -> Int {
         let accumulate = byte_accumulator(n)
         if accumulate >= 0 { cg_reduce(n, accumulate, free) }
         else { cg_each(n, free) }
+    } else if op == 23 {
+        cg_expr(a, free, 1)
+        if mem(105) != 0 { r_ret() } else { cg_return() }
+    } else if op == 24 {
+        cg_propagate(n, free)
     } else if n == 0 {
         cg_immediate(0, 0)
     } else {
@@ -822,8 +860,14 @@ fn cg_frame(body, locals, params, self) -> Int {
         if layout(paramtype(self, i)) >= 0 { cg_owner(i) }
         i = i + 1
     }
+    poke(108, 0)
     cg_expr(body, locals, 1)
     cg_close(0)
+    var item = mem(108)
+    while item != 0 {
+        cg_end(mem(item))
+        item = mem(item + 1)
+    }
     let frame = (mem(100) + 1) / 2 * 16
     if frame > 4080 {
         fail("This function needs too many values at once. Split it into smaller functions.")
@@ -929,6 +973,7 @@ fn cg_leaf(n, free, tail) -> Bool {
         let extra = if logical or cg_simple(c) { 0 } else { 1 }
         cg_leaf(b, free, 0) and cg_leaf(c, free + extra, if logical { tail } else { 0 })
     } else if op == 10 or op == 11 { cg_leaf(a, free, 0) }
+    else if op == 23 { cg_leaf(a, free, 1) }
     else if (op == 12 and tail == 1 and a == mem(101)) or (op == 13 and cg_intrinsic(native_target(a)) != 0) {
         var arg = b
         var i = free

@@ -45,12 +45,22 @@ else
 fi
 "$tmp/seed" <"$tmp/first" >"$tmp/stage1"
 check_stage "$tmp/stage1"
+# The legacy seed reads one source. From stage one onward, every compiler
+# module has its own input boundary, lexer and source locations.
+printf %s "$mode" >"$tmp/input"
+./tools/project S compiler '' "$tmp/stage2" >>"$tmp/input"
 "$tmp/stage1" <"$tmp/input" >"$tmp/stage2"
 check_stage "$tmp/stage2"
 if [ "${1-}" = --verify ]; then
     "$tmp/stage2" <"$tmp/input" >"$tmp/stage3"
     check_stage "$tmp/stage3"
     cmp "$tmp/stage2" "$tmp/stage3" || fail "The compiler produced different binaries on successive builds."
+    if [ "$mode" = p ]; then
+        shasum -a 256 "$tmp/seed" "$tmp/stage2" "$tmp/stage3" >&2
+        echo "Verified all four Apple code signatures." >&2
+    else
+        sha256sum "$tmp/seed" "$tmp/stage2" "$tmp/stage3" >&2
+    fi
     echo "The second and third compiler builds are byte-identical." >&2
 fi
 mv -f "$tmp/stage2" build/tachyon

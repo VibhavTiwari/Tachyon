@@ -1,0 +1,46 @@
+// case safety-integer-limit pass 9223372036854775807\n
+fn main() { let limit = 9223372036854775806; limit + 1 }
+
+// case safety-transient-overflow overflow
+fn main() { let limit = 9223372036854775807; limit + 1 - 1 }
+
+// case safety-slice-last pass 2\n7\n
+fn main() {
+    let values = [1, 2, 7]
+    print(values[1 until 3].first())
+    values.at(2)
+}
+
+// case safety-slice-too-far bounds
+fn main() { [1, 2, 7][1 until 4].sum() }
+
+// case safety-text-alias pass first\nsecond\ntrue\n
+// stdin first
+// stdin second
+fn main() {
+    var words = [input()]
+    let original = words[0 until 1]
+    words = words.update(0, input())
+    print(original.first())
+    print(words.first())
+    original.first() == "first"
+}
+
+// case safety-text-bad-surrogate reject
+fn main() { "\ud800" }
+
+// case safety-evaluate-once pass 3\n5\n7\n15\n
+fn trace(x) { print(x); x }
+fn total(x, y, z) { x + y + z }
+fn main() { trace(3).total(trace(5), trace(7)) }
+
+// case safety-stop-at-first-trap divzero 1\n
+fn trace(x) { print(x); x }
+fn total(x, y, z) { x + y + z }
+fn main() { total(trace(1), 1 / 0, trace(3)) }
+
+// case safety-skipped-effects pass true\nfalse\n
+fn main() {
+    print(true or input[Bool]())
+    false and (1 / 0 == 0)
+}

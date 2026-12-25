@@ -1,0 +1,76 @@
+#!/bin/sh
+# Exercise the documented report from a separate working directory.
+set -eu
+umask 077
+export LC_ALL=C
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+ty=$root/bin/tachyon
+project=$root/examples/report
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-orders.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$tmp"
+export HOME=$tmp
+cp "$project/orders.csv" 'orders file.csv'
+header=date,status,amount_paise
+fail_row() {
+    printf '%s\n%s\n' "$header" "$1" >bad.csv
+    echo 'Existing report' >old
+    cp old saved
+    if ./report bad.csv saved >log; then exit 1; fi
+    grep -q "^Row $2[.]" log
+    cmp old saved
+}
+for mode in --dev --production; do
+    "$ty" test "$project" "$mode"
+    "$ty" run "$project" "$mode" -- "orders file.csv" "daily report.csv"
+    cmp "$project/expected.csv" 'daily report.csv'
+    "$ty" "$project" "$mode" -o report
+    "$ty" "$project" "$mode" --incremental -o cached
+    "$ty" "$project" "$mode" --jobs 3 -o parallel
+    cmp report cached
+    cmp report parallel
+    if ./report 'orders file.csv' './orders file.csv' >log; then exit 1; fi
+    cmp "$project/orders.csv" 'orders file.csv'
+    if ./report >log; then exit 1; fi
+    grep -q 'orders file' log
+    printf '%s\r\n"2026-12-28","paid","12500"\r\n2026-12-29,unpaid,50\r\n2026-12-28,paid,7500' "$header" >quoted.csv
+    ./report quoted.csv daily.csv
+    printf 'date,paid_paise\n2026-12-28,20000\n2026-12-29,0\n' | cmp - daily.csv
+    printf '%s\n' "$header" >empty.csv
+    ./report empty.csv daily.csv
+    printf 'date,paid_paise\n' | cmp - daily.csv
+    fail_row '2026-12-28,paid,12x' 2
+    fail_row '2026-02-29,paid,12' 2
+    fail_row '2026-12-28,paid,"12' 2
+    fail_row '2026-12-28,paid,"12"3' 2
+    fail_row '2026-12-28,paid,9223372036854775808' 2
+    fail_row '2026-12-28,paid,9223372036854775807
+2026-12-28,paid,1' 3
+    fail_row '2026-12-28,pending,5' 2
+    fail_row '2026-12-28,paid' 2
+    awk -v header="$header" 'BEGIN {
+        print header
+        for (i=1;i<=10000;i++) print "2026-12-28,paid,3"
+    }' >large.csv
+    ./report large.csv daily.csv
+    printf 'date,paid_paise\n2026-12-28,30000\n' | cmp - daily.csv
+done
+# Follow the tutorial on a disposable copy. Only a real change to the
+# program and its user tests should change these results.
+cp -R "$project" tutorial
+sed 's/Report saved\./Daily report saved./' "$project/src/main.ty" >tutorial/src/main.ty
+"$ty" tutorial --production --incremental -o edited
+[ "$(./edited tutorial/orders.csv edited.csv)" = "Daily report saved." ]
+cmp tutorial/expected.csv edited.csv
+sed 's/total == 20000/total == 20001/' "$project/src/totals.ty" >tutorial/src/totals.ty
+if "$ty" test tutorial --filter 'paid orders add to the daily total' >out; then exit 1; fi
+grep -Fxq 20001 out
+grep -Fxq 20000 out
+cp "$project/src/totals.ty" tutorial/src/totals.ty
+"$ty" test tutorial --production
+printf '2026-12-28,paid,12x\n' >>tutorial/orders.csv
+if ./edited tutorial/orders.csv edited.csv >out; then exit 1; fi
+grep -q '^Row 5[.]' out
+cmp tutorial/expected.csv edited.csv
+echo "Orders report checks passed."

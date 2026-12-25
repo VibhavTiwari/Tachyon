@@ -1,0 +1,130 @@
+#!/bin/sh
+# Project graph, diagnostics, incremental builds and named user tests.
+set -eu
+export LC_ALL=C
+umask 077
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+ty=$root/bin/tachyon
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-projects.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$tmp"
+export HOME=$tmp
+mkdir -p 'test project/src'
+cd 'test project'
+echo 'entry = "app"' >Tachyon.toml
+cat >src/app.ty <<'TY'
+module app
+from left import total as l
+from right import total as r
+fn main() { l(3) + 4.r() }
+
+test "two sides" {
+    assert l(3) == 7
+    assert r(4) == 10
+}
+test "effects happen once" {
+    assert echo_value(7) == 7
+}
+fn echo_value(x) { print(x); x }
+TY
+for side in left right; do
+    if [ "$side" = left ]; then n=1; else n=2; fi
+    printf 'module %s\nfrom common import twice\nfn helper(x) { x + %d }\npub fn total(x) { helper(twice(x)) }\n' "$side" "$n" >"src/$side.ty"
+done
+echo 'module common
+pub fn twice(x) { x * 2 }' >src/common.ty
+# This file is outside the import graph and must never be parsed.
+echo 'fn broken(' >src/unused.ty
+reject() {
+    reason=$1; shift
+    if "$@" >out 2>err; then echo "Expected rejection: $reason" >&2; exit 1; fi
+    grep -Fq "$reason" err || { cat err >&2; exit 1; }
+}
+same() {
+    "$ty" . "$mode" --incremental --stats -o cached 2>log || { cat log >&2; exit 1; }
+    "$ty" . "$mode" -o clean
+    "$ty" . "$mode" --jobs 2 -o parallel
+    cmp clean cached
+    cmp clean parallel
+    [ "$(./clean)" = "$1" ]
+}
+cp src/app.ty app.saved
+cp src/common.ty common.saved
+for mode in --dev --production; do
+    same 17
+    (cd ..; "$ty" 'test project' "$mode" -o 'test project/elsewhere')
+    cmp clean elsewhere
+    "$ty" test . "$mode" >out
+    printf 'two sides\neffects happen once\n7\nTests passed.\n' >expected
+    cmp expected out
+    "$ty" test . "$mode" --filter 'two sides' >out
+    printf 'two sides\nTests passed.\n' >expected
+    cmp expected out
+    reject 'No matching tests' "$ty" test . --filter missing
+    sed 's/l(3) == 7/l(3) == 8/' app.saved >src/app.ty
+    if "$ty" test . "$mode" >out; then exit 1; fi
+    grep -Fxq 'src/app.ty:7' out
+    printf 'Expected\n8\nActual\n7\n' >expected
+    tail -n 4 out | cmp expected -
+    cp app.saved src/app.ty
+    sed 's/x \* 2/x * 3/' common.saved >src/common.ty
+    same 24
+    grep -Eq '[1-9][0-9]* functions loaded' log
+    sed 's/left import/right import/' app.saved >src/app.ty
+    same 25
+    cp app.saved src/app.ty
+    sed 's/twice(x)/twice(x: Bool)/;s/x \* 2/if x { 1 } else { 2 }/' common.saved >src/common.ty
+    reject 'src/left.ty:' "$ty" . "$mode" --incremental -o cached
+    cmp clean cached
+    rm src/common.ty
+    reject 'has no matching file' "$ty" . --incremental -o cached
+    cmp clean cached
+    cp common.saved src/common.ty
+done
+echo 'fn unused() { missing_name }' >>src/common.ty
+reject 'src/common.ty:3:15' "$ty" . --check
+grep -Fq 'missing_name' err
+grep -Fq 'let' err
+cp common.saved src/common.ty
+sed 's/left import total/left import helper/' app.saved >src/app.ty
+reject 'is not exported' "$ty" . --check
+sed 's/as r$/as l/' app.saved >src/app.ty
+reject 'already in scope' "$ty" . --check
+cp app.saved src/app.ty
+echo 'pub fn twice(x) { x }' >>src/common.ty
+reject 'already in scope' "$ty" . --check
+echo 'module common
+from left import total
+pub fn twice(x) { x }' >src/common.ty
+reject 'app -> left -> common -> left' "$ty" . --check
+echo 'module common
+pub fn twice(x) { x' >src/common.ty
+reject 'end of this file' "$ty" . --check
+cp common.saved src/common.ty
+reject 'overwrite' "$ty" . -o src/app.ty
+cmp app.saved src/app.ty
+reject 'overwrite' "$ty" . -o Tachyon.toml
+echo 'entry = "../app"' >Tachyon.toml
+reject 'Set the entry once' "$ty" . --check
+echo 'test "standalone" { assert 6 * 7 == 42 }' >standalone.ty
+"$ty" test standalone.ty | grep -Fxq 'Tests passed.'
+cat >'my examples.ty' <<'TY'
+fn main() { 17 }
+test "precedence" { assert false == true and false }
+test "relational" { assert 3 > 1 }
+TY
+[ "$("$ty" run 'my examples.ty')" = 17 ]
+for mode in --dev --production; do
+    if "$ty" test 'my examples.ty' "$mode" >out; then exit 1; fi
+    grep -Fxq 'my examples.ty:2' out
+    "$ty" test 'my examples.ty' --filter relational "$mode" | grep -Fxq 'Tests passed.'
+done
+echo 'test "not a check" { false }' >negative.ty
+reject 'assert' "$ty" test negative.ty
+echo 'fn main(x) { x } test "invalid" { assert true }' >negative.ty
+reject 'main' "$ty" test negative.ty
+echo 'entry = "app"' >Tachyon.toml
+echo 'pub fn unused() -> Bool { 1 }' >>src/common.ty
+reject 'src/common.ty:3:' "$ty" . --check
+echo 'Project and user test checks passed.'

@@ -68,6 +68,12 @@ fn inc_id(f) { mem(mem(f+8)+9) }
 fn inc_signature(f) {
     inc_word(inc_id(f))
     inc_text(mem(f+8))
+    // A different import can have the same spelling and ordinal. Include
+    // the defining module when keying both the callee and its callers.
+    if mem(137) != 0 {
+        let m = module_at(mem(mem(f+5)+2))
+        inc_text(mem(m+1))
+    }
     inc_word(mem(f+3))
     for i in 0 until mem(f+3) { inc_type(paramtype(f,i)) }
     inc_type(mem(f+4))
@@ -98,7 +104,7 @@ fn inc_node(n) -> Int {
     else if op == 5 { inc_node(a); inc_node(b); inc_node(c) }
     else if op == 6 { inc_node(a); inc_node(b) }
     else if op == 9 { inc_word(a); inc_node(b); inc_node(c) }
-    else if op == 10 or op == 11 { inc_node(a) }
+    else if op == 10 or op == 11 or op == 23 or op == 24 { inc_node(a) }
     else if op == 12 { inc_signature(a); inc_list(b) }
     else if op == 13 { inc_word(native_target(a)); inc_word(c); inc_list(b) }
     else if op == 14 { inc_text(a) }
@@ -295,6 +301,7 @@ fn incremental_lower(f) {
         let key = mem(1)
         inc_signature(f)
         inc_word(mem(f+2))
+        inc_word(mem(f+26))
         inc_node(mem(f+1))
         let n = mem(1)-key
         let prev = mem(mem(123)+inc_id(f))

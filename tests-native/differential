@@ -1,0 +1,130 @@
+#!/bin/sh
+# Generate independent, reproducible compiler inputs. Each valid program
+# has a result or a trap calculated separately from the Tachyon compiler.
+set -eu
+umask 077
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+compiler=$PWD/build/tachyon
+[ -x "$compiler" ] || { echo "Run ./tools/bootstrap --verify first." >&2; exit 1; }
+case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) dev=d; prod=p ;;
+    Linux:x86_64) dev=x; prod=y ;;
+    *) echo "Run these tests on an Apple Silicon Mac or x86-64 Linux." >&2; exit 1 ;;
+esac
+first=1
+last=10000
+workers=4
+if [ "$#" -gt 0 ]; then
+    case "$1" in ''|0*|*[!0-9]*) exit 2 ;; esac
+    [ "$#" = 1 ] && [ "$1" -le "$last" ] || exit 2
+    first=$1
+    last=$1
+    workers=1
+fi
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-parity.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+# Bound accidental infinite loops in each child. The compiler and the
+# generated programs normally need only milliseconds of CPU time.
+ulimit -t 120
+awk -v first="$first" -v last="$last" -v workers="$workers" -v work="$work" '
+function emit(source, expected, kind) {
+    print i "\t" (kind == "" ? "pass" : kind) "\t" expected "\t" source > path
+}
+function main(expr, expected, kind) {
+    emit("fn main() { " expr " }", expected, kind)
+}
+BEGIN {
+    for (i=first; i<=last; i++) {
+        path = work "/group-" ((i-first)%workers)
+        a = i
+        b = 1 + i*19%97
+        c = 1 + i*7%43
+        k = i%20
+        if (k == 0) main("(" a " - " b ") * " c, (a-b)*c)
+        if (k == 1) main("let x = -" a "; x / " b " + x % " b, int(-a/b) + (-a-int(-a/b)*b))
+        if (k == 2) main("if " a " % " b " < " c " { " a " } else { -" a " }", a%b < c ? a : -a)
+        if (k == 3) main("var s = " a "; for n in 1 to " b " { s = s + n }; s", a + b*(b+1)/2)
+        if (k == 4) emit("fn f(x,y) { x * 2 + y } fn main() { " a ".f(" b ").f(" c ") }", 4*a+2*b+c)
+        if (k == 5) main("let v = [" a ", " b ", " c "]; v[1 until 3].sum()", b+c)
+        if (k == 6) main("var xs = [" a ", " b "]; let old = xs; xs = xs.update(0, " c "); old.sum() + xs.sum()", a+2*b+c)
+        if (k == 7) main("let x = false and (1 / 0 == " a "); (" a " == " a ") or x", "true")
+        if (k == 8) main("let x = " a "; if true { x - " b " } else { 1 / 0 }", a-b)
+        if (k == 9) main("let bytes1 = bytes([" b ", " c "]); bytes1.sum() + " a, a+b+c)
+        if (k == 10) main("var x = " a "; let y = x + if true { x = " b "; x } else { 0 }; y", a+b)
+        if (k == 11) main("let t = (" a ", [" b ", " c "]); t[0] + t[1].first()", a+b)
+        if (k == 12) main("let t = {" a ": " b "}; t.get_or(" a ", " c ")", b)
+        if (k == 13) emit("fn step(x) { x + " c " } fn main() { [" a ", " b "].map(step).sum() }", a+b+2*c)
+        if (k == 14) main("if " b " < " c " { 9223372036854775807 - " a " } else { " a " }; " a, a)
+        if (k == 15) main("let a = " a "; a / (a - a)", "-", "divzero")
+        if (k == 16) main("let a = " a "; 9223372036854775807 + a - a", "-", "overflow")
+        if (k == 17) main("let a = [" a "]; a.at(" b ")", "-", "bounds")
+        if (k == 18) main("let n = " a "; n + absent_" a, "absent_" a, "reject")
+        if (k == 19) emit("fn unused() { " a " + true } fn main() { 0 }", a, "reject")
+    }
+}
+' </dev/null
+tab=$(printf '\t')
+while IFS="$tab" read -r name message; do
+    printf '%s\n' "$message" >"$work/trap-$name"
+done <tests-native/traps.tsv
+
+check_group() (
+    directory=$work/run-$1
+    mkdir "$directory"
+    cd "$directory"
+    fail() {
+        printf '%s\n' "Failure in $mode mode. $1" "$source" "Reproduce with ./tests-native/differential $id" >&2
+        cat "$mode.err" >&2
+        exit 1
+    }
+    count=0
+    while IFS="$tab" read -r id kind expected source; do
+        if [ "$kind" = pass ]; then printf '%s\n' "$expected" >want; fi
+        for mode in dev production; do
+            code=$dev
+            if [ "$mode" = production ]; then code=$prod; fi
+            printf '%s%s\n' "$code" "$source" >input
+            # Use a fresh inode for signed images on macOS.
+            image=program-$id-$mode
+            rc=0
+            "$compiler" <input >"$image" 2>"$mode.err" || rc=$?
+            if [ "$kind" = reject ]; then
+                [ "$rc" = 1 ] && [ ! -s "$image" ] && grep -Fq "$expected" "$mode.err" ||
+                    fail "Expected an error pointing to $expected, got status $rc."
+                if [ "$mode" = production ]; then
+                    cmp -s dev.err production.err || fail "Compiler diagnostics differ."
+                fi
+                continue
+            fi
+            [ "$rc" = 0 ] && [ -s "$image" ] && [ ! -s "$mode.err" ] ||
+                fail "Compilation failed with status $rc."
+            chmod 700 "$image"
+            "./$image" </dev/null >out 2>"$mode.err" || rc=$?
+            if [ "$kind" = pass ]; then
+                [ "$rc" = 0 ] && [ ! -s "$mode.err" ] && cmp -s want out ||
+                    fail "Expected $expected, got $(cat out) with status $rc."
+            else
+                [ "$rc" = 1 ] && [ ! -s out ] && cmp -s "$work/trap-$kind" "$mode.err" ||
+                    fail "Expected $kind, got status $rc."
+            fi
+        done
+        count=$((count+1))
+        if [ $((count%50)) = 0 ]; then rm -f program-*; fi
+    done <"$work/group-$1"
+    echo "$count" >"$work/done-$1"
+)
+pids=
+i=0
+while [ "$i" -lt "$workers" ]; do
+    check_group "$i" &
+    pids="$pids $!"
+    i=$((i+1))
+done
+result=0
+for pid in $pids; do wait "$pid" || result=1; done
+[ "$result" = 0 ] || exit 1
+total=$(awk '{ total += $1 } END { print total }' "$work"/done-*)
+[ "$total" = "$((last-first+1))" ]
+echo "Both modes matched the expected results and diagnostics on $total generated programs."

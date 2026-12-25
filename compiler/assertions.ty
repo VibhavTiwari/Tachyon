@@ -1,0 +1,68 @@
+// Assertions are expanded into regular typed IR. Evaluate each operand once,
+// keep both values alive until reporting finishes, then close the scope.
+fn assertion_site(offset) {
+    let m = module_at(offset)
+    let id = mem(m+1)
+    let n = mem(id+2)
+    let start = alloc((n+40)/8)*8
+    let suffix = ".ty:"
+    let prefix = if mem(142) == 1 { 0 } else { 4 }
+    for i in 0 until prefix { setbyte(start+i,textbyte("src/",i)) }
+    for i in 0 until 4 { setbyte(start+n+prefix+i,textbyte(suffix,i)) }
+    for i in 0 until n { setbyte(start+prefix+i,octet(mem(id+1)+i)) }
+    var line = 1
+    for i in mem(m+2) until offset { if octet(i) == 10 { line = line+1 } }
+    var power = 1
+    while power <= line/10 { power = power*10 }
+    var dest = start+n+prefix+4
+    while power > 0 {
+        setbyte(dest,48+line/power%10)
+        power = power/10
+        dest = dest+1
+    }
+    intern(start,dest-start)
+}
+
+fn assertion_print(value) {
+    builtin(symbol("print"),value,-1,mem(3))
+}
+fn project_assertion() -> Int {
+    let at = mem(mem(3)+2)
+    advance()
+    // Parse the whole condition first. Splitting at the first == would
+    // change the meaning of expressions such as a == b and ready.
+    let condition = expr(1,0,-1)
+    need(typ(condition),2)
+    var left = condition
+    var right = truth(true)
+    if mem(condition) == 9 and mem(condition+1) == 256 {
+        left = mem(condition+2)
+        right = mem(condition+3)
+    } else if mem(condition) == 13 and (isname(mem(condition+1),"rt_text_equal") or isname(mem(condition+1),"rt_num_eq")) {
+        left = mem(condition+2)
+        right = mem(left+5)
+        poke(left+5,0)
+        poke(right+5,0)
+    }
+    let t = typ(left)
+    if t == 0 or t > 14 { fail("Compare two numbers, strings or booleans with 'assert actual == expected'.") }
+    let actual = freshslot()
+    let expected = freshslot()
+    let head = store(actual,left)
+    let second = store(expected,right)
+    linknodes(head,second)
+    let test = binary(257,local(actual,t),local(expected,t))
+    let message = assertion_print(textliteral(assertion_site(at)))
+    let label = assertion_print(textliteral(symbol("Expected")))
+    let result = assertion_print(local(expected,t))
+    let got = assertion_print(textliteral(symbol("Actual")))
+    let observed = assertion_print(local(actual,t))
+    linknodes(message,label)
+    linknodes(label,result)
+    linknodes(result,got)
+    linknodes(got,observed)
+    require_runtime(29)
+    linknodes(observed,native("rt_quit",num(1),0,0))
+    linknodes(second,ir(5,test,blockof(message,0),0,0,0))
+    blockof(head,0)
+}

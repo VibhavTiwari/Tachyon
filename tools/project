@@ -1,0 +1,58 @@
+#!/bin/sh
+# A module frame carries a byte count and a name, then one exact source file.
+# Paths and manifests are data. No project file is evaluated as shell code.
+set -eu
+export LC_ALL=C
+fail() { echo "$*" >&2; exit 1; }
+[ "$#" = 4 ] || fail "Expected a format, input, test filter and output path."
+format=$1
+project=$2
+filter=$3
+output=$4
+check_source() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -r "$1" ] || fail "Expected a readable, regular file at $1."
+    [ ! "$1" -ef "$output" ] || fail "Choose a different output. This would overwrite $1."
+}
+frame() {
+    check_source "$1"
+    id=${1##*/}
+    id=${id%.ty}
+    if [ "$format" != U ]; then
+        case "$id" in ''|[0-9]*|*[!A-Za-z_0-9]*) fail "Use a module name like prices.ty for $1." ;; esac
+    else
+        case "$1" in *.ty) ;; *) fail "Give the test file a .ty extension." ;; esac
+    fi
+    size=$(wc -c <"$1")
+    [ "$size" -le 33554432 ] || fail "$1 exceeds the compiler's single-file workspace budget."
+    printf '%010d%s\n' "$size" "$id"
+    cat <"$1"
+    printf '\000\000'
+}
+case "$filter" in *'
+'*) fail "Use a single line for a test name." ;; esac
+printf '\000%s%s\n' "$format" "$filter"
+if [ "$format" = S ]; then
+    for path in "$project"/*.ty; do frame "$path"; done
+elif [ -f "$project" ]; then
+    frame "$project"
+else
+    manifest=$project/Tachyon.toml
+    check_source "$manifest"
+    entry=$(awk '
+        /^[[:space:]]*(#.*)?$/ {next}
+        /^[[:space:]]*entry[[:space:]]*=[[:space:]]*"[a-zA-Z_][a-zA-Z0-9_]*"[[:space:]]*$/ {
+            if (++seen != 1) exit 1
+            split($0, names, "\"")
+            print names[2]
+            next
+        }
+        {exit 1}
+        END {if (seen != 1) exit 1}
+    ' <"$manifest") || fail "Set the entry once in $manifest, for example entry = \"main\"."
+    src=$project/src
+    [ -d "$src" ] && [ ! -L "$src" ] || fail "Add a src directory beside $manifest."
+    frame "$src/$entry.ty"
+    for path in "$src"/*.ty; do
+        if [ "$path" != "$src/$entry.ty" ]; then frame "$path"; fi
+    done
+fi

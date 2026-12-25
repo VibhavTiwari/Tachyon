@@ -2,7 +2,7 @@
 // Registers x23 and x26 hold the bounds and base of a checked word workspace.
 // x27 and x28 hold the heap metadata and the stack limit.
 
-fn runtime_frame_size() { if mem(41) == 1 {176} else {160} }
+fn runtime_frame_size() { if mem(34) != 0 {208} else if mem(41) == 1 {176} else {160} }
 
 fn runtime_base_0() {
 
@@ -14,6 +14,7 @@ fn runtime_base_0() {
     }
     r_sub_imm(31, 31, runtime_frame_size())
     r_add_imm(27, 31, 0)
+    if mem(34) != 0 { file_startup() }
     if mem(41) == 1 {
         r_str(31, 27, 160)
         r_str(31, 27, 168)
@@ -216,6 +217,7 @@ fn runtime_base_1() {
     r_ret()
 
     r_label("rt_free")
+    if mem(38) != 0 { file_close_last() }
     if mem(41) == 1 { input_unlink() }
     r_sub_imm(0, 0, 48)
     r_ldr(2, 0, 0)
@@ -594,6 +596,11 @@ fn runtime_drop_3() {
         r_mov_imm(5, 7)
         r_cmp(2, 5)
         r_b_cond(0, ".drop.done")
+        if mem(34) != 0 {
+            r_mov_imm(5, 8)
+            r_cmp(2, 5)
+            r_b_cond(0, ".drop.done")
+        }
         input_map_walk(".drop.run")
     }
     r_mov_imm(5, 3)
@@ -3348,7 +3355,7 @@ fn runtime() {
         if mem(11) != 112 or mem(f+6) == 3 { groups = bor(groups,mem(f+25)) }
         f = mem(f+7)
     }
-    for i in 0 until 6 {
+    for i in 0 until 12 {
         if band(groups,shl(1,i)) != 0 { poke(28+i,1) }
     }
     if mem(41) == 1 { poke(28,1) }
@@ -3384,5 +3391,7 @@ fn runtime() {
     if mem(29) != 0 { runtime_system_19() }
     if mem(33) != 0 { runtime_sha() }
     if mem(41) == 1 { runtime_input() }
+    if mem(34) != 0 { runtime_files() }
+    if mem(35) != 0 { runtime_text_ops() }
     r_resolve()
 }

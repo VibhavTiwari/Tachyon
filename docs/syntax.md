@@ -1,6 +1,6 @@
 # Tachyon syntax guide
 
-Start with [the basics](#the-basics) and [standard input](#read-standard-input), or jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors), [tensor arithmetic](#tensor-arithmetic) or [building tools](#building-tools-in-tachyon).
+Start with [projects and tests](#projects-and-tests), [the basics](#the-basics) and [standard input](#read-standard-input), or jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors), [tensor arithmetic](#tensor-arithmetic) or [building tools](#building-tools-in-tachyon).
 
 Each runnable example is a complete program. Save it as `demo.ty`. On an Apple Silicon Mac or x86-64 Linux, run these commands from the repository root.
 
@@ -20,12 +20,63 @@ The first command checks the source. The second builds and runs a temporary prog
 | `--dev` | Build in development mode, the default |
 | `--production` | Use the Vulcan optimiser |
 | `--stats` | Show the function count and output size, or report a cache hit |
-| `--incremental` | Reuse unchanged functions across builds of the same file |
+| `--incremental` | Reuse unchanged functions across builds of a file or project |
 | `--jobs 4` | Split function code generation among four workers and enable caching |
 | `--list-targets` | List the output targets |
 | `--target linux-riscv64` | Build a program for a RISC-V Linux machine |
 
 For example, `./bin/tachyon demo.ty --target windows-x86_64 --production -o demo.exe` creates a Windows executable. Use `run` for the local machine only. See the [target table](compiler.md#platform-support) and [build costs](compiler.md#incremental-and-parallel-builds). [Language proposals](proposals.md) are separate from supported syntax.
+
+## Projects and tests
+
+### Split a program across files
+
+Pass the project directory to the compiler. A [working example](projects.md) includes the complete project and a step-by-step tutorial.
+
+| File | Contents |
+| --- | --- |
+| `Tachyon.toml` | `entry = "main"` |
+| `src/prices.ty` | `module prices` followed on a new line by `pub fn double(n) { n * 2 }` |
+| `src/main.ty` | The entry module below |
+
+```text
+module main
+from prices import double as twice
+
+fn main() { 21.twice() }
+
+test "two tickets" {
+    assert twice(21) == 42
+}
+```
+
+The import makes `double` available as `twice`. You can also write `from prices import double` and call `double(21)`. A function stays private unless you put `pub` before `fn`. Give each imported module the same name as its file. Keep `main`, records and enums in the entry file. This version exports functions only. An import cycle is an error.
+
+### Run a named test
+
+```sh
+./bin/tachyon test examples/report
+./bin/tachyon test examples/report --production --filter "valid dates"
+```
+
+Tests have access to private functions in their own module. `assert` checks a yes-or-no expression. An equality check evaluates each side once and prints the expected and actual values on failure. The first failure stops the test program with a nonzero exit code. Use a different name for each test in a file. The filter matches the complete name.
+
+A standalone file can also contain tests. Save this as `demo.ty`. Running it prints 9. The command `./bin/tachyon test demo.ty` runs its test instead. With no path, `./bin/tachyon test` runs the compiler's own suite.
+
+```tachyon
+fn square(x) { x * x }
+fn main() { square(3) }
+
+test "square of three" {
+    assert square(3) == 9
+}
+```
+
+**Output**
+
+```text
+9
+```
 
 ## Two ways to call a function
 
@@ -186,6 +237,78 @@ Play again? true
 ```
 
 `input[Int]()` accepts a decimal whole number with an optional `+` or `-`. Other integer types work too. For example, `input[UInt8]()` accepts 0 through 255. `input[Bool]()` accepts `true` or `false`. Both ignore spaces and tabs at the ends. A wrong format or an out-of-range number stops the program and explains the problem. Reading a floating-point number directly is unsupported.
+
+### Handle bad input and return early
+
+Use `read_input()` for text or `read_input[Int]()` for whole numbers when you want to handle a problem yourself. The call returns a `Result`. An `Ok` holds the value. An `Err` holds the reason.
+
+```tachyon
+fn next_age() -> Result[Int, String] {
+    let age = read_input[Int]()?
+    if age < 0 { return Err("Age cannot be negative.") }
+    Ok(age + 1)
+}
+
+fn main() {
+    for attempt in 1 to 3 {
+        match next_age() {
+            Ok(n) => print(n)
+            Err(reason) => print(reason)
+        }
+    }
+}
+```
+
+**Input**
+
+```text
+oops
+-3
+29
+```
+
+**Output**
+
+```text
+integer
+Age cannot be negative.
+30
+```
+
+The `?` takes the value from `Ok`. With `Err`, it returns the error immediately. Give the enclosing function a `Result` return type with the same error type. `return value` leaves the function at that line. A bare `return` leaves a function with no result. The compiler releases owned temporaries on both paths.
+
+Both readers accept the same prompt and input types. The recoverable reader reports `integer`, `boolean`, `overflow`, `utf8`, `read` or `eof`. A blank line is valid text. End of file is a separate result.
+
+### Build text
+
+```tachyon
+fn main() {
+    let label = concat("Total ", text_int(20000))
+    print(label)
+    print(text_slice(label, 6, 11))
+    join_text(["tea", ", ", "coffee"])
+}
+```
+
+**Output**
+
+```text
+Total 20000
+20000
+tea, coffee
+```
+
+`text_int` converts an Int to decimal text. `concat` combines two strings. `join_text` combines a list or slice of strings in one allocation for the output. `text_slice` takes a start byte and an exclusive end byte. Both must fall on UTF-8 character boundaries. Invalid offsets stop the program.
+
+### Arguments and files
+
+```sh
+./bin/tachyon run examples/report -- examples/report/orders.csv daily.csv
+```
+
+Here `arg(0)` returns the orders path and `arg(1)` returns the report path. Open the input with `open_file(path)`. Read one line at a time with `read_line(file)`. Use `write_file(output, text, file)` to guard against overwriting the open input. Each operation returns a `Result`. The last owner closes the file, including on an early return.
+
+See [arguments and files](files.md) for a complete program, error codes and limits. These calls support macOS, Linux and Android command-line targets. The Windows and iOS targets reject file and argument calls.
 
 ### Read raw bytes
 

@@ -1,0 +1,54 @@
+module csv
+
+// One physical line per record. A quote inside a quoted field is doubled.
+// Keep runs of unescaped text together so a long plain field needs one copy.
+pub fn fields(line: String) -> Result[List[String], String] {
+    var values: List[String] = []
+    let size = textlen(line)
+    var i = 0
+    while true {
+        var value = ""
+        if textbyte(line, i) == 34 {
+            var pieces: List[String] = []
+            i = i + 1
+            var start = i
+            while true {
+                if i == size { return Err("Close the quoted field.") }
+                if textbyte(line, i) == 34 {
+                    if textbyte(line, i + 1) != 34 {
+                        value = join_text(pieces.push(text_slice(line, start, i)))
+                        i = i + 1
+                        break
+                    }
+                    pieces = pieces.push(text_slice(line, start, i + 1))
+                    i = i + 2
+                    start = i
+                } else { i = i + 1 }
+            }
+            if i < size and textbyte(line, i) != 44 { return Err("Use a comma after a quoted field.") }
+        } else {
+            let start = i
+            while i < size and textbyte(line, i) != 44 {
+                if textbyte(line, i) == 34 { return Err("Put quotes around the whole field.") }
+                i = i + 1
+            }
+            value = text_slice(line, start, i)
+        }
+        values = values.push(value)
+        if i == size { break }
+        i = i + 1
+    }
+    Ok(values)
+}
+
+test "quoted commas and double quotes" {
+    match fields("\"tea, coffee\",\"say \"\"hi\"\"\",") {
+        Ok(row) => {
+            assert row.len() == 3
+            assert row.at(0) == "tea, coffee"
+            assert row.at(1) == "say \"hi\""
+            assert row.at(2) == ""
+        }
+        Err(error) => { assert error == "" }
+    }
+}

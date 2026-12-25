@@ -89,7 +89,10 @@ load_entry() {
             exit 0
         fi
     fi
-    tail -c +14 "$work/out" | head -c "$words" >"$work/previous"
+    # Limit the producer. Cutting the consumer off early sends SIGPIPE
+    # to tail on a large image and can emit a spurious build diagnostic.
+    head -c "$((words+13))" <"$work/out" | tail -c +14 >"$work/previous" || return 1
+    [ "$(size "$work/previous")" = "$words" ]
 }
 load_entry || : >"$work/previous"
 

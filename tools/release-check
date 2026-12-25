@@ -1,0 +1,79 @@
+#!/bin/sh
+# Check release records from both native hosts. Never execute evidence or
+# upload a build. Use evidence collected from machines you trust.
+set -eu
+umask 077
+export LC_ALL=C
+unset TAR_OPTIONS GZIP
+fail() { echo "$*" >&2; exit 1; }
+[ "$#" = 5 ] || fail "Usage: ./tools/release-check TAG MAC_DIR LINUX_DIR PILOT.tsv SIGNOFF.tsv"
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+git check-ref-format "refs/tags/$1" || fail "Use a tag name."
+commit=$(git -C "$root" rev-parse --verify "refs/tags/$1^{commit}") || fail "The candidate must have a local tag."
+"$root/tools/check-evidence" "$commit" "$4" "$5"
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-evidence.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+work=$(CDPATH= cd -P "$work" && pwd)
+parent=$(awk -F '\t' 'NR==1 { print $2 }' "$2/revision.tsv")
+case "$parent" in *[!a-f0-9]*|'') fail "Invalid prior commit." ;; esac
+[ "${#parent}" = 40 ] && [ "$parent" != "$commit" ] &&
+    git -C "$root" merge-base --is-ancestor "$parent" "$commit" ||
+    fail "Rehearse rollback to an earlier commit in this candidate's history."
+
+host_checks() (
+    cd "$1"
+    host=$2
+    archive=dist/tachyon-$host.tar.gz
+    printf '%s\t%s\t%s\n' "$commit" "$parent" "$host" >"$work/expected"
+    cmp "$work/expected" revision.tsv
+    # Never use an input manifest to choose which local paths to read.
+    "$root/tools/digest" revision.tsv tests.log benchmark.csv benchmark.log \
+        rollback.log package.log dist/MANIFEST.sha256 dist/SHA256SUMS "$archive" >"$work/expected"
+    cmp "$work/expected" results.sha256
+    (cd dist && "$root/tools/digest" "tachyon-$host.tar.gz") >"$work/expected"
+    cmp "$work/expected" dist/SHA256SUMS
+    # Examine only the named archive members, without installing or
+    # running any binary from the evidence directory.
+    tar -xzOf "$archive" tachyon/build/tachyon >"$work/compiled"
+    [ -s "$work/compiled" ]
+    compiler=$("$root/tools/digest" <"$work/compiled")
+    printf '%s  build/tachyon\n' "${compiler%% *}" >"$work/expected"
+    for seed in tachyon-arm64 tachyon-linux-x86_64; do
+        file=bootstrap/$seed
+        tar -xzOf "$archive" "tachyon/$file" >"$work/seed"
+        git -C "$root" show "$commit:$file" >"$work/tagged"
+        cmp "$work/seed" "$work/tagged"
+        digest=$("$root/tools/digest" <"$work/seed")
+        printf '%s  %s\n' "${digest%% *}" "$file" >>"$work/expected"
+    done
+    cmp "$work/expected" dist/MANIFEST.sha256
+    grep -Fq "${compiler%% *}" tests.log
+    case "$host" in
+        macos-arm64)
+            grep -Eq '^Native test host: Darwin .*arm64, Apple M5' tests.log
+            grep -Fq 'Apple signature checks passed' tests.log ;;
+        linux-x86_64) grep -Eq '^Native test host: Linux .*x86_64' tests.log ;;
+    esac
+    for mode in check dev production; do
+        awk -v mode="$mode" '$1=="Passed" && $2+0>=829 && $3=="source" && $6==mode { ok=1 }
+            END { if (!ok) exit 1 }' tests.log
+    done
+    grep -Fq 'on 10000 generated programs.' tests.log
+    grep -Fq 'Offline package verification, report, rebuild and removal passed.' tests.log
+    grep -Fq 'Rollback restored the prior compiler and a byte-identical application.' rollback.log
+    awk -F, -v host="$host" '
+        NR==1 { if ($0!="mode,workload,samples,median_ms,p95_ms,peak_rss_mib") exit 1; next }
+        NF!=6 || $1!~/^(dev|production)$/ || $2!~/^(clean-build|one-function-edit|run-sum|run-tensor)$/ ||
+        seen[$1,$2]++ || $3!=30 || $4!~/^[0-9]+[.][0-9]+$/ || $5!~/^[0-9]+[.][0-9]+$/ ||
+        $4+0>$5+0 { exit 1 }
+        host=="linux-x86_64" && $2=="run-sum" && $6=="below-resolution" { next }
+        $6!~/^[0-9]+[.][0-9]+$/ || $6+0<=0 { exit 1 }
+        END { if (NR!=9) exit 1 }
+    ' benchmark.csv
+)
+# Keep these standalone. A subshell used as an if-condition would suppress
+# errexit on intermediate failures in some POSIX shells.
+host_checks "$2" macos-arm64
+host_checks "$3" linux-x86_64
+echo "Release records match $commit. Review the underlying evidence before publishing."

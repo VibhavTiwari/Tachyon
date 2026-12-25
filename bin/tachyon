@@ -5,7 +5,8 @@ export LC_ALL=C
 root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
 usage() {
     echo "Usage: tachyon SOURCE.ty [-o OUTPUT] [--target TARGET] [--dev | --production | --check]"
-    echo "       tachyon run SOURCE.ty [--dev | --production]"
+    echo "       tachyon run SOURCE.ty|PROJECT [--dev | --production] [-- ARGS...]"
+    echo "       tachyon test PROJECT [--filter NAME] [--dev | --production]"
     echo "       tachyon test [--check]"
     echo "       tachyon --list-targets"
     echo "Build options: --stats, --incremental, --jobs N (1 to 16)"
@@ -25,11 +26,18 @@ case "$(uname -s):$(uname -m)" in
     *) fail "Run the compiler on Apple Silicon macOS or x86-64 Linux. Use --target to build for another system." ;;
 esac
 run=no
+testing=no
+filter=
 case "${1-}" in
     test)
         shift
-        if [ "$host" = macos-arm64 ]; then exec "$root/tools/test-mac" "$@"; fi
-        exec "$root/tools/test-linux" "$@" ;;
+        case "${1-}" in
+            ''|--check)
+                if [ "$host" = macos-arm64 ]; then exec "$root/tools/test-mac" "$@"; fi
+                exec "$root/tools/test-linux" "$@" ;;
+        esac
+        run=yes
+        testing=yes ;;
     run) run=yes; shift ;;
 esac
 source_file=
@@ -41,6 +49,12 @@ stats=no
 jobs=
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --) [ "$run" = yes ] && [ "$testing" = no ] || invalid "Pass arguments after tachyon run SOURCE --."
+            shift; break ;;
+        --filter)
+            [ "$testing" = yes ] && [ "$#" -gt 1 ] && [ -n "$2" ] || invalid "Give tachyon test a name to filter by."
+            filter=$2
+            shift ;;
         -h|--help) usage; exit 0 ;;
         --dev|--release|--production|--check)
             [ -z "$mode" ] || invalid "Choose one build mode."
@@ -71,7 +85,16 @@ while [ "$#" -gt 0 ]; do
     shift
 done
 [ -n "$source_file" ] || invalid "Give Tachyon a source file."
-[ -f "$source_file" ] && [ -r "$source_file" ] || fail "Can't read $source_file. Check the path and permissions."
+format=
+if [ -d "$source_file" ]; then
+    source_file=$(CDPATH= cd -P "$source_file" && pwd)
+    format=P
+else
+    [ -f "$source_file" ] && [ -r "$source_file" ] || fail "Can't read $source_file. Check the path and permissions."
+fi
+if [ "$testing" = yes ]; then
+    if [ -d "$source_file" ]; then format=T; else format=U; fi
+fi
 case "$jobs" in ''|[1-9]|1[0-6]) ;; *) invalid "Choose 1 to 16 jobs." ;; esac
 case "$target" in
     macos-arm64) codes=dp ;;
@@ -102,7 +125,7 @@ else
     parent=${output%/*}
 fi
 compiler="$root/build/tachyon"
-for input in "$root"/compiler/*.ty "$root"/bootstrap/tachyon-* "$root/bootstrap/compat.ty" "$root/tools/bootstrap"; do
+for input in "$root"/compiler/*.ty "$root"/bootstrap/tachyon-* "$root/bootstrap/compat.ty" "$root/tools/bootstrap" "$root/tools/project"; do
     if [ ! -x "$compiler" ] || [ "$input" -nt "$compiler" ]; then
         "$root/tools/bootstrap"
         break
@@ -114,7 +137,11 @@ tmp=$(mktemp -d "$parent/.tachyon.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 printf '%s' "$mode" >"$tmp/input"
-cat <"$source_file" >>"$tmp/input"
+if [ -n "$format" ]; then
+    "$root/tools/project" "$format" "$source_file" "$filter" "$output" >>"$tmp/input"
+else
+    cat <"$source_file" >>"$tmp/input"
+fi
 status=0
 if [ -n "$jobs" ]; then
     "$root/tools/incremental" "$compiler" "$tmp/input" "$source_file" "$jobs" >"$tmp/program" 2>"$tmp/messages" || status=$?
@@ -122,7 +149,11 @@ else
     "$compiler" <"$tmp/input" >"$tmp/program" 2>"$tmp/messages" || status=$?
 fi
 if [ "$status" != 0 ]; then
-    printf '%s:' "$source_file" >&2
+    case "$format" in
+        U) case "$source_file" in */*) printf '%s/' "${source_file%/*}" >&2 ;; esac ;;
+        '') printf '%s:' "$source_file" >&2 ;;
+        *) printf '%s/' "$source_file" >&2 ;;
+    esac
     cat "$tmp/messages" >&2
     exit "$status"
 fi
@@ -131,7 +162,7 @@ if [ "$mode" != c ]; then
     [ -s "$tmp/program" ] || fail "The compiler produced no output."
     if [ "$target" = ios-arm64-object ]; then chmod 644 "$tmp/program"; else chmod 755 "$tmp/program"; fi
     if [ "$run" = yes ]; then
-        "$tmp/program"
+        "$tmp/program" "$@"
     else
         mv -f "$tmp/program" "$output"
     fi

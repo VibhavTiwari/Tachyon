@@ -12,9 +12,16 @@ for program in git awk cmp diff mktemp tar sha256sum; do
 done
 if [ "${1-}" = --check ]; then exit 0; fi
 unset TACHYON RUNNER
+echo "Native test host: $(uname -srm)"
 ./tools/bootstrap --verify
 ./tests-native/hooks
 ./tests-native/targets
 ./tools/test-incremental ./bin/tachyon
 ./tools/test-x86
 ./tests-native/run
+./tests-native/owners
+./tests-native/differential
+./tests-native/projects
+./tests-native/files
+./tests-native/orders
+./tests-native/package

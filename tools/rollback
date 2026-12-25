@@ -1,0 +1,38 @@
+#!/bin/sh
+# Rehearse a switch between two trusted installations without touching
+# the current installation or mutating either supplied build.
+set -eu
+umask 077
+export LC_ALL=C
+[ "$#" = 2 ] || { echo "Usage: ./tools/rollback PRIOR_INSTALL CANDIDATE_INSTALL" >&2; exit 2; }
+prior=$(CDPATH= cd -P "$1" && pwd)
+candidate=$(CDPATH= cd -P "$2" && pwd)
+[ "$prior" != "$candidate" ]
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-rollback.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+work=$(CDPATH= cd -P "$work" && pwd)
+cd "$work"
+mkdir home
+export HOME=$work/home
+for directory in "$prior" "$candidate"; do
+    [ -x "$directory/build/tachyon" ] && [ -x "$directory/bin/tachyon" ] || exit 1
+done
+cp "$prior/build/tachyon" saved
+ln -s "$prior" current
+run_example() {
+    current/bin/tachyon "$candidate/examples/chains.ty" --production -o "$1"
+    [ "$("./$1")" = 110 ]
+}
+run_example before
+rm current
+ln -s "$candidate" current
+run_example during
+current/bin/tachyon run "$candidate/examples/report" -- "$candidate/examples/report/orders.csv" report.csv
+cmp report.csv "$candidate/examples/report/expected.csv"
+rm current
+ln -s "$prior" current
+run_example after
+cmp saved current/build/tachyon
+cmp before after
+echo "Rollback restored the prior compiler and a byte-identical application."

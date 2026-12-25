@@ -108,6 +108,7 @@ fn type_builtins() {
     type_builtin("BFloat16", 13)
     type_builtin("Float8", 14)
     type_builtin("Bytes", 15)
+    type_builtin("File", 16)
     type_builtin("List", 20)
     type_builtin("Array", 21)
     type_builtin("Slice", 22)

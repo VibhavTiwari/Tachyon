@@ -19,8 +19,7 @@ fn targetmode(mode) {
 fn host_syscall(op) {
     let target = mem(40)
     if target == 1 or target == 3 {
-        let n = if op == 3 {63} else if op == 4 {64} else if op == 1 {93}
-            else if op == 197 {222} else if op == 73 {215} else {fail("Unknown Linux system call.")}
+        let n = linux_service(op)
         if op == 197 { r_mov_imm(3,34) }
         // Runtime callers keep live operands in x8. Linux uses it for
         // the syscall number, so preserve it in the spare syscall register.
@@ -67,4 +66,15 @@ fn target_image(base,size) {
     else if t == 1 or t == 3 { elf_image(base,size,183) }
     else if t == 2 or t == 4 or t == 6 { translated_image(base,size) }
     else { fail("This target is unavailable.") }
+}
+
+// AArch64 and RV64 use the Linux generic syscall table. For files, the
+// caller passes directory descriptors to the *at variants on these CPUs.
+fn linux_service(op) {
+    if op == 3 {63} else if op == 4 {64} else if op == 1 {93}
+    else if op == 197 {222} else if op == 73 {215}
+    else if op == 5 {56} else if op == 6 {57} else if op == 10 {35}
+    else if op == 20 {172} else if op == 95 {82} else if op == 128 {276}
+    else if op == 339 {80} else if op == 340 {79}
+    else {fail("Unknown Linux system call.")}
 }

@@ -1,0 +1,48 @@
+module reader
+from csv import fields
+from totals import paid_total
+
+fn row_error(number, message: String) {
+    concat("Row ", text_int(number)).concat(". ").concat(message)
+}
+
+fn update(line: String, totals: Map[String, Int]) -> Result[Map[String, Int], String] {
+    let row = fields(line)?
+    if row.len() != 3 { return Err("Expected a date, a status and an amount.") }
+    let date = row.at(0)
+    let next = paid_total(row, totals.get_or(date, 0))?
+    Ok(totals.put(date, next))
+}
+
+pub fn report(file: File) -> Result[String, String] {
+    var totals: Map[String, Int] = {}
+    var number = 1
+    match read_line(file) {
+        Ok(header) => {
+            if header != "date,status,amount_paise" {
+                return Err("Row 1. Expected date,status,amount_paise.")
+            }
+        }
+        Err(problem) => { return Err(row_error(1, problem)) }
+    }
+    while true {
+        number = number + 1
+        match read_line(file) {
+            Ok(line) => {
+                match update(line, totals) {
+                    Ok(next) => { totals = next }
+                    Err(message) => { return Err(row_error(number, message)) }
+                }
+            }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(row_error(number, problem))
+            }
+        }
+    }
+    var lines = ["date,paid_paise\n"]
+    for date in totals.keys() {
+        lines = lines.push(join_text([date, ",", text_int(totals.at(date)), "\n"]))
+    }
+    Ok(join_text(lines))
+}

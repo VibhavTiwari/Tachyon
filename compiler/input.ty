@@ -7,17 +7,42 @@ fn textliteral(id) {
     } else { ir(14,id,0,0,0,3) }
 }
 
-fn inputvalue(t,args) {
+// The checked reader uses exactly the same parser as input(). Finite
+// integer bounds travel with the call so narrowing can return an error.
+fn input_result(t,prompt) {
+    require_runtime(36)
+    let result = type2(29,t,3)
+    if t == 3 { native("rt_read_input_text",prompt,result,0) }
+    else if t == 2 { native("rt_read_input_bool",prompt,result,0) }
+    else if numeric(t) and not floating(t) {
+        var lo = -9223372036854775808
+        var hi = 9223372036854775807
+        if t != 1 {
+            let bits = shl(8,(t-4)%3)
+            if t >= 7 {
+                lo = 0
+                hi = shl(1,bits)-1
+            } else {
+                lo = -shl(1,bits-1)
+                hi = -lo-1
+            }
+        }
+        native("rt_read_input_int",linknodes(prompt,linknodes(num(lo),num(hi))),result,0)
+    } else { fail("Choose String, Bool or a whole-number type. Try read_input[Int]().") }
+}
+
+fn inputvalue(t,args,checked: Bool) {
     if countargs(args) > 1 { fail("Give input one prompt in quotes or leave the parentheses empty.") }
     if args != 0 { need(typ(args),3) }
     let prompt = if args == 0 { num(0) } else { args }
-    if t == 3 { native("rt_input_text",prompt,3,0) }
+    if checked { input_result(t,prompt) }
+    else if t == 3 { native("rt_input_text",prompt,3,0) }
     else if t == 2 { native("rt_input_bool",prompt,2,0) }
     else if numeric(t) and not floating(t) { numeric_cast(native("rt_input_int",prompt,1,0),t) }
     else { fail("Choose String, Bool or a whole-number type. Try input[Int]().") }
 }
 
-fn typedinput() -> Int {
+fn typedinput(checked: Bool) -> Int {
     expect(91)
     let t = readtype()
     expect(93)
@@ -28,7 +53,7 @@ fn typedinput() -> Int {
         if accept(44) and token() != 41 { fail("Give input only one prompt.") }
     }
     expect(41)
-    inputvalue(t,prompt)
+    inputvalue(t,prompt,checked)
 }
 
 // A map of strings may own only keys (5), or both keys and values (6).
@@ -138,10 +163,18 @@ fn input_intern() {
     input_leave(16)
     r_b(".text.intern")
 
-    r_label("rt_input_text")
-    input_frame(16)
-    r_bl(".input.line")
-    input_leave(16)
+    input_start("rt_input_text","rt_read_input_text")
+    if mem(36) != 0 {
+        r_bl(".text.intern")
+        r_ldr(1,31,16)
+        input_leave(48)
+        r_cmp(1,31)
+        r_b_cond(0,".input.raw_text")
+        r_mov_imm(1,0)
+        r_b("rt_result_text")
+        r_label(".input.raw_text")
+        r_ret()
+    } else { input_leave(16) }
 
     r_label(".text.intern")
     r_ldr(1,27,160)
@@ -260,11 +293,17 @@ fn input_line() {
     r_label(".input.stream")
     r_mov_imm(0,4048)
     r_bl("rt_alloc")
+    if mem(36) != 0 {
+        // A failed initial refill may be retried. Never read stale cursor
+        // values from an allocation that previously held another object.
+        r_str(31,0,0)
+        r_str(31,0,8)
+    }
     r_str(0,27,168)
     r_label(".input.refill")
     r_ldr(1,27,168)
     r_add_imm(1,1,16)
-    r_mov_imm(0,0)
+    if mem(34) != 0 { r_ldr(0,27,176) } else { r_mov_imm(0,0) }
     r_mov_imm(2,4032)
     host_syscall(3)
     r_b_cond(2,".input.read_error")
@@ -272,6 +311,7 @@ fn input_line() {
     r_add_imm(1,9,16)
     r_add(2,1,0)
     r_str(2,9,8)
+    if mem(36) != 0 { r_str(1,9,0) }
     r_label(".input.available")
     r_ldr(3,31,16)
     r_ldr(4,31,8)
@@ -293,6 +333,7 @@ fn input_line() {
     r_cmp(1,2)
     r_b_cond(1,".input.next")
     r_str(3,31,16)
+    if mem(36) != 0 { r_str(1,9,0) }
     r_b(".input.refill")
 
     r_label(".input.grow")
@@ -326,11 +367,24 @@ fn input_line() {
     r_mov_imm(9,4)
     r_cmp(0,9)
     r_b_cond(0,".input.refill")
-    r_b("err_read")
+    if mem(36) == 0 { r_b("err_read") }
+    else {
+        r_ldr(0,31,8)
+        r_mov_imm(1,3)
+        input_leave(48)
+        r_ret()
+    }
 
     r_label(".input.eof")
     r_cmp(3,31)
-    r_b_cond(0,"err_eof")
+    if mem(36) == 0 { r_b_cond(0,"err_eof") }
+    else {
+        r_b_cond(1,".input.complete")
+        r_ldr(0,31,8)
+        r_mov_imm(1,2)
+        input_leave(48)
+        r_ret()
+    }
     r_b(".input.complete")
     r_label(".input.endline")
     r_cmp(3,31)
@@ -349,7 +403,13 @@ fn input_line() {
     r_ldr(0,31,8)
     r_add_imm(5,3,1)
     r_str(5,0,0)
-    input_leave(48)
+    if mem(34) != 0 and mem(36) == 0 {
+        r_bl(".input.utf8.check")
+        r_cmp(1,31)
+        r_b_cond(1,"err_utf8")
+        input_leave(48)
+        r_ret()
+    } else { input_leave(48) }
     input_utf8()
 }
 
@@ -357,6 +417,9 @@ fn input_line() {
 // the first continuation range to exclude overlong forms, surrogates
 // and code points above U+10FFFF.
 fn input_utf8() {
+    let recover = mem(36) != 0 or mem(34) != 0
+    let invalid = if recover { ".input.invalid" } else { "err_utf8" }
+    r_label(".input.utf8.check")
     r_add_imm(1,0,8)
     r_add(2,1,3)
     r_label(".input.utf8")
@@ -369,10 +432,10 @@ fn input_utf8() {
     r_b_cond(3,".input.utf8")
     r_mov_imm(4,194)
     r_cmp(3,4)
-    r_b_cond(3,"err_utf8")
+    r_b_cond(3,invalid)
     r_mov_imm(4,244)
     r_cmp(3,4)
-    r_b_cond(8,"err_utf8")
+    r_b_cond(8,invalid)
     r_mov_imm(5,1)
     r_mov_imm(6,128)
     r_mov_imm(7,191)
@@ -401,12 +464,12 @@ fn input_utf8() {
     r_mov_imm(7,143)
     r_label(".input.continue")
     r_cmp(1,2)
-    r_b_cond(0,"err_utf8")
+    r_b_cond(0,invalid)
     r_ldrb(3,1,0)
     r_cmp(3,6)
-    r_b_cond(3,"err_utf8")
+    r_b_cond(3,invalid)
     r_cmp(3,7)
-    r_b_cond(8,"err_utf8")
+    r_b_cond(8,invalid)
     r_mov_imm(6,128)
     r_mov_imm(7,191)
     r_add_imm(1,1,1)
@@ -414,7 +477,13 @@ fn input_utf8() {
     r_cmp(5,31)
     r_b_cond(1,".input.continue")
     r_b(".input.utf8")
+    if recover {
+        r_label(".input.invalid")
+        r_mov_imm(1,1)
+        r_ret()
+    }
     r_label(".input.valid")
+    if recover { r_mov_imm(1,0) }
     r_ret()
 }
 
@@ -453,12 +522,12 @@ fn input_trim() {
 
 // Accumulate a negative Int so the most negative legal input fits.
 fn input_integer() {
-    r_label("rt_input_int")
-    input_frame(16)
-    r_bl(".input.line")
+    input_start("rt_input_int","rt_read_input_int")
+    let malformed = if mem(36) == 0 { "err_integer" } else { ".input.fail.integer" }
+    let overflow = if mem(36) == 0 { "err_overflow" } else { ".input.fail.overflow" }
     r_bl(".input.trim")
     r_cmp(1,2)
-    r_b_cond(0,"err_integer")
+    r_b_cond(0,malformed)
     r_ldrb(4,1,0)
     r_mov_imm(5,45)
     r_mov_imm(3,0)
@@ -473,7 +542,7 @@ fn input_integer() {
     r_label(".input.sign")
     r_add_imm(1,1,1)
     r_cmp(1,2)
-    r_b_cond(0,"err_integer")
+    r_b_cond(0,malformed)
     r_label(".input.digits")
     r_mov_imm(4,0)
     r_mov_imm(5,10)
@@ -483,12 +552,12 @@ fn input_integer() {
     r_ldrb(8,1,0)
     r_sub_imm(8,8,48)
     r_cmp(8,6)
-    r_b_cond(8,"err_integer")
+    r_b_cond(8,malformed)
     r_cmp(4,7)
-    r_b_cond(11,"err_overflow")
+    r_b_cond(11,overflow)
     r_b_cond(1,".input.accumulate")
     r_cmp(8,6)
-    r_b_cond(0,"err_overflow")
+    r_b_cond(0,overflow)
     r_label(".input.accumulate")
     r_mul(4,4,5)
     r_sub(4,4,8)
@@ -499,13 +568,26 @@ fn input_integer() {
     r_b_cond(1,".input.scalar")
     r_mov_imm(6,-9223372036854775808)
     r_cmp(4,6)
-    r_b_cond(0,"err_overflow")
+    r_b_cond(0,overflow)
     r_sub(4,31,4)
     r_label(".input.scalar")
     r_str(4,31,8)
     r_bl("rt_free")
     r_ldr(0,31,8)
-    input_leave(16)
+    if mem(36) != 0 {
+        r_ldr(1,31,16)
+        r_ldr(2,31,24)
+        r_ldr(3,31,32)
+        input_leave(48)
+        r_cmp(1,31)
+        r_b_cond(0,".input.raw_scalar")
+        r_cmp(0,2)
+        r_b_cond(11,".input.out_of_range")
+        r_cmp(0,3)
+        r_b_cond(12,".input.out_of_range")
+        r_b("rt_result_int")
+        r_label(".input.raw_scalar")
+    } else { input_leave(16) }
     r_ret()
 }
 
@@ -514,15 +596,13 @@ fn input_word(s: String) {
         r_ldrb(3,1,i)
         r_mov_imm(4,textbyte(s,i))
         r_cmp(3,4)
-        r_b_cond(1,"err_boolean")
+        r_b_cond(1,if mem(36) == 0 { "err_boolean" } else { ".input.fail.boolean" })
     }
     0
 }
 
 fn input_boolean() {
-    r_label("rt_input_bool")
-    input_frame(16)
-    r_bl(".input.line")
+    input_start("rt_input_bool","rt_read_input_bool")
     r_bl(".input.trim")
     r_sub(2,2,1)
     r_mov_imm(3,4)
@@ -534,7 +614,7 @@ fn input_boolean() {
     r_label(".input.false")
     r_mov_imm(3,5)
     r_cmp(2,3)
-    r_b_cond(1,"err_boolean")
+    r_b_cond(1,if mem(36) == 0 { "err_boolean" } else { ".input.fail.boolean" })
     input_word("false")
     r_mov_imm(4,0)
     r_b(".input.scalar")
@@ -550,12 +630,113 @@ fn input_error(label: String, text: String, message: String) {
     r_data(message)
 }
 
+// When no fallible reads are reachable the old entry point has no
+// status flag or extra branches. Otherwise both APIs share one parser.
+// Frame: link, scalar scratch, fallible flag, minimum, maximum.
+fn input_start(raw: String, checked: String) {
+    r_label(raw)
+    if mem(36) == 0 {
+        input_frame(16)
+        r_bl(".input.line")
+    } else {
+        r_mov_imm(3,0)
+        let start = emit(0)
+        r_label(checked)
+        r_mov_imm(3,1)
+        if raw == "rt_input_bool" {
+            r_mov_imm(1,0)
+            r_mov_imm(2,1)
+        }
+        cg_end(start)
+        input_frame(48)
+        r_str(3,31,16)
+        r_str(1,31,24)
+        r_str(2,31,32)
+        r_bl(".input.line")
+        r_cmp(1,31)
+        let ok = emit(0)
+        r_mov_imm(2,1)
+        r_cmp(1,2)
+        r_b_cond(0,".input.fail.utf8")
+        r_mov_imm(2,2)
+        r_cmp(1,2)
+        r_b_cond(0,".input.fail.eof")
+        r_b(".input.fail.read")
+        cg_when(ok,pos(),0)
+    }
+    0
+}
+
+// Layout matches a two-field Result constructor. An owned payload
+// moves into field 1. Field 0 is an immediate tag, never an owner.
+fn result_pack(owned: Bool) {
+    input_frame(16)
+    r_mov(2,0)
+    r_mov_imm(0,40)
+    r_bl("rt_alloc")
+    r_mov_imm(3,2)
+    r_str(3,0,0)
+    r_add_imm(3,0,24)
+    r_str(3,0,8)
+    r_str(31,0,16)
+    r_str(1,0,24)
+    r_str(2,0,32)
+    if owned {
+        cg_layout(4)
+        fieldtable(linknodes(num(0),ir(0,0,0,0,0,3)))
+        r_str(10,9,8)
+    }
+    input_leave(16)
+    r_ret()
+}
+
+fn result_runtime() {
+    r_label("rt_result_text")
+    result_pack(true)
+    r_label("rt_result_int")
+    r_mov_imm(1,0)
+    result_pack(false)
+}
+
+// Error strings go through the same interning table as input and
+// literals, so a match on their spelling has normal String semantics.
+fn cg_error_text(label: String, message: String) {
+    r_label(label)
+    addr(symbol(message))
+    input_frame(16)
+    r_bl("rt_text_literal")
+    input_leave(16)
+    r_mov_imm(1,1)
+    r_b("rt_result_text")
+}
+
+fn input_failure(label: String, trap: String, result: String, message: String) {
+    r_label(label)
+    r_ldr(1,31,16)
+    r_cmp(1,31)
+    r_b_cond(0,trap)
+    r_bl("rt_free")
+    input_leave(48)
+    cg_error_text(result,message)
+}
+
+fn input_failures() {
+    input_failure(".input.fail.eof","err_eof",".input.eof_error","eof")
+    input_failure(".input.fail.read","err_read",".input.read_failure","read")
+    input_failure(".input.fail.utf8","err_utf8",".input.utf8_error","utf8")
+    input_failure(".input.fail.integer","err_integer",".input.int_error","integer")
+    input_failure(".input.fail.boolean","err_boolean",".input.bool_error","boolean")
+    input_failure(".input.fail.overflow","err_overflow",".input.out_of_range","overflow")
+}
+
 fn runtime_input() {
     input_intern()
     input_line()
     input_trim()
     input_integer()
     input_boolean()
+    if mem(36) != 0 or mem(34) != 0 { result_runtime() }
+    if mem(36) != 0 { input_failures() }
     input_error("err_read","msg_err_read","I couldn't read the input. Check the input stream.\n")
     input_error("err_eof","msg_err_eof","Input ended before the next line. Give input another line.\n")
     input_error("err_integer","msg_err_integer","Enter a whole number, like 42 or -3.\n")

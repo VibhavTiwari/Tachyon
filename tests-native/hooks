@@ -65,6 +65,19 @@ commit_marker fail
 : >"$HOME/tested"
 must_fail git push origin other
 [ "$(cat "$HOME/tested")" = fail ] || fail "Missed a failing commit."
+# A local fix, staged or not, cannot rescue a broken commit.
+echo repaired >marker
+: >"$HOME/tested"
+must_fail git push origin other
+[ "$(cat "$HOME/tested")" = fail ] && [ "$(cat marker)" = repaired ] ||
+    fail "An unstaged edit affected the committed snapshot."
+git add marker
+: >"$HOME/tested"
+must_fail git push origin other
+[ "$(cat "$HOME/tested")" = fail ] && [ "$(git show :marker)" = repaired ] ||
+    fail "An edit in the index affected the committed snapshot."
+[ -z "$(git ls-remote origin)" ] || fail "Published a broken commit."
+git restore --source=HEAD --staged --worktree marker
 git checkout -q main
 : >"$HOME/tested"
 must_fail git push origin main other

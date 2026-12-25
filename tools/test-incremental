@@ -35,6 +35,24 @@ compare
 grep -q '0 functions loaded' "$work/stats"
 compare
 grep -q 'identical compiler input' "$work/stats"
+
+# A stale, checksummed snapshot with an equally long input must never
+# result in the earlier executable. Keep a copy to replay after an edit.
+cache=$HOME/.tachyon-cache
+set -- "$cache"/*.cache
+[ "$#" = 1 ] && [ -f "$1" ]
+cp "$1" "$work/old.cache"
+cp "$work/result" "$work/old.output"
+code 'x * 4'
+clean
+compare
+if cmp -s "$work/old.output" "$work/result"; then
+    echo "The edited function still runs the old code." >&2
+    exit 1
+fi
+cp "$work/old.cache" "$1"
+compare
+grep -q '2 functions loaded' "$work/stats"
 # Grow a function ahead of callers with text references and a field table.
 # The other two functions must be reused and relocated.
 code 'x * 2 + 3'
@@ -48,9 +66,13 @@ grep -q '3 functions loaded' "$work/stats"
 compare --jobs 3
 grep -q 'identical compiler input' "$work/stats"
 
-cache=$HOME/.tachyon-cache
-set -- "$cache"/*.cache
-[ "$#" = 1 ] && [ -f "$1" ]
+# Test a shortened header and an incomplete payload, then appended data.
+for length in 0 20 76 150; do
+    head -c "$length" <"$1" >"$work/truncated"
+    mv "$work/truncated" "$1"
+    compare
+    grep -q '0 functions loaded' "$work/stats"
+done
 printf 'damaged' >>"$1"
 compare
 grep -q '0 functions loaded' "$work/stats"

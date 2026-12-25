@@ -93,10 +93,15 @@ awk 'BEGIN {
 # Binary and unterminated input cannot be expressed as literal stdin lines.
 printf '\r\nA\000B\r\nend' >input-line-endings.in
 printf '\355\240\200' >input-invalid-utf8.in
+printf '\355\240\200\nnext\n' >recover-invalid-utf8.in
+printf 'fn main() { "\355\240\200" }\n' >invalid-utf8-literal.ty
+printf 'fn main() { 0 } // \300\200\n' >invalid-utf8-comment.ty
 awk 'BEGIN {
     for (i=0;i<16384;i++) printf "a"; print ""; print "last"
 }' >input-grow.in
 cat >>expected.tsv <<'DATA'
+invalid-utf8-literal	reject
+invalid-utf8-comment	reject
 long-integer	reject
 leading-zeroes	pass	7\n
 long-block	pass	600\n

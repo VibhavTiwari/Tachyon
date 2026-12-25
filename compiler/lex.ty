@@ -21,6 +21,8 @@ fn keywords() {
     keyword("match",313)
     keyword("type",314)
     keyword("enum",315)
+    keyword("return",316)
+    file_keywords()
 }
 fn digit(c) { c >= 48 and c <= 57 }
 fn alpha(c) { c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) }
@@ -57,12 +59,40 @@ fn encodepoint(p, v) {
         j + 2
     }
 }
+// Validate raw UTF-8 while scanning. Escaped Unicode goes through
+// encodepoint separately. Reject overlong forms, surrogates and values
+// above U+10FFFF before a literal can become an interned String.
+fn lex_utf8(start, slot) {
+    let c = octet(start)
+    let end = start + (if c < 224 { 2 } else if c < 240 { 3 } else { 4 })
+    var valid = c >= 194 and c <= 244 and end <= mem(12)
+    var i = start + 1
+    while valid and i < end {
+        let b = octet(i)
+        valid = b >= 128 and b <= 191
+        if i == start + 1 {
+            if (c == 224 and b < 160) or (c == 237 and b > 159) { valid = false }
+            if (c == 240 and b < 144) or (c == 244 and b > 143) { valid = false }
+        }
+        i = i + 1
+    }
+    if not valid {
+        poke(3, slot)
+        poke(slot + 2, start)
+        fail("This file contains invalid text. Save it as UTF-8 and try again.")
+    }
+    end
+}
+
 fn lextext(start, token) {
     var i = start + 1
     var escaped = false
-    while i < mem(12) and octet(i) != 34 {
-        if octet(i) < 32 { fail("Close the string before the end of the line.") }
-        if octet(i) == 92 {
+    while i < mem(12) {
+        let c = octet(i)
+        if c == 34 { break }
+        if c < 32 { fail("Close the string before the end of the line.") }
+        if c >= 128 { i = lex_utf8(i, token); continue }
+        if c == 92 {
             i = i + 1
             escaped = true
         }
@@ -148,6 +178,7 @@ fn lexnumber(start, token) {
 fn lex() {
     keywords()
     let input_id = symbol("input")
+    let reader_id = symbol("read_input")
     var i = mem(2)
     let first = alloc((mem(12) - i + 3) * 4)
     poke(15,first)
@@ -162,12 +193,17 @@ fn lex() {
             continue
         }
         if c == 47 and d == 47 {
-            while i < mem(12) and octet(i) != 10 { i = i + 1 }
+            while i < mem(12) {
+                let b = octet(i)
+                if b == 10 { break }
+                if b >= 128 { i = lex_utf8(i, p) } else { i = i + 1 }
+            }
             continue
         }
         poke(3,p)
-        if (c == 40 or c == 91) and p > first and mem(p-4) == 270 and mem(p-3) == input_id {
-            poke(41,1)
+        if (c == 40 or c == 91) and p > first and mem(p-4) == 270 {
+            let callee = mem(p-3)
+            if callee == input_id or callee == reader_id or file_name(callee) { poke(41,1) }
         }
         poke(p+2,i)
         poke(p+3,nl)
@@ -183,6 +219,7 @@ fn lex() {
         } else if digit(c) {
             i = lexnumber(i,p)
         } else if c == 34 {
+            if p > first and mem(p-4) == 270 and isname(mem(p-3),"test") { poke(144,1) }
             i = lextext(i,p)
         } else {
             var op = c

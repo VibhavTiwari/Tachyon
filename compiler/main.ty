@@ -15,7 +15,7 @@ fn main() {
     poke(12, start+size)
     let mode = incremental_input(start)
     targetmode(mode)
-    lex()
+    project_sources()
     declarations()
     var f = mem(8)
     var count = 0

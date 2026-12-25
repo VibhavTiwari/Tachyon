@@ -310,6 +310,9 @@ fn x86_system(i) {
 fn x86_linux(call) {
     let service = if call == 197 {9} else if call == 73 {11}
         else if call == 1 {60} else if call == 4 {1} else if call == 3 {0}
+        else if call == 5 {2} else if call == 6 {3} else if call == 10 {87}
+        else if call == 20 {39} else if call == 95 {74} else if call == 128 {82}
+        else if call == 339 {5} else if call == 340 {6}
         else {fail("Unsupported Linux system service.")}
     x86_get(7,0)
     x86_get(6,1)

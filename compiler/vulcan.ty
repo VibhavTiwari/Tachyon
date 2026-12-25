@@ -164,7 +164,7 @@ fn v_visit(n, ctx) -> Int {
         if op == 12 { v_mark(a, mem(ctx)) }
     } else if op == 15 {
         v_list(a, ctx)
-    } else if op == 16 {
+    } else if op == 16 or op == 23 or op == 24 {
         v_visit(a, ctx)
     } else if op == 17 or op == 18 {
         v_visit(b, ctx)

@@ -189,8 +189,7 @@ fn rv_system(i) {
     let setup = source_word(i-1)
     if band(setup,4292870175) != 3531603984 { fail("Expected a system call number.") }
     let op = band(shr(setup,5),65535)
-    let service = if op == 3 {63} else if op == 4 {64} else if op == 1 {93}
-        else if op == 197 {222} else if op == 73 {215} else {fail("Unknown Linux system call.")}
+    let service = linux_service(op)
     if op == 197 { rv_i(19,13,0,34) }
     rv_move(29,17)
     rv_i(19,17,0,service)
