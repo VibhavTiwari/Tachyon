@@ -1,0 +1,143 @@
+// case input-prompts pass Name? Mira\nAge? 30\n
+// stdin Mira
+// stdin 29
+fn main() {
+    print(input("Name? "))
+    let age = input[Int]("Age? ")
+    age + 1
+}
+
+// case input-line-endings pass true\n3\n0\nend\n
+fn main() {
+    print(input() == "")
+    let text = input[String]()
+    print(textlen(text))
+    print(textbyte(text, 1))
+    input()
+}
+
+// case input-grow pass 16384\nlast\n
+fn main() { print(textlen(input())); input() }
+
+// case input-raw-read pass first\nse\ncond\n
+// stdin first
+// stdin second
+fn main() {
+    workspace(1)
+    print(input())
+    let count = readin(0, 2)
+    send(0, count)
+    print("")
+    input()
+}
+
+// case input-integer-limits pass -9223372036854775808\n9223372036854775807\n255\n
+// stdin -9223372036854775808
+// stdin +9223372036854775807
+// stdin  00255
+fn main() { print(input[Int]()); print(input[Int64]()); input[UInt8]() }
+
+// case input-bool pass true\nfalse\n
+// stdin  true
+// stdin false
+fn main() { print(input[Bool]()); input[Bool]() }
+
+// case input-match pass 2\n
+// stdin blue
+fn main() {
+    match input() { "red" => 1, "blue" => 2, _ => 0 }
+}
+
+// case input-text-equality pass true\ntrue\ntrue\n
+// stdin नमस्ते
+// stdin नमस्ते
+// stdin hello
+fn main() {
+    let value = input()
+    print(value == "नमस्ते")
+    print(value == input())
+    value != input()
+}
+
+// case input-return-values pass one\ntwo\none\n
+// stdin one
+// stdin two
+type Answer { value: String }
+fn read() -> Answer { Answer(value: input()) }
+fn main() {
+    let answer = read()
+    let words = [answer.value, read().value]
+    print(words.first())
+    print(words.at(1))
+    answer.value
+}
+
+// case input-update-map pass new\nold\n
+// stdin a
+// stdin old
+// stdin a
+// stdin new
+fn main() {
+    let original = {input(): input()}
+    let updated = original.put(input(), input())
+    print(updated.at("a"))
+    original.at("a")
+}
+
+// case input-key-ownership pass 1\n2\n
+// stdin a
+// stdin b
+// stdin a
+// stdin b
+fn main() {
+    let counts = {input(): 1, input(): 2}
+    print(counts.at(input()))
+    set([input(), "a", "b"]).len()
+}
+
+// case input-eof input_eof
+fn main() { input() }
+
+// case input-second-eof input_eof
+// stdin one
+fn main() { let first = input(); input() }
+
+// case input-invalid-utf8 input_utf8
+fn main() { input() }
+
+// case input-wrong-kind input_integer
+// stdin 4.2
+fn main() { input[Int]() }
+
+// case input-sign-only input_integer
+// stdin -
+fn main() { input[Int]() }
+
+// case input-invalid-bool input_boolean
+// stdin yes
+fn main() { input[Bool]() }
+
+// case input-positive-overflow overflow
+// stdin 9223372036854775808
+fn main() { input[Int]() }
+
+// case input-negative-overflow overflow
+// stdin -9223372036854775809
+fn main() { input[Int]() }
+
+// case input-unsigned-negative numeric
+// stdin -1
+fn main() { input[UInt8]() }
+
+// case input-narrow-overflow numeric
+// stdin 128
+fn main() { input[Int8]() }
+
+// case input-invalid-type reject
+fn main() { input[Float32]() }
+
+// case input-invalid-prompt reject
+fn main() { input(42) }
+
+// case input-invalid-count reject
+fn main() { input[Int]("A", "B") }

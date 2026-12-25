@@ -1,0 +1,70 @@
+// The first byte selects the build mode and target. Uppercase adds stats.
+// 0 macOS ARM64, 1 Linux ARM64, 2 Linux x86-64, 3 Android ARM64,
+// 4 Linux RV64, 5 iOS ARM64 object, 6 Windows x86-64.
+fn targetmode(mode) {
+    let m = bor(mode,32)
+    if m == 108 or m == 109 { poke(40,1) }
+    else if m == 120 or m == 121 { poke(40,2) }
+    else if m == 97 or m == 98 { poke(40,3) }
+    else if m == 114 or m == 115 { poke(40,4) }
+    else if m == 105 or m == 106 { poke(40,5) }
+    else if m == 103 or m == 104 { poke(40,6) }
+    else if m != 100 and m != 112 and m != 99 { fail("Unknown compiler mode or target.") }
+    let production = m == 112 or m == 109 or m == 121 or m == 98 or m == 115 or m == 106 or m == 104
+    poke(11, if production {112} else if m == 99 {99} else {100})
+}
+
+// Common runtime convention: a failed OS operation sets carry and puts
+// a positive error number in x0. Linux returns a negative errno instead.
+fn host_syscall(op) {
+    let target = mem(40)
+    if target == 1 or target == 3 {
+        let n = if op == 3 {63} else if op == 4 {64} else if op == 1 {93}
+            else if op == 197 {222} else if op == 73 {215} else {fail("Unknown Linux system call.")}
+        if op == 197 { r_mov_imm(3,34) }
+        // Runtime callers keep live operands in x8. Linux uses it for
+        // the syscall number, so preserve it in the spare syscall register.
+        r_mov(16,8)
+        r_mov_imm(8,n)
+        r_svc(0)
+        r_mov(8,16)
+        r_bits(2973760543) // cmn x0,#4095
+        r_bits(1409286211) // b.cc +8
+        r_sub(0,31,0)
+    } else if target == 5 {
+        ios_call(op)
+    } else {
+        r_mov_imm(16,op)
+        r_svc(128)
+    }
+    0
+}
+
+// Static position-independent ELF64. All program references are relative.
+// The load segment is read/execute and the stack is read/write.
+fn elf_image(base, size, machine) {
+    let total = 4096+size
+    image_pair(base,1179403647,65794)
+    image_pair(base+16,3+machine*65536,1)
+    poke(base/8+3,4096)
+    poke(base/8+4,64)
+    image_pair(base+48,0,3670080)
+    poke(base/8+7,2)
+    image_pair(base+64,1,5)
+    poke(base/8+12,total)
+    poke(base/8+13,total)
+    poke(base/8+14,65536)
+    image_pair(base+120,1685382481,6)
+    poke(base/8+21,16)
+    total
+}
+
+fn target_image(base,size) {
+    let t = mem(40)
+    poke(70,base)
+    if t == 0 { image(base,size) }
+    else if t == 5 { ios_object(base,size) }
+    else if t == 1 or t == 3 { elf_image(base,size,183) }
+    else if t == 2 or t == 4 or t == 6 { translated_image(base,size) }
+    else { fail("This target is unavailable.") }
+}

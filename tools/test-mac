@@ -28,4 +28,6 @@ if [ "${1-}" = --check ]; then exit 0; fi
 unset TACHYON RUNNER
 ./tools/bootstrap --verify
 ./tests-native/hooks
+./tests-native/targets
+./tools/test-incremental ./bin/tachyon
 ./tests-native/run

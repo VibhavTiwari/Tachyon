@@ -210,7 +210,10 @@ fn matchvalue(hint) -> Int {
     while arms != 0 {
         let obj = local(slot, t)
         let target = if tagged { field(obj, 0, 1) } else { obj }
-        let test = ir(9, 256, target, mem(arms), 0, 2)
+        let test = if t == 3 and mem(41) == 1 {
+            let lit = textliteral(mem(mem(arms)+1))
+            binary(256,target,lit)
+        } else { ir(9, 256, target, mem(arms), 0, 2) }
         branch = ir(5, test, mem(arms + 1), branch, 0, result)
         arms = mem(arms + 2)
     }

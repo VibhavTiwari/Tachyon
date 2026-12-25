@@ -1,0 +1,144 @@
+#!/bin/sh
+# Private, rebuildable function bundles. Temporary data and the final entry
+# share a filesystem so a concurrent reader sees one complete generation.
+set -eu
+export LC_ALL=C
+umask 077
+[ "$#" = 4 ] || { echo "Use tachyon --incremental or --jobs N." >&2; exit 2; }
+compiler=$1
+input=$2
+file=$3
+jobs=$4
+case "$jobs" in [1-9]|1[0-6]) ;; *) echo "Choose 1 to 16 compiler jobs." >&2; exit 2 ;; esac
+mode=$(head -c 1 <"$input")
+case "$mode" in [dDpPlLmMxXyYaAbBrRsSgGhHiIjJ]) ;; *) "$compiler" <"$input"; exit ;; esac
+
+ordinary() {
+    # Restore the normal single-process diagnostics if a worker failed.
+    "$compiler" <"$input"
+    exit 0
+}
+size() { wc -c <"$1" | tr -d '[:space:]'; }
+if command -v sha256sum >/dev/null 2>&1; then
+    hash() { sha256sum; }
+elif command -v shasum >/dev/null 2>&1; then
+    hash() { shasum -a 256; }
+else
+    ordinary
+fi
+digest() {
+    line=$(hash) || return 1
+    value=${line%% *}
+    [ "${#value}" = 64 ] || return 1
+    case "$value" in *[!a-f0-9]*) return 1 ;; esac
+    printf '%s' "$value"
+}
+# Use only an owner-controlled home and an owner-only cache. A checkout
+# cannot supply the native code or select a cache through a relative path.
+case "${HOME-}" in /*) ;; *) ordinary ;; esac
+if [ "$(uname -s)" = Darwin ]; then
+    metadata() { stat -f '%u:%Lp' "$1"; }
+else
+    metadata() { stat -c '%u:%a' "$1"; }
+fi
+owner=$(id -u)
+[ -d "$HOME" ] && [ ! -L "$HOME" ] || ordinary
+case "$(metadata "$HOME")" in "$owner":[0-7][0145][0145]) ;; *) ordinary ;; esac
+root=$HOME/.tachyon-cache
+if [ ! -d "$root" ]; then mkdir -m 700 "$root" 2>/dev/null || [ -d "$root" ] || ordinary; fi
+[ ! -L "$root" ] && [ "$(metadata "$root")" = "$owner:700" ] || ordinary
+work=$(mktemp -d "$root/.work.XXXXXXXX") || ordinary
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+case "$file" in /*) ;; *) file=$PWD/$file ;; esac
+compiler_id=$(digest <"$compiler") || ordinary
+key=$(printf 'Tachyon-1\n%s\n%s\n%s' "$compiler_id" "$mode" "$file" | digest) || ordinary
+entry=$root/$key.cache
+length=$(size "$input")
+[ "$length" -lt 67108864 ] || ordinary
+padding=$((8 - length % 8))
+: >"$work/previous"
+
+# Cache file layout is a checksum line, a fixed-width source size line,
+# the original mode and source bytes, then the compiler's framed output.
+# Always verify a private copy before passing anything to a worker.
+decimal() {
+    digits=$(head -c 12 <"$1")
+    case "$digits" in *[!0-9]*) return 1 ;; esac
+    [ "${#digits}" = 12 ] || return 1
+    printf '%s' "$digits" | sed 's/^0*//'
+}
+load_entry() {
+    [ -f "$entry" ] && [ ! -L "$entry" ] && [ "$(metadata "$entry")" = "$owner:600" ] || return 1
+    [ "$(size "$entry")" -le 67108864 ] || return 1
+    cp "$entry" "$work/snapshot" || return 1
+    tail -c +66 "$work/snapshot" >"$work/body" || return 1
+    checksum=$(digest <"$work/body") || return 1
+    [ "$checksum" = "$(head -c 64 <"$work/snapshot")" ] || return 1
+    n=$(decimal "$work/body") || return 1
+    [ -n "$n" ] && [ "$n" -lt "$(size "$work/body")" ] || return 1
+    tail -c +14 "$work/body" >"$work/in-and-out" || return 1
+    tail -c +$((n+1)) "$work/in-and-out" >"$work/out" || return 1
+    words=$(decimal "$work/out") || return 1
+    [ -n "$words" ] && [ "$((words%8))" = 0 ] && [ "$((words+13))" -lt "$(size "$work/out")" ] || return 1
+    if [ "$length" = "$n" ]; then
+        head -c "$n" <"$work/in-and-out" >"$work/source" || return 1
+        if cmp -s "$input" "$work/source"; then
+            case "$mode" in [A-Z]) echo "Reused the executable for identical compiler input." >&2 ;; esac
+            tail -c +$((words+14)) "$work/out" || exit 1
+            exit 0
+        fi
+    fi
+    tail -c +14 "$work/out" | head -c "$words" >"$work/previous"
+}
+load_entry || : >"$work/previous"
+
+# Only the driver may prepend the zero-byte worker protocol. The complete
+# source follows the 16-byte header, padded to the next eight-byte boundary.
+request() {
+    printf '\000%02d%02d%011d' "$1" "$jobs" "$length" >"$work/request.$1" || return 1
+    cat "$input" >>"$work/request.$1" || return 1
+    dd if=/dev/zero bs=1 count="$padding" 2>/dev/null >>"$work/request.$1" || return 1
+    cat "$2" >>"$work/request.$1" || return 1
+    "$compiler" <"$work/request.$1" >"$work/result.$1" 2>"$work/messages.$1"
+}
+
+if [ "$jobs" -gt 1 ]; then
+    pids=
+    i=1
+    while [ "$i" -le "$jobs" ]; do
+        request "$i" "$work/previous" &
+        pids="$pids $!"
+        i=$((i+1))
+    done
+    failed=no
+    for pid in $pids; do wait "$pid" || failed=yes; done
+    [ "$failed" = no ] || ordinary
+    : >"$work/merged"
+    i=1
+    while [ "$i" -le "$jobs" ]; do
+        cat "$work/result.$i" >>"$work/merged"
+        i=$((i+1))
+    done
+    request 0 "$work/merged" || ordinary
+else
+    request 0 "$work/previous" || ordinary
+fi
+
+out=$work/result.0
+bytes=$(decimal "$out") || ordinary
+[ -n "$bytes" ] && [ "$((bytes%8))" = 0 ] && [ "$((bytes+13))" -lt "$(size "$out")" ] || ordinary
+cat "$work/messages.0" >&2
+# A failed store never replaces the last successful build.
+publish() {
+    [ ! -d "$entry" ] && [ ! -L "$entry" ] || return 1
+    [ "$((length+78+$(size "$out")))" -le 67108864 ] || return 1
+    printf '%012d\n' "$length" >"$work/body" || return 1
+    cat "$input" "$out" >>"$work/body" || return 1
+    checksum=$(digest <"$work/body") || return 1
+    printf '%s\n' "$checksum" >"$work/new" || return 1
+    cat "$work/body" >>"$work/new" || return 1
+    mv -f "$work/new" "$entry"
+}
+publish || true
+tail -c +$((bytes+14)) "$out"

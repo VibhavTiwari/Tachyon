@@ -1,0 +1,362 @@
+// Native x86-64 backend. This pass lowers the fixed instruction forms
+// emitted by the shared backend, before any executable has been packaged.
+// The resulting executable contains native instructions and a read-only data segment.
+
+fn x86_byte(v) {
+    let p = mem(73)
+    if p >= mem(74) { fail("This x86-64 executable is too large.") }
+    setbyte(mem(70)+p,v)
+    poke(73,p+1)
+}
+fn x86_2(a,b) { x86_byte(a); x86_byte(b) }
+fn x86_3(a,b,c) { x86_2(a,b); x86_byte(c) }
+fn x86_4(a,b,c,d) { x86_2(a,b); x86_2(c,d) }
+fn x86_u32(v) { x86_4(v,shr(v,8),shr(v,16),shr(v,24)) }
+
+// Keep the common arguments, integer temporaries and all five scalar frame
+// slots in registers. RAX, RCX and RDX are scratch. RBP points to the
+// centre of the spill area, giving each slot a one-byte displacement.
+// Slot 31 reads as zero. Stack-relative instructions use RSP directly.
+fn x86_reg(slot) {
+    if slot <= 2 { slot+12 }
+    else if slot == 9 { 3 }
+    else if slot == 10 { 15 }
+    else if slot == 11 { 11 }
+    else if slot >= 13 and slot <= 17 { slot-7 }
+    else { -1 }
+}
+fn x86_rex(reg,base) { 72+shr(reg,3)*4+shr(base,3) }
+fn x86_mod(reg,base) { band(reg,7)*8+band(base,7) }
+fn x86_rr(op,d,s) {
+    x86_3(x86_rex(s,d),op,192+x86_mod(s,d))
+}
+fn x86_spill(op,reg,slot) {
+    x86_4(x86_rex(reg,5),op,69+band(reg,7)*8,slot*8-128)
+}
+fn x86_get(reg,slot) {
+    let src = x86_reg(slot)
+    if src < 0 { x86_spill(139,reg,slot) }
+    else if src != reg { x86_rr(137,reg,src) }
+    0
+}
+fn x86_save(slot,reg) {
+    let dst = x86_reg(slot)
+    if dst >= 0 {
+        if dst != reg { x86_rr(137,dst,reg) }
+    } else if slot != 31 { x86_spill(137,reg,slot) }
+    0
+}
+fn x86_read(slot,temp) {
+    let reg = x86_reg(slot)
+    if reg >= 0 { reg } else {
+        x86_spill(139,temp,slot)
+        temp
+    }
+}
+fn x86_move(d,s) {
+    let dst = x86_reg(d)
+    if dst >= 0 { x86_get(dst,s) } else { x86_save(d,x86_read(s,0)) }
+}
+fn x86_base(slot) {
+    if slot == 31 { 4 } else { x86_read(slot,0) }
+}
+
+fn x86_start() {
+    if mem(40) == 6 { x86_4(72,131,228,240) } // and rsp,-16
+    x86_3(72,129,236) // sub rsp,256
+    x86_u32(256)
+    x86_4(72,141,172,36) // lea rbp,[rsp+128]
+    x86_u32(128)
+    x86_4(72,199,69,120) // mov qword [rbp+120],0
+    x86_u32(0)
+}
+
+fn x86_constant(w,d) {
+    let bits = band(shr(w,5),65535)
+    let half = band(shr(w,21),3)
+    let dst = x86_reg(d)
+    if band(w,536870912) != 0 {
+        // A half-word insertion preserves the other 48 bits.
+        if dst >= 0 { x86_spill(137,dst,d) }
+        x86_4(102,199,69,d*8-128+2*half)
+        x86_2(bits,shr(bits,8))
+        if dst >= 0 { x86_spill(139,dst,d) }
+    } else {
+        let reg = if dst < 0 {0} else {dst}
+        if half < 2 {
+            if reg >= 8 { x86_byte(65) }
+            x86_byte(184+band(reg,7))
+            x86_u32(shl(bits,half*16))
+        } else {
+            x86_2(x86_rex(0,reg),184+band(reg,7))
+            x86_u32(0)
+            x86_u32(shl(bits,(half-2)*16))
+        }
+        if dst < 0 { x86_save(d,reg) }
+    }
+    0
+}
+
+fn x86_fix(index, data) {
+    if index < 0 or index >= mem(78) { fail("Invalid x86-64 branch destination.") }
+    let ref = alloc(4)
+    poke(ref,mem(76))
+    poke(ref+1,index)
+    poke(ref+2,mem(73))
+    poke(ref+3,data)
+    poke(76,ref)
+    x86_u32(0)
+}
+fn x86_condition(cond) {
+    // The carry flag following cmp is the inverse of AArch64's no-borrow.
+    if cond == 0 {4}
+    else if cond == 1 {5}
+    else if cond == 2 {3}
+    else if cond == 3 {2}
+    else if cond == 4 {8}
+    else if cond == 5 {9}
+    else if cond == 6 {0}
+    else if cond == 7 {1}
+    else if cond == 8 {7}
+    else if cond == 9 {6}
+    else if cond == 10 {13}
+    else if cond == 11 {12}
+    else if cond == 12 {15}
+    else if cond == 13 {14}
+    else {fail("Unknown condition in x86-64 output.")}
+}
+fn x86_branch(w,i) {
+    if band(w,2147483648) != 0 {
+        // The return address remains an ordinary native code pointer.
+        x86_3(72,141,5)
+        x86_u32(9)
+        x86_save(30,0)
+    }
+    x86_byte(233)
+    x86_fix(i+sign_extend(band(w,67108863),33554432),0)
+}
+fn x86_address(w,i,d) {
+    let target = i+sign_extend(band(shr(w,5),524287),262144)
+    if band(w,4278190080) == 1409286144 {
+        x86_2(15,128+x86_condition(band(w,15)))
+        x86_fix(target,0)
+    } else {
+        x86_3(72,141,5) // lea rax,[rip+rel32]
+        x86_fix(target,1)
+        x86_save(d,0)
+    }
+    0
+}
+
+// Emit [base + displacement]. RSP and R12 require an extra SIB byte.
+// A zero displacement is explicit for RBP and R13.
+fn x86_offset(reg,base,offset) {
+    let index = band(base,7)
+    let mode = if offset == 0 and index != 5 {0}
+        else if offset >= -128 and offset <= 127 {64} else {128}
+    x86_byte(mode+x86_mod(reg,base))
+    if index == 4 { x86_byte(36) }
+    if mode == 64 { x86_byte(offset) }
+    if mode == 128 { x86_u32(offset) }
+    0
+}
+fn x86_memory(op,w,d,n) {
+    let base = x86_base(n)
+    let offset = band(shr(w,10),4095)
+    let write = band(op,4194304) == 0
+    let dst = x86_reg(d)
+    let reg = if dst >= 0 {dst} else {1}
+    if write and dst < 0 { x86_get(reg,d) }
+    x86_byte(x86_rex(reg,base))
+    if band(op,2147483648) == 0 {
+        if write { x86_byte(136) } else { x86_2(15,182) }
+        x86_offset(reg,base,offset)
+    } else {
+        x86_byte(if write {137} else {139})
+        x86_offset(reg,base,offset*8)
+    }
+    if not write and dst < 0 { x86_save(d,reg) }
+    0
+}
+fn x86_stack(slot,push: Bool) {
+    let reg = x86_reg(slot)
+    if reg >= 0 {
+        if reg >= 8 { x86_byte(65) }
+        x86_byte((if push {80} else {88})+band(reg,7))
+    } else if push { x86_3(255,117,slot*8-128) }
+    else if slot == 31 { x86_byte(88) }
+    else { x86_3(143,69,slot*8-128) }
+    0
+}
+fn x86_pair(w,d,n) {
+    if n != 31 { fail("Expected a stack pair in x86-64 output.") }
+    let other = band(shr(w,10),31)
+    let displacement = sign_extend(band(shr(w,15),127),64)*8
+    if displacement == -16 and band(w,4194304) == 0 {
+        x86_stack(other,true)
+        x86_stack(d,true)
+    } else if displacement == 16 and band(w,4194304) != 0 {
+        x86_stack(d,false)
+        x86_stack(other,false)
+    } else { fail("Unexpected x86-64 stack adjustment.") }
+    0
+}
+fn x86_immediate(op,w,d,n) {
+    let base = x86_base(n)
+    let scale = if op == 2432696320 {1} else {-1}
+    let dst = if d == 31 {4} else {x86_reg(d)}
+    let reg = if dst >= 0 {dst} else {0}
+    // Using LEA preserves flags across pointer increments.
+    x86_2(x86_rex(reg,base),141)
+    x86_offset(reg,base,scale*band(shr(w,10),4095))
+    if dst < 0 { x86_save(d,reg) }
+    0
+}
+
+fn x86_division(signed: Bool) {
+    // RAX / RCX. A zero divisor or MIN / -1 cannot be given to IDIV:
+    // preserve the target-independent guards and the semantics of remainder.
+    x86_3(72,133,201) // test rcx,rcx
+    x86_2(117,4)
+    x86_2(49,192)
+    x86_2(235,if signed {16} else {5})
+    if signed {
+        x86_4(72,131,249,255)
+        x86_2(117,5)
+        x86_3(72,247,216) // neg rax
+        x86_2(235,5)
+        x86_2(72,153) // cqo
+        x86_3(72,247,249)
+    } else {
+        x86_2(49,210)
+        x86_3(72,247,241)
+    }
+    0
+}
+// A two-operand x86 instruction may overwrite its left input. Stage the
+// right input first when it aliases the destination or needs a shift.
+fn x86_binary(code,d,n,m,shift) {
+    var right = x86_reg(m)
+    if right < 0 or shift != 0 or (m == d and n != d) {
+        x86_get(1,m)
+        right = 1
+        if shift != 0 { x86_4(72,193,225,shift) }
+    }
+    if d == 31 and code == 41 {
+        x86_rr(57,x86_read(n,0),right) // cmp
+    } else {
+        let dst = x86_reg(d)
+        let reg = if dst >= 0 {dst} else {0}
+        x86_get(reg,n)
+        x86_rr(code,reg,right)
+        if dst < 0 { x86_save(d,reg) }
+    }
+    0
+}
+fn x86_math(w,d,n,m) {
+    let high = band(w,4292870144)
+    let op = band(w,4292934656)
+    if high == 2332033024 or high == 2868903936 or high == 3405774848 or high == 3942645760 {
+        let code = if high == 2332033024 or high == 2868903936 {1} else {41}
+        x86_binary(code,d,n,m,band(shr(w,10),63))
+        if high == 2868903936 { x86_byte(245) }
+    } else if op == 2315255808 { x86_binary(33,d,n,m,0) }
+    else if op == 2852126720 { x86_binary(9,d,n,m,0) }
+    else if op == 3388997632 { x86_binary(49,d,n,m,0) }
+    else {
+        x86_get(0,n)
+        x86_get(1,m)
+        if op == 2600500224 { x86_4(72,15,175,193) }
+        else if op == 2604694528 {
+            x86_3(72,247,233)
+            x86_3(72,137,208)
+        } else if band(w,4292902912) == 2600501248 {
+            x86_4(72,15,175,193)
+            x86_get(1,band(shr(w,10),31))
+            x86_3(72,41,193)
+            x86_3(72,137,200)
+        } else if op == 2596276224 or op == 2596277248 {
+            x86_division(op == 2596277248)
+        } else if op == 2596282368 { x86_3(72,211,224) }
+        else if op == 2596283392 { x86_3(72,211,232) }
+        else { reportint(w); fail(" is an unsupported x86-64 lowering operation.") }
+        x86_save(d,0)
+    }
+    0
+}
+
+// Linux system calls and Win64 imports can overwrite RSI, RDI or R8..R11.
+// Preserve their values across the ABI boundary without changing FLAGS.
+fn x86_volatile(op) {
+    x86_spill(op,11,11)
+    for slot in 13 until 18 { x86_spill(op,x86_reg(slot),slot) }
+    0
+}
+
+fn x86_system(i) {
+    // All system calls are direct and have a statically known service.
+    // Translate results to the runtime's positive errno / carry convention.
+    if i == 0 { fail("Missing system service number.") }
+    let setup = source_word(i-1)
+    if band(setup,4292870175) != 3531603984 {
+        fail("Expected a constant system service number.")
+    }
+    let call = band(shr(setup,5),65535)
+    x86_volatile(137)
+    if mem(40) == 6 { win64_system(call) } else { x86_linux(call) }
+    x86_volatile(139)
+}
+
+fn x86_linux(call) {
+    let service = if call == 197 {9} else if call == 73 {11}
+        else if call == 1 {60} else if call == 4 {1} else if call == 3 {0}
+        else {fail("Unsupported Linux system service.")}
+    x86_get(7,0)
+    x86_get(6,1)
+    x86_get(2,2)
+    if call == 197 {
+        x86_2(65,186) // mov r10d,MAP_PRIVATE|MAP_ANONYMOUS
+        x86_u32(34)
+        x86_get(8,4)
+        x86_get(9,5)
+    }
+    x86_byte(184)
+    x86_u32(service)
+    x86_2(15,5)
+    x86_2(72,61) // cmp rax,-4095
+    x86_u32(-4095)
+    x86_2(114,4) // a successful call leaves CF set
+    x86_3(72,247,216)
+    x86_byte(248) // clc
+    x86_save(0,0)
+}
+
+// Bounds are checked before these indexed workspace accesses. The index
+// is x0 (R12), the store value is x1 (R13) and RAX holds the base.
+fn x86_workspace(w) {
+    x86_get(0,26)
+    if w == 4167072576 { x86_4(78,139,36,224) }
+    else if w == 4162878273 { x86_4(78,137,44,224) }
+    else if w == 945843008 { x86_4(78,15,182,36); x86_byte(32) }
+    else { x86_4(70,136,44,32) }
+    0
+}
+
+// The guarded byte-sum loop reads exactly 16 bytes. PSADBW against zero
+// gives two unsigned eight-byte sums. Add them without narrowing.
+fn x86_byte_sum(w) {
+    if w == 1035993216 {
+        x86_get(0,4)
+        x86_4(243,15,111,0) // movdqu xmm0,[rax]
+    } else if w == 1848653824 {
+        x86_4(102,15,239,255) // pxor xmm7,xmm7
+        x86_4(102,15,246,199) // psadbw xmm0,xmm7
+        x86_4(102,15,112,248)
+        x86_byte(78) // pshufd xmm7,xmm0,0x4e
+        x86_4(102,15,212,199) // paddq xmm0,xmm7
+    } else {
+        x86_4(102,15,126,192) // movd eax,xmm0
+        x86_save(5,0)
+    }
+    0
+}

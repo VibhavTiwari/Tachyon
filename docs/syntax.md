@@ -2,17 +2,30 @@
 
 Start with [the basics](#the-basics) and [standard input](#read-standard-input), or jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors), [tensor arithmetic](#tensor-arithmetic) or [building tools](#building-tools-in-tachyon).
 
-Each runnable example is a complete program. Save it as `demo.ty`. From the repository root on an Apple Silicon Mac, run the following commands.
+Each runnable example is a complete program. Save it as `demo.ty`. On an Apple Silicon Mac or x86-64 Linux, run these commands from the repository root.
 
 ```sh
 ./bin/tachyon demo.ty --check
-./bin/tachyon demo.ty --dev -o demo
-./demo
+./bin/tachyon run demo.ty
 ./bin/tachyon demo.ty --production -o demo
 ./demo
 ```
 
-The first command checks the program. Both builds use the same safety checks. Production also runs Vulcan. See the [compiler overview](compiler.md) for memory and performance limits. Experimental ideas are listed in [language proposals](proposals.md).
+The first command checks the source. The second builds and runs a temporary program. The last two build and run an executable you can keep. Both build modes preserve the same safety checks.
+
+### Build options
+
+| Option | What it does |
+| --- | --- |
+| `--dev` | Build in development mode, the default |
+| `--production` | Use the Vulcan optimiser |
+| `--stats` | Show the function count and output size, or report a cache hit |
+| `--incremental` | Reuse unchanged functions across builds of the same file |
+| `--jobs 4` | Split function code generation among four workers and enable caching |
+| `--list-targets` | List the output targets |
+| `--target linux-riscv64` | Build a program for a RISC-V Linux machine |
+
+For example, `./bin/tachyon demo.ty --target windows-x86_64 --production -o demo.exe` creates a Windows executable. Use `run` for the local machine only. See the [target table](compiler.md#platform-support) and [build costs](compiler.md#incremental-and-parallel-builds). [Language proposals](proposals.md) are separate from supported syntax.
 
 ## Two ways to call a function
 
@@ -120,7 +133,63 @@ The first line points to line 3, column 5. The carets mark the name. Correct the
 
 ### Read standard input
 
-`print(value)` writes one number, string or boolean followed by a newline. To read from the terminal, reserve space with `workspace` and call `readin`. The input bytes go into that space. The return value is the number of bytes read.
+`input()` reads one line of text. `print(value)` writes a string, number or boolean followed by a newline.
+
+```tachyon
+fn main() {
+    print("What is your name?")
+    let name = input()
+    print(name)
+}
+```
+
+**Input**
+
+```text
+Mira
+```
+
+**Output**
+
+```text
+What is your name?
+Mira
+```
+
+`input()` and `input[String]()` keep spaces and remove the line ending (LF or CRLF). A blank line gives you `""`. The last line can end without a newline. Use `input("Your name? ")` to show a prompt before reading. Asking for another line after the input ends, or reading invalid UTF-8, stops the program with a message.
+
+### Ask for a number or a yes-or-no answer
+
+Put the type in brackets and an optional prompt in parentheses. The prompt leaves the cursor on the same line. The output below shows only what the program writes.
+
+```tachyon
+fn main() {
+    let age = input[Int]("Age? ")
+    print(age + 1)
+    let again = input[Bool]("Play again? ")
+    print(again)
+}
+```
+
+**Input**
+
+```text
+29
+true
+```
+
+**Output**
+
+```text
+Age? 30
+Play again? true
+```
+
+`input[Int]()` accepts a decimal whole number with an optional `+` or `-`. Other integer types work too. For example, `input[UInt8]()` accepts 0 through 255. `input[Bool]()` accepts `true` or `false`. Both ignore spaces and tabs at the ends. A wrong format or an out-of-range number stops the program and explains the problem. Reading a floating-point number directly is unsupported.
+
+### Read raw bytes
+
+For binary data, reserve space with `workspace` and call `readin`. The input bytes go into that space. The return value is the number of bytes read.
 
 ```tachyon
 fn main() {
@@ -1146,7 +1215,7 @@ fn main() {
 
 ## Memory and ownership
 
-Tachyon asks macOS for memory as needed. The compiler inserts instructions to release temporary results, replaced values and local values when their block ends. The runtime reuses small blocks and can return unused pages to macOS. Shared collection values are immutable and cannot form reference cycles.
+Tachyon asks the operating system for memory as needed. The compiler inserts instructions to release temporary results, replaced values and local values when their block ends. The runtime reuses small blocks and can return unused pages to the operating system. Shared collection values are immutable and cannot form reference cycles.
 
 ### Share a list safely
 

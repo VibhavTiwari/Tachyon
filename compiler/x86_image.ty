@@ -1,0 +1,110 @@
+// Double-precision operations use scalar SSE2, part of baseline x86-64.
+// XMM7 is reserved for constructing results before assigning destinations.
+fn x86_double(w,d,n,m) {
+    let op = band(w,4294966272)
+    let pair = band(w,4292934656)
+    if op == 2657550336 or op == 2657222656 {
+        x86_get(0,n)
+        if op == 2657550336 { x86_4(102,72,15,110) } else { x86_4(242,72,15,42) }
+        x86_byte(192+8*d)
+    } else if op == 2657484800 {
+        x86_4(102,72,15,126)
+        x86_byte(192+8*n)
+        x86_save(d,0)
+    } else if op == 2658664448 or op == 2657091584 {
+        // SIMD conversion returns MIN for either overflow direction.
+        // A positive overflow has to saturate at MAX before quantisation.
+        x86_4(242,72,15,if op == 2658664448 {44} else {45})
+        x86_byte(192+n)
+        x86_3(72,133,192)
+        x86_2(121,20)
+        x86_4(102,72,15,126)
+        x86_byte(194+8*n)
+        x86_3(72,133,210)
+        x86_2(120,10)
+        x86_2(72,184)
+        x86_u32(-1)
+        x86_u32(2147483647)
+        x86_save(d,0)
+    } else if op == 509657088 or op == 509689856 {
+        x86_4(102,72,15,126)
+        x86_byte(192+8*n)
+        x86_4(72,15,186,if op == 509657088 {240} else {248})
+        x86_byte(63)
+        x86_4(102,72,15,110)
+        x86_byte(192+8*d)
+    } else if pair == 509616128 {
+        // Compare the two finite values and normalise flags for signed Jcc.
+        x86_4(102,15,46,192+8*n+m)
+        x86_3(15,151,192) // seta al
+        x86_3(15,146,193) // setb cl
+        x86_2(56,200) // cmp al,cl
+    } else {
+        let code = if pair == 509618176 {88} else if pair == 509622272 {92}
+            else if pair == 509609984 {89} else if pair == 509614080 {94}
+            else { fail("Unsupported x86-64 floating-point operation.") }
+        x86_4(242,15,16,248+n)
+        x86_4(242,15,code,248+m)
+        x86_4(242,15,16,199+8*d)
+    }
+    0
+}
+
+fn x86_instruction(i,w) {
+    let d = band(w,31)
+    let n = band(shr(w,5),31)
+    let m = band(shr(w,16),31)
+    let op = band(w,4290772992)
+    if op == 4181721088 or op == 4177526784 or op == 960495616 or op == 956301312 {
+        x86_memory(op,w,d,n)
+    } else if op == 2432696320 or op == 3506438144 {
+        x86_immediate(op,w,d,n)
+    } else if band(w,2080374784) == 335544320 {
+        x86_branch(w,i)
+    } else if band(w,4278190080) == 1409286144 or band(w,4278190080) == 268435456 {
+        x86_address(w,i,d)
+    } else if band(w,4292935648) == 2852127712 {
+        x86_move(d,m)
+    } else if band(w,4286578688) == 3531603968 or band(w,4286578688) == 4068474880 {
+        x86_constant(w,d)
+    } else if op == 2831155200 or op == 2843738112 {
+        x86_pair(w,d,n)
+    } else if w == 3596551104 {
+        x86_3(255,101,112) // jmp qword [rbp+112]
+    } else if band(w,4294905824) == 2594113504 {
+        let inverse = band(shr(w,12),15)
+        x86_3(15,144+x86_condition(bxor(inverse,1)),192)
+        x86_3(15,182,192)
+        x86_save(d,0)
+    } else if w == 4167072576 or w == 4162878273 or w == 945843008 or w == 941648705 {
+        x86_workspace(w)
+    } else if w == 1035993216 or w == 1848653824 or w == 235027461 {
+        x86_byte_sum(w)
+    } else if band(w,4290837504) == 2470509568 or band(w,4290837504) == 3544251392 {
+        x86_get(0,n)
+        x86_4(72,193,if band(w,1073741824) == 0 {248} else {232},band(shr(w,16),63))
+        x86_save(d,0)
+    } else if band(w,2130706432) == 503316480 {
+        x86_double(w,d,n,m)
+    } else if w == 3556773889 {
+        x86_system(i)
+    } else if w != 3573751839 {
+        x86_math(w,d,n,m)
+    }
+    0
+}
+
+fn x86_relocate() {
+    var r = mem(76)
+    while r != 0 {
+        let target = mem(mem(75)+mem(r+1))
+        let site = mem(r+2)
+        if target == 0 or (target < 0) != (mem(r+3) == 1) {
+            fail("An x86-64 reference has the wrong section.")
+        }
+        let address = if target < 0 { -target } else { target }
+        file_patch32(site,address-site-4)
+        r = mem(r)
+    }
+    0
+}

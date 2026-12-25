@@ -1,0 +1,132 @@
+// iOS device object files expose a regular _main. Every normal return,
+// quit and trap reaches the same epilogue, including from nested calls.
+// x27 points to the runtime metadata for the lifetime of the process.
+fn ios_enter() {
+    r_stp_pre(29,30,31,-16)
+    r_add_imm(29,31,0)
+    for i in 0 until 5 { r_stp_pre(19+2*i,20+2*i,31,-16) }
+    0
+}
+
+fn ios_leave() {
+    r_add_imm(31,27,runtime_frame_size())
+    for i in 0 until 5 { r_ldp_post(27-2*i,28-2*i,31,16) }
+    r_ldp_post(29,30,31,16)
+    r_ret()
+}
+
+// Record each external branch in reverse address order. Words 42..44
+// store the relocation list, count and referenced symbol mask.
+fn ios_branch(id) {
+    let p = alloc(3)
+    poke(p,mem(42))
+    poke(p+1,emit(2483027968)*4)
+    poke(p+2,id)
+    poke(42,p)
+    poke(43,mem(43)+1)
+    poke(44,bor(mem(44),shl(1,id)))
+}
+
+fn ios_name(id) -> String {
+    if id == 0 { "_main" }
+    else if id == 1 { "___error" }
+    else if id == 2 { "_mmap" }
+    else if id == 3 { "_munmap" }
+    else if id == 4 { "_read" }
+    else { "_write" }
+}
+
+// libSystem calls may clobber the runtime's live arguments, loop state
+// and temporaries. Save x1..x17, q0..q7 and a frame record. The platform
+// reserves x18. The runtime does not use q8..q31 on this target.
+fn ios_call(op) {
+    if op == 1 { ios_leave() }
+    else {
+        let id = if op == 197 {2} else if op == 73 {3}
+            else if op == 3 {4} else if op == 4 {5}
+            else { fail("Unknown iOS runtime operation.") }
+        r_stp_pre(29,30,31,-16)
+        r_add_imm(29,31,0)
+        for i in 0 until 8 { r_stp_pre(1+2*i,2+2*i,31,-16) }
+        r_stp_pre(17,31,31,-16)
+        for i in 0 until 4 { r_bits(2914977760+i*2050) } // stp qN,qN+1,[sp,#-32]!
+        ios_branch(id)
+        // Only -1 sets carry. munmap returns a 32-bit int. On failure
+        // return the thread's positive errno and explicitly set carry.
+        r_bits(if op == 73 {822084639} else {2969568287}) // cmn w0 or x0,#1
+        let success = emit(0)
+        ios_branch(1)
+        r_bits(3107979264) // ldr w0,[x0]
+        r_cmp(0,0)
+        cg_when(success,pos(),3)
+        for i in 0 until 4 { r_bits(2898331616+(3-i)*2050) } // ldp qN,qN+1,[sp],#32
+        r_ldp_post(17,31,31,16)
+        for i in 0 until 8 { r_ldp_post(15-2*i,16-2*i,31,16) }
+        r_ldp_post(29,30,31,16)
+    }
+    0
+}
+
+// Keep the position-relative code and constant pool in one section.
+// Only the external BL sites need ARM64_RELOC_BRANCH26 relocations.
+fn ios_object(storage,size) {
+    let base = storage+4096-312
+    poke(70,base)
+    let reloc = 312+(size+7)/8*8
+    let symbols = reloc+mem(43)*8
+    let ids = alloc(6)
+    var count = 1
+    for id in 1 to 5 {
+        if band(mem(44),shl(1,id)) != 0 {
+            poke(ids+id,count)
+            count = count+1
+        }
+    }
+    let strings = symbols+count*16
+    var length = 1
+    for id in 0 to 5 {
+        let index = mem(ids+id)
+        if id == 0 or index != 0 {
+            let label = ios_name(id)
+            image_pair(base+symbols+index*16,length,if id == 0 {271} else {1})
+            image_name(base+strings+length,label)
+            length = length+textlen(label)+1
+        }
+    }
+    length = (length+7)/8*8
+    var p = mem(42)
+    var dest = base+reloc
+    while p != 0 {
+        image_pair(dest,mem(p+1),754974720+mem(ids+mem(p+2)))
+        dest = dest+8
+        p = mem(p)
+    }
+
+    // MH_OBJECT, four commands, one unnamed segment with __TEXT,__text.
+    image_pair(base,4277009103,16777228)
+    image_pair(base+8,0,1)
+    image_pair(base+16,4,280)
+    image_pair(base+32,25,152)
+    poke(base/8+8,size)
+    poke(base/8+9,312)
+    poke(base/8+10,size)
+    image_pair(base+88,7,5)
+    image_pair(base+96,1,0)
+    image_name(base+104,"__text")
+    image_name(base+120,"__TEXT")
+    poke(base/8+18,size)
+    image_pair(base+152,312,3)
+    image_pair(base+160,reloc,mem(43))
+    image_pair(base+168,1024,0)
+
+    // LC_BUILD_VERSION for iOS 15, LC_SYMTAB and LC_DYSYMTAB.
+    image_pair(base+184,50,24)
+    image_pair(base+192,2,983040)
+    image_pair(base+208,2,24)
+    image_pair(base+216,symbols,count)
+    image_pair(base+224,strings,length)
+    image_pair(base+232,11,80)
+    image_pair(base+248,0,1)
+    image_pair(base+256,1,count-1)
+    strings+length
+}

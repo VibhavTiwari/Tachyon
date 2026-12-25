@@ -1,0 +1,237 @@
+// RV64IMFD. Keep the shared instruction stream's live integer values in
+// registers. x29 and x30 preserve comparisons, x31 is a linker temporary.
+// Linux entry needs no TLS or global pointer. All data is PC-relative.
+fn rv_reg(slot) {
+    if slot < 18 { slot+10 }
+    else if slot == 19 {28}
+    else if slot >= 23 and slot <= 29 {slot-20}
+    else if slot == 30 {1}
+    else if slot == 31 {0}
+    else { fail("Unsupported register in RISC-V output.") }
+}
+fn rv_base(slot) { if slot == 31 {2} else {rv_reg(slot)} }
+fn rv_bits(word) {
+    let at = mem(73)
+    if at+4 > mem(74) { fail("The RISC-V code section is too large.") }
+    let addr = mem(70)/8+at/8
+    poke(addr,bor(mem(addr),shl(band(word,4294967295),(at%8)*8)))
+    poke(73,at+4)
+}
+fn rv_i(code,d,n,k) { rv_bits(code + d*128+n*32768+band(k,4095)*1048576) }
+fn rv_r(code,d,n,m) { rv_bits(code + d*128+n*32768+m*1048576) }
+fn rv_move(d,n) { rv_i(19,d,n,0) }
+fn rv_store(code,d,n,k) {
+    rv_bits(code + band(k,31)*128 + n*32768 + d*1048576 + band(k,4064)*1048576)
+}
+fn rv_adjust(d,n,k) {
+    if k >= -2048 and k <= 2047 { rv_i(19,d,n,k) }
+    else {
+        let hi = band(k+2048,-4096)
+        rv_bits(hi+31*128+55)
+        rv_r(51,31,n,31)
+        rv_i(19,d,31,k-hi)
+    }
+    0
+}
+fn rv_constant(w,d) {
+    let bits = band(shr(w,5),65535)
+    let shift = band(shr(w,21),3)*16
+    let target = if band(w,536870912) != 0 {31} else {d}
+    // MOVK only follows MOVZ or an earlier, disjoint halfword.
+    rv_adjust(target,0,bits)
+    if shift != 0 { rv_i(4115,target,target,shift) }
+    if target == 31 { rv_r(24627,d,d,31) }
+    0
+}
+fn rv_memory(op,w,d,n) {
+    let wide = band(op,2147483648) != 0
+    let offset = band(shr(w,10),4095)*(if wide {8} else {1})
+    var base = n
+    var lo = offset
+    if offset >= 2048 {
+        let hi = band(offset+2048,-4096)
+        rv_bits(hi+31*128+55)
+        rv_r(51,31,n,31)
+        base = 31
+        lo = offset-hi
+    }
+    if band(op,4194304) == 0 { rv_store(if wide {12323} else {35},d,base,lo) }
+    else { rv_i(if wide {12291} else {16387},d,base,lo) }
+    0
+}
+fn rv_pair(w,d,n) {
+    if n != 31 { fail("Expected a stack pair in RISC-V output.") }
+    let other = rv_reg(band(shr(w,10),31))
+    let offset = sign_extend(band(shr(w,15),127),64)*8
+    if offset == -16 and band(w,4194304) == 0 {
+        rv_adjust(2,2,-16)
+        rv_store(12323,d,2,0)
+        rv_store(12323,other,2,8)
+    } else if offset == 16 and band(w,4194304) != 0 {
+        rv_i(12291,d,2,0)
+        rv_i(12291,other,2,8)
+        rv_adjust(2,2,16)
+    } else { fail("Unexpected RISC-V stack adjustment.") }
+    0
+}
+// Materialise a predicate. The signed overflow flag is the high bit
+// of x31, consumed immediately after a checked arithmetic operation.
+fn rv_condition(cond,d) {
+    let pair = band(cond,14)
+    if pair == 0 {
+        rv_r(16435,d,29,30)
+        rv_i(12307,d,d,1)
+    } else if pair == 2 { rv_r(12339,d,29,30) }
+    else if pair == 4 { rv_r(1073741875,d,29,30); rv_r(8243,d,d,0) }
+    else if pair == 6 { rv_r(8243,d,31,0) }
+    else if pair == 8 { rv_r(12339,d,30,29) }
+    else if pair == 10 { rv_r(8243,d,29,30) }
+    else if pair == 12 { rv_r(8243,d,30,29) }
+    else { fail("Unknown condition in RISC-V output.") }
+    if (band(cond,1) != 0) != (pair == 2 or pair == 10) { rv_i(16403,d,d,1) }
+    0
+}
+fn rv_fix(index,d,data) {
+    if index < 0 or index >= mem(78) { fail("Invalid RISC-V branch destination.") }
+    let ref = alloc(5)
+    poke(ref,mem(76))
+    poke(ref+1,index)
+    poke(ref+2,mem(73))
+    poke(ref+3,data)
+    poke(ref+4,d)
+    poke(76,ref)
+    rv_bits(0)
+    rv_bits(0)
+}
+fn rv_relocate() {
+    var p = mem(76)
+    while p != 0 {
+        let at = mem(p+2)
+        let address = mem(mem(75)+mem(p+1))
+        let data = mem(p+3)
+        if address == 0 or (address < 0) != (data == 1) {
+            fail("A RISC-V reference has the wrong section.")
+        }
+        let offset = (if address < 0 {-address} else {address})-at
+        let hi = band(offset+2048,-4096)
+        let d = mem(p+4)
+        // auipc t6 followed by addi for data, jalr for code.
+        file_patch32(at,hi+3991)
+        file_patch32(at+4,(if data == 1 {19} else {103})+128*d+32768*31+1048576*band(offset-hi,4095))
+        p = mem(p)
+    }
+    0
+}
+fn rv_alu(w,d,n,m) {
+    let high = band(w,4292870144)
+    let op = band(w,4292934656)
+    if high == 2332033024 or high == 2868903936 or high == 3405774848 or high == 3942645760 {
+        let shift = band(shr(w,10),63)
+        var right = m
+        if shift > 0 { rv_i(4115,31,m,shift); right = 31 }
+        let add = high == 2332033024 or high == 2868903936
+        let flags = high == 2868903936 or high == 3942645760
+        if flags { rv_move(29,n); rv_move(30,right) }
+        if d != 0 {
+            rv_r(if add {51} else {1073741875},d,n,right)
+            if flags {
+                // Subtraction overflows if a and b differ in sign and
+                // the result's sign differs from a. Addition reverses the first test.
+                rv_r(16435,31,29,30)
+                if add { rv_i(16403,31,31,-1) }
+                rv_r(16435,30,29,d)
+                rv_r(28723,31,31,30)
+                rv_move(29,d)
+                rv_move(30,0)
+            }
+        }
+    } else if op == 2600500224 { rv_r(33554483,d,n,m) }
+    else if op == 2604694528 { rv_r(33558579,d,n,m) }
+    else if band(w,4292902912) == 2600501248 {
+        rv_r(33554483,31,n,m)
+        rv_r(1073741875,d,rv_reg(band(shr(w,10),31)),31)
+    } else if op == 2596276224 or op == 2596277248 {
+        // Integer division by zero returns zero in the shared stream.
+        rv_r(if op == 2596277248 {33570867} else {33574963},31,n,m)
+        rv_r(12339,d,0,m)
+        rv_r(33554483,d,d,31)
+    } else if op == 2315255808 { rv_r(28723,d,n,m) }
+    else if op == 2852126720 { rv_r(24627,d,n,m) }
+    else if op == 3388997632 { rv_r(16435,d,n,m) }
+    else if op == 2596282368 { rv_r(4147,d,n,m) }
+    else if op == 2596283392 { rv_r(20531,d,n,m) }
+    else { fail("Unsupported RISC-V arithmetic operation.") }
+    0
+}
+fn rv_double(w,d,n,m) {
+    let op = band(w,4294966272)
+    let pair = band(w,4292934656)
+    if op == 2657550336 { rv_r(121*33554432+83,d,rv_reg(n),0) }
+    else if op == 2657484800 { rv_r(113*33554432+83,rv_reg(d),n,0) }
+    else if op == 2657222656 { rv_r(105*33554432+83,d,rv_reg(n),2) }
+    else if op == 2658664448 or op == 2657091584 {
+        let rounding = if op == 2658664448 {4096} else {0}
+        rv_r(97*33554432+83+rounding,rv_reg(d),n,2)
+    } else if op == 509657088 or op == 509689856 {
+        rv_r(17*33554432+83+(if op == 509657088 {8192} else {4096}),d,n,n)
+    } else if pair == 509616128 {
+        rv_r(81*33554432+4179,29,m,n)
+        rv_r(81*33554432+4179,30,n,m)
+    } else {
+        let f = if pair == 509618176 {1} else if pair == 509622272 {5}
+            else if pair == 509609984 {9} else if pair == 509614080 {13}
+            else { fail("Unsupported RISC-V floating-point operation.") }
+        rv_r(f*33554432+83,d,n,m)
+    }
+    0
+}
+fn rv_system(i) {
+    let setup = source_word(i-1)
+    if band(setup,4292870175) != 3531603984 { fail("Expected a system call number.") }
+    let op = band(shr(setup,5),65535)
+    let service = if op == 3 {63} else if op == 4 {64} else if op == 1 {93}
+        else if op == 197 {222} else if op == 73 {215} else {fail("Unknown Linux system call.")}
+    if op == 197 { rv_i(19,13,0,34) }
+    rv_move(29,17)
+    rv_i(19,17,0,service)
+    rv_bits(115)
+    rv_move(17,29)
+    rv_move(29,10)
+    rv_adjust(30,0,-4095)
+    rv_r(99+6*4096+4*256,0,10,30) // bltu a0,x30,+8
+    rv_r(1073741875,10,0,10)
+}
+fn rv_instruction(i,w) {
+    let d = band(w,31)
+    let n = band(shr(w,5),31)
+    let m = band(shr(w,16),31)
+    let op = band(w,4290772992)
+    if op == 4181721088 or op == 4177526784 or op == 960495616 or op == 956301312 {
+        rv_memory(op,w,rv_reg(d),rv_base(n))
+    } else if op == 2432696320 or op == 3506438144 {
+        rv_adjust(rv_base(d),rv_base(n),(if op == 2432696320 {1} else {-1})*band(shr(w,10),4095))
+    } else if band(w,2080374784) == 335544320 {
+        rv_fix(i+sign_extend(band(w,67108863),33554432),shr(w,31),0)
+    } else if band(w,4278190080) == 1409286144 {
+        rv_condition(band(w,15),31)
+        rv_bits(99+31*32768+6*256) // beq t6,zero,+12
+        rv_fix(i+sign_extend(band(shr(w,5),524287),262144),0,0)
+    } else if band(w,4278190080) == 268435456 {
+        rv_fix(i+sign_extend(band(shr(w,5),524287),262144),rv_reg(d),1)
+    } else if band(w,4292935648) == 2852127712 {
+        rv_move(rv_reg(d),rv_reg(m))
+    } else if band(w,4286578688) == 3531603968 or band(w,4286578688) == 4068474880 {
+        rv_constant(w,rv_reg(d))
+    } else if op == 2831155200 or op == 2843738112 {
+        rv_pair(w,rv_reg(d),n)
+    } else if w == 3596551104 { rv_i(103,0,1,0) }
+    else if band(w,4294905824) == 2594113504 {
+        rv_condition(bxor(band(shr(w,12),15),1),rv_reg(d))
+    } else if band(w,4290837504) == 2470509568 {
+        rv_i(20499,rv_reg(d),rv_reg(n),1024+band(shr(w,16),63))
+    } else if band(w,2130706432) == 503316480 {
+        rv_double(w,d,n,m)
+    } else if w == 3556773889 { rv_system(i) }
+    else if w != 3573751839 { rv_alu(w,rv_reg(d),rv_reg(n),rv_reg(m)) }
+    0
+}

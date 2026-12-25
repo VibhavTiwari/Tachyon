@@ -7,6 +7,7 @@ fn binding(id) {
 }
 
 fn bindname(id, t, mut) {
+    if t >= 15 { require_runtime(28) }
     if binding(id) != 0 { namederror(id, "already has a value here. Choose another name.") }
     let b = alloc(5)
     let slot = freshslot()
@@ -20,14 +21,14 @@ fn bindname(id, t, mut) {
 }
 
 // Function descriptor: code position, body, frame size, arity, result,
-// first token, resolution state, next, name, up to eight (name, type) pairs.
+// first token, resolution state, next, name, up to eight (name, type) pairs, runtime groups.
 fn signature() {
     expect(300)
     let id = name()
     if mem(id+3) != 0 or mem(id+4) != 0 or mem(id+5) != 0 {
         namederror(id, "is already defined. Give this function a different name.")
     }
-    let f = alloc(25)
+    let f = alloc(26)
     poke(id+3, f)
     poke(f+8, id)
     expect(40)

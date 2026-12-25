@@ -1,0 +1,112 @@
+// Workspace words: 70 file base, 71 end of instructions, 72 data spans,
+// 73 output cursor, 74 capacity, 75 source-to-output map, 76 fixups,
+// 77 input instructions, 78 input words, 79 payload bytes, 80 Windows imports.
+fn data_span(start, stop) {
+    let item = alloc(3)
+    poke(item,mem(72))
+    poke(item+1,start)
+    poke(item+2,stop)
+    poke(72,item)
+}
+
+fn file_patch32(p, v) {
+    if p < 0 or p+4 > mem(74) { fail("Invalid relocation.") }
+    let at = mem(70)+p
+    setbyte(at,v)
+    setbyte(at+1,shr(v,8))
+    setbyte(at+2,shr(v,16))
+    setbyte(at+3,shr(v,24))
+}
+fn sign_extend(v,sign) { bxor(v,sign)-sign }
+fn source_word(index) {
+    let word = mem(mem(77)+shr(index,1))
+    band(shr(word,band(index,1)*32),4294967295)
+}
+
+fn mark_data(start,stop) {
+    if start < 0 or start > stop or stop > mem(78) { fail("Invalid data range.") }
+    for i in start until stop {
+        poke(mem(75)+i,-1)
+    }
+    0
+}
+
+fn elf_segment(index,kind,flags,offset,length) {
+    let p = mem(70)/8+8+index*7
+    poke(p,kind+shl(flags,32))
+    poke(p+1,offset)
+    poke(p+2,offset)
+    poke(p+3,offset)
+    poke(p+4,length)
+    poke(p+5,length)
+    poke(p+6,4096)
+}
+
+fn elf_header(text,data,size,rv: Bool) {
+    // ET_DYN without an interpreter. All addresses are PC-relative, so
+    // Linux can randomise the image base without a dynamic linker.
+    let p = mem(70)/8
+    poke(p,282584257676671)
+    poke(p+2,4294967299+(if rv {243} else {62})*65536)
+    poke(p+3,4096)
+    poke(p+4,64)
+    poke(p+6,shl(64,32)+shl(56,48)+(if rv {4} else {0}))
+    let count = if size == data {2} else {3}
+    poke(p+7,count)
+    elf_segment(0,1,5,0,text)
+    elf_segment(1,1685382481,6,0,0)
+    if count == 3 { elf_segment(2,1,4,data,size-data) }
+    0
+}
+
+fn file_word(v) {
+    file_patch32(mem(73),v)
+    poke(73,mem(73)+4)
+}
+
+fn translated_image(base,size) {
+    if size < 4 or size%4 != 0 or mem(71) == 0 or mem(71) > size/4 {
+        fail("The linker needs a nonempty instruction stream.")
+    }
+    let words = size/4
+    poke(77,base/8+512)
+    poke(78,words)
+    poke(75,alloc(words))
+    // Include page alignment and space for the PE import and relocation tables.
+    poke(74,20480+words*64)
+    poke(70,alloc(mem(74)/8)*8)
+    poke(73,4096)
+    let rv = mem(40) == 4
+    if not rv { x86_start() }
+    var span = mem(72)
+    while span != 0 {
+        mark_data(mem(span+1),mem(span+2))
+        span = mem(span)
+    }
+    mark_data(mem(71),words)
+    for i in 0 until mem(71) {
+        if mem(mem(75)+i) == 0 {
+            poke(mem(75)+i,mem(73))
+            if rv { rv_instruction(i,source_word(i)) } else { x86_instruction(i,source_word(i)) }
+        }
+    }
+    let text = mem(73)
+    let data = (text+4095)/4096*4096
+    poke(73,data)
+    for i in 0 until words {
+        if mem(mem(75)+i) < 0 {
+            // Keep the pool's original word parity. linkpool may already
+            // have inserted one word of padding before a 64-bit value.
+            if i == mem(71) and mem(73)%8 != (i%2)*4 { file_word(0) }
+            poke(mem(75)+i,-mem(73))
+            file_word(source_word(i))
+        }
+    }
+    let length = mem(73)
+    poke(79,text-4096+length-data)
+    if rv { rv_relocate() } else { x86_relocate() }
+    if mem(40) == 6 { win64_header(data,length) } else {
+        elf_header(text,data,length,rv)
+        length
+    }
+}

@@ -1,5 +1,5 @@
 // All branch addresses and offsets in the linker count instruction words.
-// Mach-O file offsets are only introduced at the final packing step.
+// File offsets are introduced at the final packing step.
 fn pos() { mem(20) }
 fn patch(i, value) {
     if i < 0 or i >= pos() { fail("Invalid code patch.") }
@@ -36,6 +36,7 @@ fn r_mov_imm(d, value) {
     0
 }
 fn r_label(name: String) { poke(symbol(name) + 8, pos() + 1) }
+fn optionalrt(name: String) { mem(symbol(name) + 8)-1 }
 fn rt(name: String) {
     let offset = mem(symbol(name) + 8)
     if offset == 0 { fail("Unknown runtime symbol.") }
@@ -55,10 +56,14 @@ fn r_b(name: String) { r_ref(name, 335544320, 0) }
 fn r_b_cond(cond, name: String) { r_ref(name, 1409286144 + cond, 1) }
 fn r_adr(reg, name: String) { r_ref(name, 268435456 + reg, 1) }
 fn r_result() {
-    poke(26, emit(3573751839))
-    emit(3573751839)
+    let t = if mem(17) == 0 { 1 } else { mem(mem(17)+4) }
+    poke(26, pos())
+    if t >= 4 { emit(3573751839) }
+    if t != 0 { emit(3573751839) }
+    0
 }
 fn r_data(s: String) {
+    let first = pos()
     let start = mem(21) * 8 + pos() * 4
     let n = textlen(s)
     var i = 0
@@ -67,6 +72,7 @@ fn r_data(s: String) {
         setbyte(start + i, textbyte(s, i))
         i = i + 1
     }
+    if mem(40) == 2 or mem(40) == 4 or mem(40) == 6 { data_span(first,pos()) }
     0
 }
 fn r_resolve() {
@@ -160,7 +166,7 @@ fn linkprogram(f) {
             target = rt("rt_num_print")
             patch(mem(26), 3531603969 + dtype(result) * 32)
         }
-        let at = mem(26) + 1
+        let at = mem(26) + (if result >= 4 {1} else {0})
         patch(at, 2483027968 + band(target - at, 67108863))
     }
     var p = mem(23)
@@ -171,5 +177,6 @@ fn linkprogram(f) {
         patch(at, 2483027968 + band(target - at, 67108863))
         p = mem(p)
     }
+    poke(71,pos())
     linkpool()
 }

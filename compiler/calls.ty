@@ -1,4 +1,5 @@
 fn systemcall(id, args, at) {
+    require_runtime(29)
     let label = if isname(id,"workspace") { "rt_workspace" }
         else if isname(id,"mem") { "rt_mem" }
         else if isname(id,"poke") { "rt_poke" }
@@ -28,13 +29,22 @@ fn systemcall(id, args, at) {
 }
 
 fn builtin(id, args, hint, at) {
-    if isname(id,"print") {
+    if isname(id,"input") {
+        inputvalue(3,args)
+    } else if isname(id,"print") {
         seq_check(args,1)
         let t = typ(args)
         if numeric(t) { printnumber(args) }
         else if t == 3 { native("rt_print_text",args,0,0) }
         else if t == 2 { native("rt_print_bool",args,0,0) }
         else { fail("Print a number, a string or a boolean.") }
+    } else if isname(id,"sha256block") {
+        seq_check(args,2)
+        need(typ(args),1)
+        need(typ(mem(args+5)),1)
+        require_runtime(29)
+        require_runtime(33)
+        native("rt_sha256block",args,1,0)
     } else {
         var n = variant(id,args,hint)
         if n == 0 { n = tensorcall(id,args) }

@@ -95,6 +95,11 @@ fn image_constants(k) {
 }
 
 fn image_compress(k, block) {
+    if sha256block(k,block) == 0 { image_compress_portable(k,block) }
+    0
+}
+
+fn image_compress_portable(k, block) {
     let mask = 4294967295
     let state = k + 64
     let schedule = state + 8

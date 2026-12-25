@@ -147,6 +147,7 @@ fn lexnumber(start, token) {
 
 fn lex() {
     keywords()
+    let input_id = symbol("input")
     var i = mem(2)
     let first = alloc((mem(12) - i + 3) * 4)
     poke(15,first)
@@ -165,6 +166,9 @@ fn lex() {
             continue
         }
         poke(3,p)
+        if (c == 40 or c == 91) and p > first and mem(p-4) == 270 and mem(p-3) == input_id {
+            poke(41,1)
+        }
         poke(p+2,i)
         poke(p+3,nl)
         nl = 0

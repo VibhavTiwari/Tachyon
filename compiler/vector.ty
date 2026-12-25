@@ -1,0 +1,78 @@
+// Production can reduce packed bytes sixteen at a time on ARM64 and x86-64. The
+// widening horizontal sum cannot exceed 16 * 255 = 4080. Bytes are
+// nonnegative, so the checked scalar add traps exactly when a prefix of
+// the original loop would have overflowed. Read only complete vectors.
+fn byte_reduction(accumulator) {
+    r_ldr(3, 0, 0)
+    r_ldr(4, 0, 8)
+    if accumulator < 0 { cg_immediate(0, 0) }
+    else { cg_load(0, 31, accumulator) }
+    cg_immediate(9, 16)
+    let test = pos()
+    r_cmp(3, 9)
+    let small = emit(0)
+    emit(1035993216) // ldr q0, [x4]
+    emit(1848653824) // uaddlv h0, v0.16b
+    emit(235027461) // umov w5, v0.h[0]
+    r_adds(0, 0, 5)
+    cg_test(6, rt("err_overflow"))
+    r_add_imm(4, 4, 16)
+    r_sub_imm(3, 3, 16)
+    cg_jump(test)
+    cg_when(small, pos(), 3)
+    r_cmp(3, 31)
+    let done = emit(0)
+    let tail = pos()
+    r_ldrb(5, 4, 0)
+    r_adds(0, 0, 5)
+    cg_test(6, rt("err_overflow"))
+    r_add_imm(4, 4, 1)
+    r_sub_imm(3, 3, 1)
+    r_cmp(3, 31)
+    cg_test(1, tail)
+    cg_when(done, pos(), 0)
+}
+
+// Recognise only a single integer accumulator update with two direct
+// operands. Calls, other writes, additional statements and control flow
+// must stay in their original order.
+fn byte_accumulator(n) {
+    var slot = -1
+    if mem(106) != 0 and cg_wide_ops() and mem(n) == 19 and mem(n + 4) == 1 {
+        let body = mem(n + 3)
+        let update = mem(body + 1)
+        if mem(body) == 4 and mem(update) == 3 and mem(update + 3) == 1 and mem(update + 5) == 0 {
+            let add = mem(update + 2)
+            if mem(add) == 9 and mem(add + 1) == 43 and typ(add) == 1 {
+                let left = mem(add + 2)
+                let right = mem(add + 3)
+                let acc = mem(update + 1)
+                let item = mem(n + 1)
+                let a = mem(left + 1)
+                let b = mem(right + 1)
+                if mem(left) == 2 and mem(right) == 2 and ((a == acc and b == item) or (a == item and b == acc)) {
+                    slot = acc
+                }
+            }
+        }
+    }
+    slot
+}
+
+fn cg_reduce(n, slot, free) {
+    let source = mem(n + 2)
+    let borrow = mem(source) == 2
+    if borrow {
+        cg_load(0, 31, mem(source + 1))
+    } else {
+        cg_expr(source, free, 0)
+        cg_move(6, 0)
+    }
+    byte_reduction(slot)
+    cg_save(0, slot)
+    if not borrow {
+        cg_move(0, 6)
+        cg_call_native(rt("rt_drop"))
+    }
+    cg_immediate(0, 0)
+}

@@ -11,9 +11,11 @@ case "$#:${1-}" in
     0:|1:--verify) ;;
     *) echo "Usage: tools/bootstrap [--verify]" >&2; exit 2 ;;
 esac
-if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
-    fail "Build Tachyon on an Apple Silicon Mac outside Rosetta."
-fi
+case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) seed=bootstrap/tachyon-arm64; mode=p ;;
+    Linux:x86_64) seed=bootstrap/tachyon-linux-x86_64; mode=y ;;
+    *) fail "Build Tachyon on Apple Silicon macOS or x86-64 Linux." ;;
+esac
 mkdir -p build
 tmp=$(mktemp -d build/.bootstrap.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
@@ -21,18 +23,27 @@ trap 'exit 1' HUP INT TERM
 
 # The digest checks the executable.
 # Both the source and the pinned digest must come from a trusted checkout.
-cp bootstrap/tachyon-arm64 "$tmp/seed"
-actual=$(shasum -a 256 <"$tmp/seed")
-expected=$(cat bootstrap/tachyon-arm64.sha256)
+cp "$seed" "$tmp/seed"
+if [ "$mode" = p ]; then
+    actual=$(shasum -a 256 <"$tmp/seed")
+else
+    actual=$(sha256sum <"$tmp/seed")
+fi
+expected=$(cat "$seed.sha256")
 [ "${actual%% *}" = "$expected" ] || fail "Bootstrap checksum mismatch. Check the seed and its digest."
 check_stage() {
     chmod 755 "$1"
-    /usr/bin/codesign --verify --strict "$1"
+    if [ "$mode" = p ]; then /usr/bin/codesign --verify --strict "$1"; fi
 }
 check_stage "$tmp/seed"
-printf p >"$tmp/input"
+printf %s "$mode" >"$tmp/input"
 cat compiler/*.ty >>"$tmp/input"
-"$tmp/seed" <"$tmp/input" >"$tmp/stage1"
+if [ "$mode" = p ]; then
+    cat "$tmp/input" bootstrap/compat.ty >"$tmp/first"
+else
+    cp "$tmp/input" "$tmp/first"
+fi
+"$tmp/seed" <"$tmp/first" >"$tmp/stage1"
 check_stage "$tmp/stage1"
 "$tmp/stage1" <"$tmp/input" >"$tmp/stage2"
 check_stage "$tmp/stage2"

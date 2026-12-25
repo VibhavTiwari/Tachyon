@@ -2,22 +2,33 @@
 // Registers x23 and x26 hold the bounds and base of a checked word workspace.
 // x27 and x28 hold the heap metadata and the stack limit.
 
+fn runtime_frame_size() { if mem(41) == 1 {176} else {160} }
+
 fn runtime_base_0() {
 
     r_label("entry")
-    r_mov_imm(23, 0)
-    r_mov_imm(26, 0)
-    r_sub_imm(31, 31, 160)
+    if mem(40) == 5 { ios_enter() }
+    if mem(29) != 0 {
+        r_mov_imm(23, 0)
+        r_mov_imm(26, 0)
+    }
+    r_sub_imm(31, 31, runtime_frame_size())
     r_add_imm(27, 31, 0)
-    r_str(31, 27, 32)
-    r_str(31, 27, 40)
-    r_str(31, 27, 48)
-    r_str(31, 27, 56)
-    r_str(31, 27, 64)
-    r_str(31, 27, 72)
-    r_str(31, 27, 80)
-    r_str(31, 27, 88)
-    r_str(31, 27, 96)
+    if mem(41) == 1 {
+        r_str(31, 27, 160)
+        r_str(31, 27, 168)
+    }
+    if mem(28) != 0 {
+        r_str(31, 27, 32)
+        r_str(31, 27, 40)
+        r_str(31, 27, 48)
+        r_str(31, 27, 56)
+        r_str(31, 27, 64)
+        r_str(31, 27, 72)
+        r_str(31, 27, 80)
+        r_str(31, 27, 88)
+        r_str(31, 27, 96)
+    }
     r_mov_imm(9, 524288)
     r_sub(28, 27, 9)
     poke(25, emit(0))
@@ -27,6 +38,10 @@ fn runtime_base_0() {
     r_mov_imm(0, 0)
     r_b("rt_terminate")
 
+    0
+}
+
+fn runtime_alloc_0() {
     r_label("rt_alloc")
     r_str(1, 27, 104)
     r_str(2, 27, 112)
@@ -70,8 +85,7 @@ fn runtime_base_0() {
     r_mov_imm(3, 4098)
     r_mov_imm(4, -1)
     r_mov_imm(5, 0)
-    r_mov_imm(16, 197)
-    r_svc(128)
+    host_syscall(197)
     r_b_cond(2, "err_arena")
     r_ldr(1, 27, 144)
     r_str(31, 0, 0)
@@ -135,8 +149,7 @@ fn runtime_base_0() {
     r_mov_imm(3, 4098)
     r_mov_imm(4, -1)
     r_mov_imm(5, 0)
-    r_mov_imm(16, 197)
-    r_svc(128)
+    host_syscall(197)
     r_b_cond(2, "err_arena")
     r_mov(1, 0)
     r_ldr(16, 27, 144)
@@ -203,6 +216,7 @@ fn runtime_base_1() {
     r_ret()
 
     r_label("rt_free")
+    if mem(41) == 1 { input_unlink() }
     r_sub_imm(0, 0, 48)
     r_ldr(2, 0, 0)
     r_ldr(1, 0, 8)
@@ -248,8 +262,7 @@ fn runtime_base_1() {
     r_mov_imm(1, 16384)
 
     r_label(".allocator.unmap")
-    r_mov_imm(16, 73)
-    r_svc(128)
+    host_syscall(73)
     r_b_cond(2, "err_free")
 
     r_label(".allocator.return")
@@ -257,6 +270,10 @@ fn runtime_base_1() {
 
     r_label("rt_allocator_end")
 
+    0
+}
+
+fn runtime_print_1() {
     r_label("rt_print_text")
     r_ldr(14, 0, 0)
     r_add_imm(13, 0, 8)
@@ -392,8 +409,7 @@ fn runtime_base_1() {
 
 fn runtime_base_2() {
     r_mov(2, 14)
-    r_mov_imm(16, 4)
-    r_svc(128)
+    host_syscall(4)
     r_b_cond(2, "rt_write_error")
     r_cmp(0, 31)
     r_b_cond(13, "rt_failed")
@@ -415,8 +431,7 @@ fn runtime_base_2() {
     r_mov_imm(0, 1)
 
     r_label("rt_terminate")
-    r_mov_imm(16, 1)
-    r_svc(128)
+    host_syscall(1)
     r_b("rt_terminate")
 
     r_label("msg_true")
@@ -488,6 +503,7 @@ fn runtime_drop_3() {
     r_ldr(2, 1, 8)
     r_cmp(2, 31)
     r_b_cond(0, ".adopt.done")
+    if mem(41) == 1 { input_map_walk(".adopt.run") }
     r_mov_imm(5, 3)
     r_cmp(2, 5)
     r_b_cond(0, ".adopt.view")
@@ -574,6 +590,12 @@ fn runtime_drop_3() {
     r_ldr(2, 1, 8)
     r_cmp(2, 31)
     r_b_cond(0, ".drop.done")
+    if mem(41) == 1 {
+        r_mov_imm(5, 7)
+        r_cmp(2, 5)
+        r_b_cond(0, ".drop.done")
+        input_map_walk(".drop.run")
+    }
     r_mov_imm(5, 3)
     r_cmp(2, 5)
     r_b_cond(0, ".drop.view")
@@ -3142,8 +3164,7 @@ fn runtime_system_19() {
     r_mov_imm(3, 4098)
     r_mov_imm(4, -1)
     r_mov_imm(5, 0)
-    r_mov_imm(16, 197)
-    r_svc(128)
+    host_syscall(197)
     r_b_cond(2, "err_arena")
     r_mov(26, 0)
     r_mov(0, 23)
@@ -3242,8 +3263,7 @@ fn runtime_system_19() {
     r_mov(0, 15)
     r_mov(1, 13)
     r_mov(2, 14)
-    r_mov_imm(16, 4)
-    r_svc(128)
+    host_syscall(4)
     r_b_cond(2, ".send.error")
     r_cmp(0, 31)
     r_b_cond(13, "rt_failed")
@@ -3276,8 +3296,7 @@ fn runtime_system_19() {
     r_mov(0, 15)
     r_mov(1, 13)
     r_mov(2, 14)
-    r_mov_imm(16, 4)
-    r_svc(128)
+    host_syscall(4)
     r_b_cond(2, ".warn.error")
     r_cmp(0, 31)
     r_b_cond(13, "rt_failed")
@@ -3303,12 +3322,12 @@ fn runtime_system_19() {
     r_add(13, 26, 0)
     r_mov(14, 1)
 
+    if mem(41) == 1 { input_read_buffered() }
     r_label(".readin.again")
     r_mov_imm(0, 0)
     r_mov(1, 13)
     r_mov(2, 14)
-    r_mov_imm(16, 3)
-    r_svc(128)
+    host_syscall(3)
     r_b_cond(2, ".readin.error")
     r_ret()
 
@@ -3320,26 +3339,50 @@ fn runtime_system_19() {
     0
 }
 
+// Runtime groups are selected after type checking. In particular a check-only
+// invocation never emits machine code, and integer programs need no allocator.
 fn runtime() {
+    var f = mem(8)
+    var groups = 0
+    while f != 0 {
+        if mem(11) != 112 or mem(f+6) == 3 { groups = bor(groups,mem(f+25)) }
+        f = mem(f+7)
+    }
+    for i in 0 until 6 {
+        if band(groups,shl(1,i)) != 0 { poke(28+i,1) }
+    }
+    if mem(41) == 1 { poke(28,1) }
     runtime_base_0()
-    runtime_base_1()
+    if mem(28) != 0 {
+        runtime_alloc_0()
+        runtime_base_1()
+        runtime_drop_3()
+    }
+    runtime_print_1()
     runtime_base_2()
-    runtime_drop_3()
-    runtime_collections_4()
-    runtime_collections_5()
-    runtime_collections_6()
-    runtime_collections_7()
-    runtime_collections_8()
-    runtime_numeric_9()
-    runtime_numeric_10()
-    runtime_numeric_11()
-    runtime_numeric_12()
-    runtime_numeric_13()
-    runtime_tensor_14()
-    runtime_tensor_15()
-    runtime_tensor_16()
-    runtime_tensor_17()
-    runtime_quant_18()
-    runtime_system_19()
+    if mem(28) != 0 {
+        runtime_collections_4()
+        runtime_collections_5()
+        runtime_collections_6()
+        runtime_collections_7()
+        runtime_collections_8()
+    }
+    if mem(30) != 0 or mem(31) != 0 {
+        runtime_numeric_9()
+        runtime_numeric_10()
+        runtime_numeric_11()
+        runtime_numeric_12()
+        runtime_numeric_13()
+    }
+    if mem(31) != 0 {
+        runtime_tensor_14()
+        runtime_tensor_15()
+        runtime_tensor_16()
+        runtime_tensor_17()
+    }
+    if mem(32) != 0 { runtime_quant_18() }
+    if mem(29) != 0 { runtime_system_19() }
+    if mem(33) != 0 { runtime_sha() }
+    if mem(41) == 1 { runtime_input() }
     r_resolve()
 }

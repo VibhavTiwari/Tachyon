@@ -1,0 +1,43 @@
+#!/bin/sh
+# Build and run a small native Linux x86-64 test in both compiler modes.
+set -eu
+umask 077
+export LC_ALL=C
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+fail() { echo "$*" >&2; exit 1; }
+case "$#:${1-}" in
+    0:|1:--check) ;;
+    *) echo "Usage: tools/test-x86 [--check]" >&2; exit 2 ;;
+esac
+[ "$(uname -s):$(uname -m)" = Linux:x86_64 ] || fail "Run this test on x86-64 Linux."
+for program in awk cmp mktemp od tr; do
+    command -v "$program" >/dev/null || fail "Missing $program."
+done
+if [ "${1-}" = --check ]; then exit 0; fi
+
+compiler=${TACHYON:-"$root/bin/tachyon"}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-x86.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+"$root/tests-native/prepare" "$tmp/cases"
+for mode in dev production; do
+    for id in example-typed_tensors input-prompts input-positive-overflow; do
+        file="$tmp/cases/$id"
+        "$compiler" "$file.ty" "--$mode" -o "$tmp/app"
+        # ELF64 little-endian ET_DYN, EM_X86_64. Only the padding and ABI
+        # identification bytes are allowed to vary in the first 20 bytes.
+        header=$(od -An -N20 -tx1 "$tmp/app" | tr -d ' \n')
+        case "$header" in
+            7f454c46020101??????????????????03003e00) ;;
+            *) fail "$mode $id did not produce an x86-64 ELF executable." ;;
+        esac
+        expected=0
+        if [ "$id" = input-positive-overflow ]; then expected=1; fi
+        rc=0
+        "$tmp/app" <"$file.in" >"$tmp/out" 2>"$tmp/err" || rc=$?
+        [ "$rc" = "$expected" ] || fail "$mode $id exited with code $rc."
+        cmp "$file.out" "$tmp/out" || fail "$mode $id printed unexpected output."
+        cmp "$file.err" "$tmp/err" || fail "$mode $id printed an unexpected diagnostic."
+    done
+done
+echo "Linux x86-64 smoke tests passed in both modes."

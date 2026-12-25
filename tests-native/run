@@ -6,8 +6,13 @@ export LC_ALL=C
 root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
 compiler=${TACHYON:-"$root/bin/tachyon"}
 runner=${RUNNER:-}
+host=$(uname -s)
 if [ -z "$runner" ]; then
-    "$root/tools/test-mac" --check
+    if [ "$host" = Darwin ]; then
+        "$root/tools/test-mac" --check
+    else
+        "$root/tools/test-x86" --check
+    fi
 else
     echo "Emulation only. Apple signature and loader checks require tools/test-mac."
 fi
@@ -30,7 +35,7 @@ execute() {
 verify() {
     if [ -z "$runner" ]; then
         [ -x "$1" ] || fail "Output is not executable."
-        /usr/bin/codesign --verify --strict "$1"
+        if [ "$host" = Darwin ]; then /usr/bin/codesign --verify --strict "$1"; fi
     fi
 }
 
@@ -79,7 +84,7 @@ check_internals() {
     execute "$tmp/checks-$mode" </dev/null >"$sample"
     [ "$(wc -c <"$sample" | tr -d ' ')" = 16704 ] || fail "Invalid sample executable."
     compare "$tmp/return42-dev" "$sample" "sample executable"
-    if [ -z "$runner" ]; then
+    if [ -z "$runner" ] && [ "$host" = Darwin ]; then
         chmod +x "$sample"
         verify "$sample"
         rc=0

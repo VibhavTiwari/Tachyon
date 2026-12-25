@@ -42,7 +42,7 @@ FILENAME ~ /traps\.tsv$/ {
 }
 id == "" && NF { fail("Expected a case header") }
 /^\/\/ (stdin|stderr) / {
-    if (status != "pass") fail("Stream annotations require a passing program")
+    if (status == "reject" || ($2 == "stderr" && status != "pass")) fail("Unexpected stream annotation")
     stream=id ($2 == "stdin" ? ".in" : ".err")
     sub(/^\/\/ (stdin|stderr) /, "")
     print $0 > stream
@@ -90,6 +90,12 @@ awk 'BEGIN {
 awk 'BEGIN {
     printf "fn main() { [0"; for (i=1;i<=4096;i++) printf ",%d", i; print "].at(4096) }"
 }' >wide-list.ty
+# Binary and unterminated input cannot be expressed as literal stdin lines.
+printf '\r\nA\000B\r\nend' >input-line-endings.in
+printf '\355\240\200' >input-invalid-utf8.in
+awk 'BEGIN {
+    for (i=0;i<16384;i++) printf "a"; print ""; print "last"
+}' >input-grow.in
 cat >>expected.tsv <<'DATA'
 long-integer	reject
 leading-zeroes	pass	7\n

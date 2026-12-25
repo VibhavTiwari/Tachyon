@@ -1,0 +1,61 @@
+// Four low words of four consecutive 64-bit workspace cells.
+fn sha_lanes(d, n, index) {
+    r_bits(1035993088 + index*2048 + n*32 + d)
+    r_bits(1035994112 + index*2048 + n*32 + 5)
+    r_bits(1317345280 + d*33) // uzp1
+}
+fn sha_copy(d,n) { r_bits(1319115776+n*65568+d) }
+fn runtime_sha() {
+    r_label("rt_sha256block")
+    // The state occupies 72 words and the message block occupies 64 bytes.
+    // Check before computing either pointer, including on the portable path.
+    r_mov_imm(9,576)
+    r_cmp(23,9)
+    r_b_cond(3,"err_bounds")
+    r_sub(9,23,9)
+    r_asr(9,9,3)
+    r_cmp(0,9)
+    r_b_cond(8,"err_bounds")
+    r_sub_imm(9,23,64)
+    r_cmp(1,9)
+    r_b_cond(8,"err_bounds")
+    if mem(40) == 0 {
+        // All Apple Silicon Macs have the ARM SHA-256 instructions.
+        r_mov_imm(9,8)
+        r_mul(9,0,9)
+        r_add(9,26,9)
+        r_add(10,26,1)
+        r_add_imm(11,9,512)
+        sha_lanes(16,11,0)
+        sha_lanes(17,11,1)
+        sha_copy(18,16)
+        sha_copy(19,17)
+        for d in 0 until 4 {
+            r_bits(1035993408 + d*1025) // ldr qD,[x10,#16*D]
+            r_bits(1847592960 + d*33)   // rev32
+        }
+        for i in 0 until 16 {
+            let d = i%4
+            sha_lanes(4,9,i)
+            r_bits(1319142532 + d*65536)
+            sha_copy(5,16)
+            r_bits(1577337392) // sha256h
+            r_bits(1577341105) // sha256h2
+            if i < 12 {
+                r_bits(1579689984 + ((d+1)%4)*32 + d) // sha256su0
+                r_bits(1577082880 + ((d+3)%4)*65536 + ((d+2)%4)*32 + d) // sha256su1
+            }
+        }
+        for i in 0 until 2 {
+            r_bits(1320322576 + i*65569)
+            r_bits(790668800 + i*32)
+            r_bits(1864410625 + i*32)
+            r_bits(1031799136 + i*2048)
+            r_bits(1031800161 + i*2048)
+        }
+        r_mov_imm(0,1)
+    } else {
+        r_mov_imm(0,0)
+    }
+    r_ret()
+}

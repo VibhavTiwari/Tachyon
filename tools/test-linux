@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+case "$#:${1-}" in
+    0:|1:--check) ;;
+    *) echo "Usage: tools/test-linux [--check]" >&2; exit 2 ;;
+esac
+./tools/test-x86 --check
+for program in git awk cmp diff mktemp tar sha256sum; do
+    command -v "$program" >/dev/null || { echo "Missing $program." >&2; exit 1; }
+done
+if [ "${1-}" = --check ]; then exit 0; fi
+unset TACHYON RUNNER
+./tools/bootstrap --verify
+./tests-native/hooks
+./tests-native/targets
+./tools/test-incremental ./bin/tachyon
+./tools/test-x86
+./tests-native/run

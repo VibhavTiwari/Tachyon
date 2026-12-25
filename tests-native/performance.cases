@@ -1,0 +1,75 @@
+// case performance-packed-sum pass 0\n120\n136\n153\n
+fn main() {
+    let values = bytes([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17])
+    print(values[0 until 0].sum())
+    print(values[0 until 15].sum())
+    print(values[0 until 16].sum())
+    values.sum()
+}
+
+// case performance-packed-reduction pass 8150\n
+fn main() {
+    let values = bytes([0, 255, 255, 255, 255, 255, 255, 255, 255,
+        255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+        255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255])
+    var total = -10
+    for item in values[1 until 33] { total = item + total }
+    total
+}
+
+// case performance-packed-overflow overflow
+fn main() {
+    var total = 9223372036854775800
+    let values = bytes([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])
+    for item in values { total = total + item }
+    total
+}
+
+// case performance-packed-side-effects pass 1\n2\n3\n6\n
+fn main() {
+    var total = 0
+    for item in bytes([1, 2, 3]) {
+        total = total + item
+        print(item)
+    }
+    total
+}
+
+// case performance-rebinding-in-an-argument pass 18\n
+fn main() {
+    var values = [5, 11]
+    values = values.update(0, if true { values = [8, 13]; 7 } else { 2 })
+    values.sum()
+}
+
+// case performance-parallel-tail-assignment pass 83\n
+fn swap(n, x) { if n == 0 { x } else { swap(n - 1, n * 2 + x) } }
+fn main() { swap(8, 11) }
+
+// case performance-int-min-by-false-constant overflow
+fn divide(n) { n / -1 }
+fn main() { divide(-9223372036854775808) }
+
+// case performance-int-min-by-positive pass -4611686018427387904\n
+fn divide(n) { n / 2 }
+fn main() { divide(-9223372036854775808) }
+
+// case performance-constant-positive-end pass 17\n
+fn main() {
+    var x = 17
+    for i in 9223372036854775807 until 9223372036854775807 step 5 { x = 0 }
+    x
+}
+
+// case performance-constant-negative-end pass 1\n
+fn main() {
+    var x = 0
+    for i in -9223372036854775808 to -9223372036854775808 step -5 { x = x + 1 }
+    x
+}
+
+// case performance-workspace-octet bounds
+fn main() { workspace(1); octet(8) }
+
+// case performance-workspace-word bounds
+fn main() { workspace(1); mem(-1) }

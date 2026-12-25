@@ -9,3 +9,7 @@ byte	A byte must be a whole number from 0 to 255.
 shape	These dimensions don't match. Check the shape of each tensor.
 step	The step can't be zero. Use a positive or negative number.
 arena	There isn't enough memory for this value. Try a smaller collection or tensor.
+input_eof	Input ended before the next line. Give input another line.
+input_integer	Enter a whole number, like 42 or -3.
+input_boolean	Enter true or false.
+input_utf8	This line is not valid UTF-8 text.

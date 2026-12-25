@@ -12,13 +12,18 @@ fn itemtype(t) {
     else { fail("This operation needs a collection.") }
 }
 
-// -1 is immediate or static, 0 has a heap header, 1 owns each element,
-// 2 owns each map value. Packs record their actual field layout at birth.
+// Programs with line input use owned, interned strings. Otherwise every
+// string has a static address and needs no lifetime tracking.
+fn managed(t) { t >= 15 or (t == 3 and mem(41) == 1) }
+
+// -1 is immediate or static, 0 has a heap header, 1 owns each element.
+// Maps can own their values (2), keys (5) or both (6).
 fn layout(t) {
     let k = kind(t)
-    if t < 15 { -1 }
-    else if k == 26 and itemtype(t) >= 15 { 2 }
-    else if ((k >= 20 and k <= 25) or k == 27) and itemtype(t) >= 15 { 1 }
+    if not managed(t) { -1 }
+    else if k == 26 and managed(mem(t+1)) { if managed(itemtype(t)) { 6 } else { 5 } }
+    else if k == 26 and managed(itemtype(t)) { 2 }
+    else if ((k >= 20 and k <= 25) or k == 27) and managed(itemtype(t)) { 1 }
     else { 0 }
 }
 

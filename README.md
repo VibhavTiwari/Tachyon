@@ -1,6 +1,6 @@
 # Tachyon
 
-Tachyon is an experimental programming language that compiles to native executables on Apple Silicon Macs. Its compiler is written in Tachyon.
+Tachyon is an experimental programming language with a native compiler written in Tachyon. The compiler runs on Apple Silicon Macs and x86-64 Linux.
 
 ```tachyon
 fn double(x) { x * 2 }
@@ -14,13 +14,12 @@ This program prints `110`. A dot passes the value on its left as the first argum
 
 ## Run the example
 
-Use a native ARM64 terminal on macOS with Git installed.
+Run these commands in a terminal with Git installed.
 
 ```sh
 git clone https://github.com/VibhavTiwari/Tachyon.git
 cd Tachyon
-./bin/tachyon examples/chains.ty -o chains
-./chains
+./bin/tachyon run examples/chains.ty
 ```
 
 The first build runs the [compiler included in the repository](bootstrap/README.md) to build the compiler from source. The launcher caches it in `build/tachyon`. Subsequent builds and tests work offline.
@@ -33,7 +32,30 @@ The first build runs the [compiler included in the repository](bootstrap/README.
 | `./bin/tachyon examples/fold.ty -o dev` | Build in development mode, the default |
 | `./bin/tachyon examples/fold.ty --production --stats -o prod` | Run the Vulcan optimiser and report the size of the generated code and executable |
 
-Run `./dev` or `./prod` to print `930`. Both builds use the same type and runtime checks. Without `-o`, the launcher writes `a.out`. If compilation fails, it leaves any existing output file intact.
+Run `./dev` or `./prod` to print `930`. Both builds use the same type and runtime checks. Without `-o`, the launcher writes `a.out` for macOS and Linux, `a.exe` for Windows and `a.o` for iOS. Android also uses `a.out`. If compilation fails, it leaves any existing output file intact.
+
+## Read a line
+
+```tachyon
+fn main() {
+    let name = input("Your name? ")
+    let age = input[Int]("Your age? ")
+    print(name)
+    print(age + 1)
+}
+```
+
+The first prompt reads text. The second checks that the answer is a whole number. See [standard input](docs/syntax.md#read-standard-input) for accepted types and error handling.
+
+## Build for another machine
+
+```sh
+./bin/tachyon --list-targets
+./bin/tachyon examples/chains.ty --target linux-x86_64 --production -o chains-linux
+./bin/tachyon examples/chains.ty --target windows-x86_64 -o chains.exe
+```
+
+Copy the output to a machine matching its target. The [target table](docs/compiler.md#platform-support) covers macOS, Linux, Windows, Android command-line programs and iOS object files.
 
 ## Learn the language
 
@@ -46,6 +68,6 @@ The [syntax guide](docs/syntax.md) pairs each program with its expected output.
 
 ## Development
 
-Run `./bin/tachyon test` to rebuild the compiler and run the [local tests](tests-native/README.md). To test commits automatically before pushing from this clone, run `./tools/setup-mac` once.
+Run `./bin/tachyon test` to rebuild the compiler and run the [local tests](tests-native/README.md). On an Apple Silicon Mac, run `./tools/setup-mac` once per clone to test commits automatically before pushing.
 
 See the [compiler overview](docs/compiler.md) for the build process, platform support and current limits. [Language proposals](docs/proposals.md) are separate from the supported syntax.

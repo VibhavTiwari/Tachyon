@@ -4,20 +4,41 @@ set -eu
 export LC_ALL=C
 root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
 usage() {
-    echo "Usage: tachyon SOURCE.ty [-o OUTPUT] [--dev | --production | --check] [--stats]"
+    echo "Usage: tachyon SOURCE.ty [-o OUTPUT] [--target TARGET] [--dev | --production | --check]"
+    echo "       tachyon run SOURCE.ty [--dev | --production]"
     echo "       tachyon test [--check]"
+    echo "       tachyon --list-targets"
+    echo "Build options: --stats, --incremental, --jobs N (1 to 16)"
 }
 invalid() { echo "$*" >&2; usage >&2; exit 2; }
 fail() { echo "$*" >&2; exit 1; }
-if [ "${1-}" = test ]; then
-    shift
-    exec "$root/tools/test-mac" "$@"
-fi
-
+targets() {
+    printf '%s\n' macos-arm64 linux-arm64 linux-x86_64 linux-riscv64 android-arm64 windows-x86_64 ios-arm64-object
+}
+case "${1-}" in
+    --list-targets) targets; exit 0 ;;
+    --help|-h) usage; exit 0 ;;
+esac
+case "$(uname -s):$(uname -m)" in
+    Darwin:arm64) host=macos-arm64 ;;
+    Linux:x86_64) host=linux-x86_64 ;;
+    *) fail "Run the compiler on Apple Silicon macOS or x86-64 Linux. Use --target to build for another system." ;;
+esac
+run=no
+case "${1-}" in
+    test)
+        shift
+        if [ "$host" = macos-arm64 ]; then exec "$root/tools/test-mac" "$@"; fi
+        exec "$root/tools/test-linux" "$@" ;;
+    run) run=yes; shift ;;
+esac
 source_file=
 output=a.out
+explicit=no
 mode=
+target=$host
 stats=no
+jobs=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -h|--help) usage; exit 0 ;;
@@ -29,11 +50,19 @@ while [ "$#" -gt 0 ]; do
                 *) mode=p ;;
             esac ;;
         --stats) stats=yes ;;
-        -o|--output)
-            [ "$#" -ge 2 ] || invalid "Give $1 a filename."
+        --incremental) jobs=${jobs:-1} ;;
+        --target|--jobs|-o|--output)
+            [ "$#" -ge 2 ] || invalid "Give $1 a value."
+            option=$1
             shift
-            output=$1 ;;
-        --output=*) output=${1#*=} ;;
+            case "$option" in
+                --target) target=$1 ;;
+                --jobs) jobs=$1; [ -n "$jobs" ] || invalid "Give --jobs a number." ;;
+                *) explicit=yes; output=$1 ;;
+            esac ;;
+        --target=*) target=${1#*=} ;;
+        --jobs=*) jobs=${1#*=}; [ -n "$jobs" ] || invalid "Give --jobs a number." ;;
+        --output=*) explicit=yes; output=${1#*=} ;;
         -*) invalid "Unknown option $1." ;;
         *)
             [ -z "$source_file" ] || invalid "Pass one source file."
@@ -43,13 +72,28 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$source_file" ] || invalid "Give Tachyon a source file."
 [ -f "$source_file" ] && [ -r "$source_file" ] || fail "Can't read $source_file. Check the path and permissions."
-case "${mode:-d}:$stats" in
-    d:yes) mode=D ;;
-    p:yes) mode=P ;;
-    *) mode=${mode:-d} ;;
+case "$jobs" in ''|[1-9]|1[0-6]) ;; *) invalid "Choose 1 to 16 jobs." ;; esac
+case "$target" in
+    macos-arm64) codes=dp ;;
+    linux-arm64) codes=lm ;;
+    linux-x86_64) codes=xy ;;
+    linux-riscv64) codes=rs ;;
+    android-arm64) codes=ab ;;
+    windows-x86_64) codes=gh; if [ "$explicit" = no ]; then output=a.exe; fi ;;
+    ios-arm64-object) codes=ij; if [ "$explicit" = no ]; then output=a.o; fi ;;
+    *) invalid "Unknown target '$target'. See --list-targets." ;;
 esac
-
+if [ "$run" = yes ]; then
+    [ "$host" = "$target" ] || invalid "Run builds for $host here. Choose an output file for a different target."
+    [ "$explicit" = no ] && [ "$mode" != c ] || invalid "Run uses a temporary executable. Omit -o and --check."
+fi
 if [ "$mode" = c ]; then
+    [ -z "$jobs" ] || invalid "Checking doesn't build functions. Omit --incremental and --jobs."
+else
+    if [ "$mode" = p ]; then mode=${codes#?}; else mode=${codes%?}; fi
+    if [ "$stats" = yes ]; then mode=$(printf %s "$mode" | tr a-z A-Z); fi
+fi
+if [ "$mode" = c ] || [ "$run" = yes ]; then
     parent=${TMPDIR:-/tmp}
 else
     [ -n "$output" ] && [ ! -d "$output" ] || fail "Give -o a filename."
@@ -57,25 +101,26 @@ else
     [ ! "$output" -ef "$source_file" ] || fail "This would overwrite your code. Choose a different output."
     parent=${output%/*}
 fi
-
 compiler="$root/build/tachyon"
-for input in "$root"/compiler/*.ty "$root"/bootstrap/tachyon-arm64* "$root/tools/bootstrap"; do
+for input in "$root"/compiler/*.ty "$root"/bootstrap/tachyon-* "$root/bootstrap/compat.ty" "$root/tools/bootstrap"; do
     if [ ! -x "$compiler" ] || [ "$input" -nt "$compiler" ]; then
         "$root/tools/bootstrap"
         break
     fi
 done
 
-# Assemble the complete input before compiling. Publish via rename so that
-# a failed build preserves the old executable and a successful rebuild gets
-# a fresh inode for the macOS signature cache.
+# Publish via rename so failed builds preserve any previous executable.
 tmp=$(mktemp -d "$parent/.tachyon.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 printf '%s' "$mode" >"$tmp/input"
 cat <"$source_file" >>"$tmp/input"
 status=0
-"$compiler" <"$tmp/input" >"$tmp/program" 2>"$tmp/messages" || status=$?
+if [ -n "$jobs" ]; then
+    "$root/tools/incremental" "$compiler" "$tmp/input" "$source_file" "$jobs" >"$tmp/program" 2>"$tmp/messages" || status=$?
+else
+    "$compiler" <"$tmp/input" >"$tmp/program" 2>"$tmp/messages" || status=$?
+fi
 if [ "$status" != 0 ]; then
     printf '%s:' "$source_file" >&2
     cat "$tmp/messages" >&2
@@ -83,7 +128,11 @@ if [ "$status" != 0 ]; then
 fi
 if [ -s "$tmp/messages" ]; then cat "$tmp/messages" >&2; fi
 if [ "$mode" != c ]; then
-    [ -s "$tmp/program" ] || fail "The compiler produced no executable."
-    chmod 755 "$tmp/program"
-    mv -f "$tmp/program" "$output"
+    [ -s "$tmp/program" ] || fail "The compiler produced no output."
+    if [ "$target" = ios-arm64-object ]; then chmod 644 "$tmp/program"; else chmod 755 "$tmp/program"; fi
+    if [ "$run" = yes ]; then
+        "$tmp/program"
+    else
+        mv -f "$tmp/program" "$output"
+    fi
 fi

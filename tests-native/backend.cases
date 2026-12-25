@@ -1,0 +1,18 @@
+// case hash-short-state bounds
+fn main() { workspace(71); sha256block(0, 0) }
+
+// case hash-invalid-block bounds
+fn main() { workspace(72); sha256block(0, 513) }
+
+// case hash-negative-index bounds
+fn main() { workspace(128); sha256block(-1, 0) }
+
+// case hash-large-index bounds
+fn main() { workspace(128); sha256block(9223372036854775807, 0) }
+
+// case hash-negative-block bounds
+fn main() { workspace(128); sha256block(0, -1) }
+
+// case unused-function-owns-value pass 42\n
+fn unused(items: List[Int]) { 7 }
+fn main() { 42 }

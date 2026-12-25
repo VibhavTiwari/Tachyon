@@ -1,0 +1,3 @@
+// The first compiler seed only knows the portable signing path.
+// Compiler sources built from this seed recognise the hardware intrinsic.
+fn sha256block(k, block) { 0 }

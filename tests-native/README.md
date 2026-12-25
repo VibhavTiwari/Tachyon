@@ -1,10 +1,10 @@
 # Local tests
 
-Run `./bin/tachyon test` from the repository root on an Apple Silicon Mac. This tests the working tree, including uncommitted changes.
+Run `./bin/tachyon test` from the repository root on an Apple Silicon Mac or x86-64 Linux. This tests the working tree, including uncommitted changes.
 
 ## Before a push
 
-Run `./tools/setup-mac` once in each clone. It installs the pre-push hook and tests the current commit without pushing. It recognises and upgrades the previous Tachyon hook. It leaves unrelated hooks and custom hooks directories alone.
+On an Apple Silicon Mac, run `./tools/setup-mac` once in each clone. It installs the pre-push hook and tests the current commit without pushing. It recognises and upgrades the previous Tachyon hook. It leaves unrelated hooks and custom hooks directories alone.
 
 The hook tests a temporary copy of each distinct commit at the tip of a branch or tag being pushed. A failure blocks the push. A deletion has no new commit to test. The hook executes code from those commits, so only push revisions you trust. Web edits, API writes and clients that skip hooks bypass this local check.
 
@@ -14,6 +14,8 @@ To uninstall, remove the copy of `pre-push` installed by setup from this clone's
 
 - The compiler rebuilds itself three times. The second and third executables must be byte-identical.
 - The [hook tests](hooks) use a local Git remote in a temporary directory to exercise successful and blocked pushes.
+- [Target tests](targets) build each output format twice, inspect headers, check literal alignment and verify iOS relocation records. Only local executables run in the native suite.
+- [Incremental tests](../tools/test-incremental) compare clean and cached builds after edits and check damaged entries, unsafe cache paths and parallel output.
 - [Compiler tests](internals.ty) check instruction encoding, relocations, decimal conversion and the signed Mach-O layout against fixed reference outputs.
 - Each source case runs through check-only, development and production modes. A successful check must leave no executable. All modes must reject invalid programs with the same diagnostic.
 - The suite runs valid programs in both build modes and compares standard output, standard error and exit status. The comparisons include embedded NUL bytes.
@@ -23,7 +25,7 @@ The ownership tests check observable results. They do not count allocations. The
 
 ## Add a case
 
-Each `.cases` file contains independent Tachyon programs. A header gives a unique name, an outcome and optionally the expected standard output using shell `printf %b` escapes. The outcome is `pass`, `reject` or a runtime error name from [traps.tsv](traps.tsv). For passing programs, `// stdin` and `// stderr` lines supply literal text with a trailing newline.
+Each `.cases` file contains independent Tachyon programs. A header gives a unique name, an outcome and optionally the expected standard output using shell `printf %b` escapes. The outcome is `pass`, `reject` or a runtime error name from [traps.tsv](traps.tsv). Runnable programs accept `// stdin` lines as literal text with a trailing newline. For passing programs, `// stderr` supplies expected diagnostics in the same format.
 
 ```text
 // case double-seven pass 14\n

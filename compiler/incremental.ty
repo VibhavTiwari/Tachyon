@@ -1,0 +1,351 @@
+// A worker gets the same checked translation unit as the linker. Its output
+// contains relocatable functions, never a partially linked executable. Only
+// the incremental driver selects this protocol with a leading NUL. Normal
+// source input always starts with the mode byte, even for binary source.
+//
+// 116 jobs, 117 worker (zero links), 118..119 incoming bundle bounds,
+// 120 runtime length, 121..123 function count and ordinal tables,
+// 124 header, 125..127 outgoing chunks, 128 hits, 129 fresh functions.
+fn inc_bad() { fail("Invalid incremental build data. Rebuild without the cache.") }
+
+fn inc_digits(start, n) {
+    var v = 0
+    for i in 0 until n {
+        let d = octet(start+i)-48
+        if d < 0 or d > 9 { inc_bad() }
+        v = v*10+d
+    }
+    v
+}
+
+fn incremental_input(start) {
+    if octet(start) != 0 { octet(start) }
+    else {
+        let end = mem(12)
+        if end-start < 24 or band(end,7) != 0 { inc_bad() }
+        let worker = inc_digits(start+1,2)
+        let jobs = inc_digits(start+3,2)
+        let size = inc_digits(start+5,11)
+        let stop = start+16+size
+        if jobs == 0 or jobs > 16 or worker > jobs or size == 0 or stop >= end { inc_bad() }
+        poke(116,jobs)
+        poke(117,worker)
+        poke(118,shr(stop,3)+1)
+        poke(119,shr(end,3))
+        poke(2,start+17)
+        poke(12,stop)
+        octet(start+16)
+    }
+}
+
+fn inc_chunk(p,n) {
+    let item = alloc(3)
+    poke(item+1,p*8)
+    poke(item+2,n*8)
+    if mem(125) == 0 { poke(126,item) } else { poke(mem(125),item) }
+    poke(125,item)
+    poke(127,mem(127)+n)
+}
+
+fn inc_equal(a,b,n) -> Bool {
+    var i = 0
+    while i < n and mem(a+i) == mem(b+i) { i = i+1 }
+    i == n
+}
+
+// Per-function keys contain code generation inputs, never workspace
+// addresses. Keep the full bytes. Equal hashes alone do not prove equality.
+fn inc_word(v) { poke(alloc(1),v) }
+fn inc_text(id) {
+    let n = mem(id+2)
+    inc_word(n)
+    let at = alloc((n+7)/8)*8
+    for i in 0 until n { setbyte(at+i,octet(mem(id+1)+i)) }
+    0
+}
+fn inc_type(t) { inc_word(kind(t)); inc_word(layout(t)) }
+fn inc_id(f) { mem(mem(f+8)+9) }
+fn inc_signature(f) {
+    inc_word(inc_id(f))
+    inc_text(mem(f+8))
+    inc_word(mem(f+3))
+    for i in 0 until mem(f+3) { inc_type(paramtype(f,i)) }
+    inc_type(mem(f+4))
+}
+fn inc_list(head) {
+    inc_word(countargs(head))
+    var arg = head
+    while arg != 0 {
+        inc_node(arg)
+        arg = mem(arg+5)
+    }
+    0
+}
+fn inc_node(n) -> Int {
+    let op = if n == 0 {0} else {mem(n)}
+    let a = mem(n+1)
+    let b = mem(n+2)
+    let c = mem(n+3)
+    inc_word(op)
+    inc_type(typ(n))
+    if op == 1 or op == 2 { inc_word(a) }
+    else if op == 3 {
+        inc_word(a)
+        inc_word(c)
+        inc_word(mem(n+4))
+        inc_node(b)
+    } else if op == 4 { inc_list(a) }
+    else if op == 5 { inc_node(a); inc_node(b); inc_node(c) }
+    else if op == 6 { inc_node(a); inc_node(b) }
+    else if op == 9 { inc_word(a); inc_node(b); inc_node(c) }
+    else if op == 10 or op == 11 { inc_node(a) }
+    else if op == 12 { inc_signature(a); inc_list(b) }
+    else if op == 13 { inc_word(native_target(a)); inc_word(c); inc_list(b) }
+    else if op == 14 { inc_text(a) }
+    else if op == 15 { inc_word(b); inc_list(a) }
+    else if op == 16 { inc_node(a); inc_word(b) }
+    else if op == 17 or op == 18 {
+        inc_word(a)
+        inc_node(b)
+        inc_node(c)
+        inc_node(mem(n+4))
+        inc_node(mem(n+7))
+    } else if op >= 19 and op <= 22 {
+        if op == 19 { inc_word(a) } else { inc_signature(a) }
+        inc_node(b)
+        if op == 19 or op == 22 { inc_node(c) }
+        inc_word(mem(n+4))
+        inc_type(mem(n+7))
+    } else if op != 0 and op != 7 and op != 8 { inc_bad() }
+    0
+}
+
+// Each bundle starts with its length, version, build mode, target and an
+// exact copy of the unlinked runtime. If a runtime module changes position,
+// no record from that bundle can match.
+fn inc_index() {
+    let header = mem(124)
+    let size = 5+(mem(120)+1)/2
+    var p = mem(118)
+    while p < mem(119) {
+        let total = mem(p)
+        if total < 5 or total > mem(119)-p { inc_bad() }
+        let end = p+total
+        if total >= size and inc_equal(p+1,header+1,size-1) {
+            p = p+size
+            while p < end {
+                let width = mem(p)
+                if width < 6 or width > end-p { inc_bad() }
+                let id = mem(p+1)
+                let key = mem(p+2)
+                let code = mem(p+4)
+                if id <= 0 or key < 1 or key > width-6 or code < 1 or code > width-key-5 { inc_bad() }
+                if id <= mem(121) { poke(mem(123)+id,p) }
+                p = p+width
+            }
+        }
+        p = end
+    }
+    0
+}
+
+fn incremental_start() {
+    if mem(116) != 0 {
+        poke(120,pos())
+        var f = mem(8)
+        var count = 0
+        while f != 0 {
+            count = count+1
+            poke(mem(f+8)+9,count)
+            f = mem(f+7)
+        }
+        poke(121,count)
+        poke(122,alloc(count+1))
+        poke(123,alloc(count+1))
+        f = mem(8)
+        while f != 0 {
+            poke(mem(122)+inc_id(f),f)
+            f = mem(f+7)
+        }
+        let n = (pos()+1)/2
+        let header = alloc(5+n)
+        poke(124,header)
+        poke(header+1,1415136001)
+        poke(header+2,mem(11))
+        poke(header+3,mem(40))
+        poke(header+4,pos())
+        for i in 0 until n { poke(header+5+i,mem(mem(21)+i)) }
+        inc_chunk(header,5+n)
+        inc_index()
+    }
+    0
+}
+
+// A record is length, function ordinal, key length, original code offset,
+// instruction count, exact key, unlinked words and descending fixup lists.
+// Function calls and pool loads are still placeholders at this point.
+fn inc_record(f,key,length,calls,pool) {
+    let start = mem(f)
+    let record = alloc(5+length)
+    poke(record+1,inc_id(f))
+    poke(record+2,length)
+    poke(record+3,start)
+    poke(record+4,pos()-start)
+    for i in 0 until length { poke(record+5+i,mem(key+i)) }
+    for i in start until pos() {
+        let word = mem(mem(21)+shr(i,1))
+        inc_word(band(shr(word,band(i,1)*32),4294967295))
+    }
+    var p = mem(23)
+    while p != calls {
+        inc_word(mem(p+2)-start)
+        inc_word(-inc_id(mem(p+1)))
+        p = mem(p)
+    }
+    p = mem(24)
+    while p != pool {
+        inc_word(mem(p+2)-start)
+        inc_word(mem(p+3))
+        inc_text(mem(p+1))
+        p = mem(p)
+    }
+    poke(record,mem(1)-record)
+    inc_chunk(record,mem(record))
+}
+
+// Only relative branches to runtime labels need rebasing. A branch within
+// this function keeps its distance. Long-branch cases are rebuilt normally.
+fn inc_rebase(w,site,start,stop) {
+    let jump = band(w,2080374784) == 335544320
+    let condition = band(w,4278190096) == 1409286144
+    if jump or condition {
+        let limit = if jump {33554432} else {262144}
+        let field = if jump {band(w,67108863)} else {band(shr(w,5),524287)}
+        let target = site + if field >= limit {field-2*limit} else {field}
+        if target < 0 or (target >= mem(120) and target < start) or target >= stop { inc_bad() }
+        if target >= start { w }
+        else if jump { cg_jump_word(band(w,4227858432),pos(),target) }
+        else { 1409286144+band(target-pos(),524287)*32+band(w,15) }
+    } else { w }
+}
+
+fn inc_restore(record,start) {
+    let code = record+5+mem(record+2)
+    let old = mem(record+3)
+    let n = mem(record+4)
+    let stop = record+mem(record)
+    var missing = 0
+    for i in 0 until n {
+        let w = mem(code+i)
+        if w < 0 or w > 4294967295 { inc_bad() }
+        if w == 0 { missing = missing+1 }
+        emit(inc_rebase(w,old+i,old,old+n))
+    }
+    // Restore the original list order, including duplicate string references.
+    var nextcall = 23
+    var nextpool = 24
+    var p = code+n
+    while p < stop {
+        if stop-p < 2 { inc_bad() }
+        let at = mem(p)
+        let tag = mem(p+1)
+        if at < 0 or at >= n or mem(code+at) != 0 { inc_bad() }
+        // Each site must be resolved exactly once.
+        let w = mem(mem(21)+shr(start+at,1))
+        if band(shr(w,band(start+at,1)*32),4294967295) != 0 { inc_bad() }
+        patch(start+at,1)
+        missing = missing-1
+        p = p+2
+        let item = alloc(4)
+        poke(item+2,start+at)
+        if tag < 0 {
+            if tag < -mem(121) { inc_bad() }
+            poke(item+1,mem(mem(122)-tag))
+            poke(item,mem(nextcall))
+            poke(nextcall,item)
+            nextcall = item
+        } else {
+            if (tag != 0 and tag != 10) or p >= stop { inc_bad() }
+            let bytes = mem(p)
+            p = p+1
+            if bytes < 0 or bytes > (stop-p)*8 { inc_bad() }
+            var id = 0
+            if tag == 0 { id = intern(p*8,bytes) }
+            else {
+                if bytes < 8 or band(bytes,7) != 0 or mem(p) != bytes/8-1 { inc_bad() }
+                id = alloc(8)
+                poke(id+1,p*8)
+                poke(id+2,bytes)
+            }
+            poke(item+1,id)
+            poke(item+3,tag)
+            poke(item,mem(nextpool))
+            poke(nextpool,item)
+            nextpool = item
+            p = p+(bytes+7)/8
+        }
+    }
+    if missing != 0 { inc_bad() }
+    inc_chunk(record,mem(record))
+}
+
+fn incremental_lower(f) {
+    if mem(116) == 0 { lower(mem(f+1),mem(f+2),mem(f+3),f) }
+    else if mem(117) == 0 or 1+(inc_id(f)-1)%mem(116) == mem(117) {
+        let key = mem(1)
+        inc_signature(f)
+        inc_word(mem(f+2))
+        inc_node(mem(f+1))
+        let n = mem(1)-key
+        let prev = mem(mem(123)+inc_id(f))
+        if prev != 0 and mem(prev+2) == n and inc_equal(prev+5,key,n) and
+            mem(prev+3) >= mem(120) and mem(prev+3) <= 262144-mem(prev+4) and pos() <= 262144-mem(prev+4) {
+            inc_restore(prev,pos())
+            poke(128,mem(128)+1)
+        } else {
+            let calls = mem(23)
+            let pool = mem(24)
+            lower(mem(f+1),mem(f+2),mem(f+3),f)
+            inc_record(f,key,n,calls,pool)
+            poke(129,mem(129)+1)
+        }
+    }
+    0
+}
+
+fn inc_send() {
+    poke(mem(124),mem(127))
+    var p = mem(126)
+    while p != 0 {
+        send(mem(p+1),mem(p+2))
+        p = mem(p)
+    }
+    0
+}
+
+fn incremental_end() {
+    if mem(117) != 0 { inc_send(); quit(0) }
+    0
+}
+
+fn incremental_output(bytes,mode) {
+    if mem(116) != 0 {
+        if mode < 97 {
+            reportint(mem(128))
+            report(" functions loaded, ")
+            reportint(mem(129))
+            report(" lowered by the linker process\n")
+        }
+        // Fixed-width decimal length and LF, then bundle and executable.
+        let p = alloc(2)*8
+        var n = mem(127)*8
+        for i in 11 to 0 step -1 {
+            setbyte(p+i,48+n%10)
+            n = n/10
+        }
+        setbyte(p+12,10)
+        send(p,13)
+        inc_send()
+    }
+    0
+}

@@ -1,0 +1,99 @@
+#!/bin/sh
+# Verify the launcher's target selection, output formats and repeatability.
+set -eu
+umask 077
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-targets.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+fail() { echo "$*" >&2; exit 1; }
+hex() { od -An -j "$1" -N "$2" -tx1 "$tmp/app" | tr -d ' \n'; }
+check() { [ "$(hex "$1" "$2")" = "$3" ] || fail "$mode $target has an invalid header at offset $1."; }
+cat >"$tmp/source file.ty" <<'PROGRAM'
+fn main() {
+    let values = [input[Int]("Number? "), 1]
+    values.sum()
+}
+PROGRAM
+src="$tmp/source file.ty"
+for mode in dev production; do
+    [ "$(printf '41\n' | ./bin/tachyon run "$src" "--$mode")" = 'Number? 42' ] || fail "Run failed in $mode."
+    for target in macos-arm64 linux-x86_64 linux-arm64 linux-riscv64 android-arm64 windows-x86_64 ios-arm64-object; do
+        ./bin/tachyon --list-targets | grep -Fxq "$target" || fail "Missing target $target."
+        ./bin/tachyon "$src" --target "$target" "--$mode" -o "$tmp/app"
+        ./bin/tachyon "$src" --target="$target" "--$mode" --stats -o "$tmp/again" 2>"$tmp/log"
+        cmp "$tmp/app" "$tmp/again" || fail "Inconsistent $target output."
+        case "$target" in
+            macos-arm64)
+                check 0 16 cffaedfe0c0000010000000002000000
+                if [ "$(uname -s)" = Darwin ]; then /usr/bin/codesign --verify --strict "$tmp/app"; fi ;;
+            ios-arm64-object)
+                check 0 16 cffaedfe0c0000010000000001000000
+                check 104 7 5f5f7465787400
+                check 120 7 5f5f5445585400
+                check 184 16 32000000180000000200000000000f00
+                # This program uses every libSystem entry. Each relocation
+                # must reference a BL instruction inside __text.
+                word() { od -An -j "$1" -N 4 -tu4 "$tmp/app" | tr -d ' \n'; }
+                section=$(word 152)
+                length=$(word 144)
+                reloc=$(word 160)
+                count=$(word 164)
+                symbols=$(word 216)
+                strings=$(word 224)
+                check 220 4 06000000
+                check "$symbols" 8 010000000f010000
+                names=$(dd if="$tmp/app" bs=1 skip="$strings" count="$(word 228)" 2>/dev/null |
+                    tr '\000' '\n' | sed '/^$/d' | tr '\n' ' ')
+                [ "$names" = '_main ___error _mmap _munmap _read _write ' ] || fail "Invalid iOS symbols."
+                [ "$((reloc + count * 8))" = "$symbols" ] || fail "Invalid iOS relocation span."
+                used=0
+                while [ "$reloc" -lt "$symbols" ]; do
+                    offset=$(word "$reloc")
+                    index=$(( $(word "$((reloc + 4))") - 754974720 ))
+                    [ "$index" -ge 1 ] && [ "$index" -le 5 ] || fail "Invalid iOS BRANCH26 relocation."
+                    [ "$((offset % 4))" = 0 ] && [ "$offset" -lt "$length" ] || fail "Invalid iOS branch site."
+                    check "$((section + offset))" 4 00000094
+                    used=$((used | (1 << index)))
+                    reloc=$((reloc + 8))
+                done
+                [ "$used" = 62 ] || fail "Missing libSystem reference."
+                [ ! -x "$tmp/app" ] || fail "An object file should not be executable." ;;
+            windows-x86_64)
+                check 0 2 4d5a
+                check 60 4 80000000
+                check 128 6 504500006486
+                check 152 2 0b02 ;;
+            *)
+                check 0 7 7f454c46020101
+                check 16 2 0300
+                check 24 8 0010000000000000
+                check 64 8 0100000005000000
+                check 120 8 51e5746406000000
+                case "$target" in
+                    linux-x86_64) check 18 2 3e00 ;;
+                    linux-riscv64) check 18 2 f300; check 48 4 04000000 ;;
+                    *) check 18 2 b700 ;;
+                esac ;;
+        esac
+    done
+done
+if ./bin/tachyon "$src" --target unknown -o "$tmp/app" 2>"$tmp/log"; then fail "Accepted an unknown target."; fi
+cmp "$tmp/app" "$tmp/again" || fail "An invalid target changed the output."
+if ./bin/tachyon run "$src" --target windows-x86_64 </dev/null 2>"$tmp/log"; then fail "Ran a foreign executable."; fi
+if ./bin/tachyon run "$src" -o "$tmp/app" </dev/null 2>"$tmp/log"; then fail "Run overwrote an output file."; fi
+if ./bin/tachyon "$src" -o "$src" 2>"$tmp/log"; then fail "Overwrote source."; fi
+
+# The linker moves the literal pool after the runtime's message strings.
+# Its length words and field tables must stay aligned to eight bytes.
+for target in linux-riscv64 linux-x86_64 windows-x86_64; do
+    for body in '7' '[1].len()' 'input[Int]()'; do
+        printf 'fn main() { print("ABCDEFG"); %s }\n' "$body" >"$src"
+        ./bin/tachyon "$src" --target "$target" --production -o "$tmp/app"
+        od -An -v -tx1 "$tmp/app" | tr -d ' \n' | awk '
+            { p=index($0,"0800000000000000414243444546470a"); if (!p || (p-1)%16) exit 1 }
+        ' || fail "Unaligned literal in $target."
+    done
+done
+echo "All target header, alignment, rebuild and launcher checks passed."

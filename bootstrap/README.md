@@ -1,12 +1,11 @@
 # Bootstrapping Tachyon
 
-The first build needs a working compiler. This directory contains an ARM64 macOS executable, `tachyon-arm64`, and its SHA-256 digest. The executable has an ad hoc signature. Use a repository revision you trust.
+The compiler is written in Tachyon. A fresh checkout starts with a small native compiler, called the seed. Each supported host has an executable and a file containing its SHA-256 digest. Use a repository revision you trust. The digest can detect a damaged file. It cannot establish who published it.
 
-## Seed provenance
-
-The [first self-hosted revision](https://github.com/VibhavTiwari/Tachyon/commit/3758b545a6faa00e9ae8d8f05639dc7e893dbee1) contains the source for this seed. An earlier compiler extended with byte access, bit operations and standard streams built the first version. Tachyon compiled each subsequent version.
-
-The seed was built under ARM64 emulation with modelled Darwin system calls. Development and production builds of the compiler both reproduced the same production executable. Run `./bin/tachyon test` on Apple Silicon to check native loading and signatures.
+| Host | Seed |
+| --- | --- |
+| Apple Silicon macOS | `tachyon-arm64` |
+| x86-64 Linux | `tachyon-linux-x86_64` |
 
 ## Rebuild
 
@@ -14,30 +13,38 @@ The seed was built under ARM64 emulation with modelled Darwin system calls. Deve
 ./tools/bootstrap --verify
 ```
 
-The build script uses a fresh temporary directory and installs the second build only after the requested checks pass. It compares successive builds of the current source. The bundled seed stays pinned across source changes, so its bytes can differ from the current build.
+1. The script copies the host seed to a fresh directory and checks its digest. On macOS it also verifies the ad hoc signature of the seed and each compiler build.
+2. It combines `compiler/*.ty` in bytewise filename order under `LC_ALL=C`. The first input byte selects the native production target.
+3. The seed builds stage one. Only the original Mac seed needs [compat.ty](compat.ty) appended to its input. This selects portable hashing until the new compiler can recognise the hardware instruction.
+4. Stage one builds stage two from the unmodified compiler sources. With `--verify`, stage two builds stage three. The script compares stages two and three byte for byte, including signatures, before installing stage two in `build/tachyon`.
 
-1. Check the seed digest and ask macOS to verify the executable's ad hoc signature.
-2. Concatenate `compiler/*.ty` in bytewise filename order under `LC_ALL=C`. The first byte of the input selects a mode. The remaining bytes are source.
-3. The seed builds stage one in production mode. Stage one builds stage two from the same input.
-4. With `--verify`, stage two builds stage three. The last two files must match exactly, including the signatures. Each stage must pass `codesign --verify --strict`.
+The launcher rebuilds when a compiler source, seed or build script is newer than the cached compiler. After deleting a module or switching to an older checkout, run `./tools/bootstrap --verify` explicitly. The bundled seeds stay pinned across source changes.
 
-A checksum catches a damaged copy. An ad hoc signature checks the image contents. Neither establishes the identity of the publisher. Trust the repository revision before running its executable. A byte-identical rebuild proves repeatability for this input and seed. It cannot prove that the compiler is bug-free.
+## Seed provenance
 
-## Change the compiler
+The [first self-hosted revision](https://github.com/VibhavTiwari/Tachyon/commit/3758b545a6faa00e9ae8d8f05639dc7e893dbee1) contains the source for the macOS seed. It was built under ARM64 emulation with modelled Darwin system calls.
 
-The launcher rebuilds when the compiler sources, seed or build script are newer than the cached executable. After deleting a module or switching to an older checkout, explicitly run `./tools/bootstrap --verify`. To introduce new syntax, use the existing subset to teach the compiler the feature first. Refresh the seed before using the new feature in the compiler itself.
-
-After a verified build and passing tests on a Mac, refresh the seed in a separate change with these commands.
+The first Linux seed was cross-compiled by the rebuilt Mac compiler under ARM64 emulation. The Linux compiler reproduced itself on x86-64 Linux and reproduced the Mac compiler byte for byte. To check a Linux seed at the revision that introduced it, run these commands on either supported host.
 
 ```sh
-cp build/tachyon bootstrap/tachyon-arm64
-shasum -a 256 <bootstrap/tachyon-arm64 | cut -d' ' -f1 >bootstrap/tachyon-arm64.sha256
-./bin/tachyon test
-cmp bootstrap/tachyon-arm64 build/tachyon
+./tools/bootstrap --verify
+export LC_ALL=C
+(printf y; cat compiler/*.ty) | build/tachyon >build/linux-seed
+cmp bootstrap/tachyon-linux-x86_64 build/linux-seed
 ```
 
 ## Compiler protocol
 
-The native executable accepts `d` for development, `p` for production or `c` for checking only. Uppercase `D` and `P` also print statistics to standard error. Successful builds write the complete executable to standard output. Checking writes no executable. Errors go to standard error with a failing exit status. The shell launcher handles filenames, permissions and atomic replacement of output files.
+Use `bin/tachyon` for everyday builds. For a direct build, send the selector followed by source bytes to the compiler's standard input. Use uppercase for statistics or `c` alone before the source to check without generating a file. The compiler writes output bytes to standard output and diagnostics to standard error. The launcher handles filenames and atomic replacement.
 
-The compiler stores offsets into a bounds-checked workspace. Word offsets refer to eight bytes. Byte offsets refer to one byte. The [syntax guide](../docs/syntax.md#building-tools-in-tachyon) covers these operations. The compiler's scratch storage is released as a unit by the operating system when compilation ends.
+| Target | Development | Production |
+| --- | --- | --- |
+| macos-arm64 | `d` | `p` |
+| linux-arm64 | `l` | `m` |
+| linux-x86_64 | `x` | `y` |
+| linux-riscv64 | `r` | `s` |
+| android-arm64 | `a` | `b` |
+| windows-x86_64 | `g` | `h` |
+| ios-arm64-object | `i` | `j` |
+
+The [incremental driver](../tools/incremental) uses a separate binary protocol for worker requests and cached code. Those files contain native instructions. Treat them as trusted build products and keep the cache private.

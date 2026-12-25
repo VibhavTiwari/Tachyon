@@ -5,7 +5,8 @@
 //  6 loop depth, 7 current definition, 8 functions, 9 symbols, 10 types,
 //  11 mode, 12 end of source, 13 end of tokens, 14 name scratch,
 //  15 first token, 17 main descriptor, 19 built-in type names.
-// 20..39 linker, 100..159 lowering, 160..255 diagnostic scratch.
+// 20..39 linker and runtime, 40..99 targets and file writers,
+// 100..159 lowering and incremental builds, 160..255 diagnostic scratch.
 fn alloc(words) {
     let p = mem(1)
     if words < 0 or words > 134217728 - p { fail("The compiler workspace is full.") }
@@ -69,7 +70,7 @@ fn byteequal(p, q, n) -> Bool {
 
 // Collision chains keep spelling comparisons exact. A symbol contains
 // next, text pointer, length, function, type, variant, token, literal,
-// runtime label and one reserved word.
+// runtime label and incremental function number.
 fn intern(p, n) {
     var h = 0
     var i = 0
@@ -134,9 +135,22 @@ fn namederror(id, message: String) -> Int {
     quit(1)
 }
 
-// Each node owns its argument list. A node can only belong to one such
-// list. +5 links siblings, +6 is a canonical type, +7 and +8 are auxiliary.
+// Track runtime groups per function so unreachable bodies can be
+// checked without adding their dependencies to production executables.
+fn require_runtime(group) {
+    let f = mem(7)
+    if f != 0 { poke(f+25,bor(mem(f+25),shl(1,group-28))) }
+    else { poke(group,1) }
+    0
+}
+
+// Each node owns its argument list. +5 links siblings, +6 is a canonical
+// type, +7 and +8 are auxiliary.
 fn ir(op, a, b, c, d, t) {
+    if t >= 15 {
+        require_runtime(28)
+        if t >= 256 and mem(t) == 27 { require_runtime(31) }
+    } else if t >= 4 { require_runtime(30) }
     let n = alloc(9)
     poke(n, op)
     poke(n + 1, a)
@@ -163,7 +177,22 @@ fn countargs(nodes) {
     }
     count
 }
-fn native(s: String, args, t, flag) { ir(13, rt(s), args, flag, 0, t) }
+// Save symbolic references during checking. The runtime layout depends on
+// which operations this translation unit actually requires.
+fn native(s: String, args, t, flag) {
+    let id = symbol(s)
+    let n = ir(13, id, args, flag, 0, t)
+    if isname(id,"rt_tensor_sum") { require_runtime(31) }
+    if isname(id,"rt_quantize") or isname(id,"rt_dequantize") { require_runtime(32) }
+    n
+}
+
+fn native_target(id) {
+    let offset = mem(id+8)
+    if offset == 0 { namederror(id,"is missing from the runtime.") }
+    offset-1
+}
+
 fn freshslot() {
     let i = mem(5)
     poke(5, i + 1)

@@ -1,0 +1,201 @@
+// Windows x64 uses the same native code generator as Linux. Only imports,
+// the file layout and the operating system calls differ. IAT references
+// are RIP-relative, so the executable contains no fixed pointers.
+
+fn win64_import(index) {
+    let r = alloc(3)
+    poke(r,mem(80))
+    poke(r+1,index)
+    x86_2(255,21)
+    poke(r+2,mem(73))
+    poke(80,r)
+    x86_u32(0)
+}
+
+fn win64_jump(cond) {
+    if cond < 0 { x86_byte(233) } else { x86_2(15,128+cond) }
+    let p = mem(73)
+    x86_u32(0)
+    p
+}
+fn win64_here(p) { file_patch32(p,mem(73)-p-4) }
+
+fn win64_stream(reading: Bool) {
+    // GetStdHandle takes -10, -11 or -12 for descriptors 0, 1 and 2.
+    x86_byte(185)
+    x86_u32(-10)
+    x86_get(2,0)
+    x86_2(41,209)
+    win64_import(1)
+    x86_3(72,137,193)
+    x86_get(2,1)
+    x86_get(8,2)
+    // Bound the count before reducing it to a Windows DWORD. A partial
+    // write or short read is handled by the same loops on both targets.
+    x86_byte(184)
+    x86_u32(2147479552)
+    x86_3(73,57,192) // cmp r8,rax
+    x86_4(76,15,71,192) // cmova r8,rax
+    x86_4(76,141,76,36)
+    x86_byte(48) // lea r9,[rsp+48]
+    x86_4(72,199,68,36)
+    x86_byte(32)
+    x86_u32(0) // lpOverlapped
+    win64_import(if reading {2} else {3})
+    x86_2(133,192)
+    let finished = win64_jump(5)
+    var eof = 0
+    var pipe = 0
+    if reading {
+        win64_import(6)
+        x86_3(131,248,38)
+        eof = win64_jump(4)
+        x86_3(131,248,109)
+        pipe = win64_jump(4)
+    }
+    x86_byte(184)
+    x86_u32(5) // I/O failure
+    x86_byte(248)
+    let error = win64_jump(-1)
+    win64_here(finished)
+    x86_4(139,68,36,48)
+    if reading {
+        let full = win64_jump(-1)
+        win64_here(eof)
+        win64_here(pipe)
+        x86_2(49,192)
+        win64_here(full)
+    }
+    x86_byte(249)
+    win64_here(error)
+}
+
+fn win64_system(call) {
+    // The caller reserves 32 bytes of shadow space, a fifth argument and
+    // an output slot. RSP is 16-byte aligned at every import call.
+    x86_4(72,131,236,64)
+    if call == 1 {
+        x86_get(1,0)
+        win64_import(0)
+        x86_2(15,11) // ExitProcess cannot return
+    } else if call == 3 or call == 4 {
+        win64_stream(call == 3)
+    } else {
+        if call == 197 {
+            x86_2(49,201)
+            x86_get(2,1)
+            x86_2(65,184)
+            x86_u32(12288) // MEM_COMMIT | MEM_RESERVE
+            x86_2(65,185)
+            x86_u32(4) // PAGE_READWRITE
+            win64_import(4)
+            x86_3(72,133,192)
+        } else {
+            if call != 73 { fail("Unsupported Windows system service.") }
+            x86_get(1,0)
+            x86_2(49,210)
+            x86_2(65,184)
+            x86_u32(32768) // MEM_RELEASE
+            win64_import(5)
+            x86_2(133,192)
+        }
+        let success = win64_jump(5)
+        x86_byte(184)
+        x86_u32(12)
+        x86_byte(248)
+        let done = win64_jump(-1)
+        win64_here(success)
+        if call == 73 { x86_2(49,192) }
+        x86_byte(249)
+        win64_here(done)
+    }
+    x86_4(72,141,100,36)
+    x86_byte(64) // lea rsp,[rsp+64] preserves the success flag
+    x86_save(0,0)
+}
+
+fn win64_section(index, name: String, start, bytes, flags) {
+    let p = 392+index*40
+    image_name(mem(70)+p,name)
+    file_patch32(p+8,bytes)
+    file_patch32(p+12,start)
+    file_patch32(p+16,bytes)
+    file_patch32(p+20,start)
+    file_patch32(p+36,flags)
+}
+
+fn win64_name(imports,index,name: String) {
+    let entry = imports+256+index*40
+    image_name(mem(70)+entry+2,name)
+    file_patch32(imports+64+8*index,entry)
+    file_patch32(imports+128+8*index,entry)
+}
+
+fn win64_imports(imports) {
+    // One import descriptor, a null descriptor, lookup and address tables.
+    file_patch32(imports,imports+64)
+    file_patch32(imports+12,imports+192)
+    file_patch32(imports+16,imports+128)
+    image_name(mem(70)+imports+192,"KERNEL32.dll")
+    win64_name(imports,0,"ExitProcess")
+    win64_name(imports,1,"GetStdHandle")
+    win64_name(imports,2,"ReadFile")
+    win64_name(imports,3,"WriteFile")
+    win64_name(imports,4,"VirtualAlloc")
+    win64_name(imports,5,"VirtualFree")
+    win64_name(imports,6,"GetLastError")
+    var r = mem(80)
+    while r != 0 {
+        let site = mem(r+2)
+        file_patch32(site,imports+128+mem(r+1)*8-site-4)
+        r = mem(r)
+    }
+    0
+}
+
+fn win64_header(data,length) {
+    let imports = if length == data { data+4096 } else { (length+4095)/4096*4096 }
+    let reloc = imports+4096
+    let size = reloc+4096
+    if size > mem(74) or imports <= data { fail("Invalid Windows section sizes.") }
+    file_patch32(0,23117)
+    file_patch32(60,128)
+    file_patch32(128,17744)
+    file_patch32(132,296548)
+    file_patch32(148,2228464)
+    let opt = 152
+    file_patch32(opt,918027)
+    file_patch32(opt+4,data-4096)
+    file_patch32(opt+8,size-data)
+    file_patch32(opt+16,4096)
+    file_patch32(opt+20,4096)
+    poke((mem(70)+opt+24)/8,5368709120)
+    file_patch32(opt+32,4096)
+    file_patch32(opt+36,4096)
+    file_patch32(opt+40,6)
+    file_patch32(opt+48,6)
+    file_patch32(opt+56,size)
+    file_patch32(opt+60,4096)
+    file_patch32(opt+68,2170552323)
+    file_patch32(opt+72,1048576)
+    file_patch32(opt+80,1048576)
+    file_patch32(opt+88,1048576)
+    file_patch32(opt+96,4096)
+    file_patch32(opt+108,16)
+    file_patch32(opt+120,imports)
+    file_patch32(opt+124,40)
+    file_patch32(opt+152,reloc)
+    file_patch32(opt+156,12)
+    file_patch32(opt+208,imports+128)
+    file_patch32(opt+212,64)
+    win64_section(0,".text",4096,data-4096,1610612768)
+    win64_section(1,".rdata",data,imports-data,1073741888)
+    win64_section(2,".idata",imports,4096,1073741888)
+    win64_section(3,".reloc",reloc,4096,1107296320)
+    win64_imports(imports)
+    // A relocation block of ABSOLUTE padding entries permits rebasing.
+    // All actual addresses are position-independent.
+    file_patch32(reloc,4096)
+    file_patch32(reloc+4,12)
+    size
+}

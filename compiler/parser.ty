@@ -12,6 +12,10 @@ fn binary(op, left, right) {
     let b = typ(right)
     if numeric(a) and numeric(b) and (a != 1 or b != 1) {
         numericbinary(op,left,right)
+    } else if a == 3 and mem(41) == 1 and (op == 256 or op == 257) {
+        need(b,3)
+        let equal = native("rt_text_equal",linknodes(left,right),2,0)
+        if op == 256 { equal } else { ir(11,equal,0,0,0,2) }
     } else if (op == 256 or op == 257) and simpleenum(a) {
         need(b,a)
         ir(9,op,field(left,0,1),field(right,0,1),0,2)
@@ -53,7 +57,9 @@ fn ifexpr(hint) -> Int {
 fn namedvalue(joined, hint) -> Int {
     let id = name()
     let entry = binding(id)
-    if token() == 40 and (joined == 1 or not newline()) {
+    if entry == 0 and token() == 91 and (joined == 1 or not newline()) and isname(id,"input") and mem(id+3) == 0 {
+        typedinput()
+    } else if token() == 40 and (joined == 1 or not newline()) {
         callvalue(id,0,hint)
     } else if entry != 0 {
         local(mem(entry+4),mem(entry+2))
@@ -77,7 +83,7 @@ fn atom(joined,hint) -> Int {
     if k == 270 { namedvalue(joined,hint) }
     else if k == 271 { num(advance()) }
     else if k == 272 { ir(1,advance(),0,0,0,10) }
-    else if k == 273 { ir(14,advance(),0,0,0,3) }
+    else if k == 273 { textliteral(advance()) }
     else if k == 274 { fail("This whole number is too large for an Int.") }
     else if k == 310 or k == 311 {
         advance()
