@@ -10,8 +10,9 @@ fn blk_value(id, hint) {
         if id == 0 { fail("Give these names a tuple after '='.") }
         namederror(id, "needs a value after '='.")
     }
+    let start = mem(3)
     let n = expr(1, 0, hint)
-    if hint >= 0 { need(typ(n), hint) }
+    if hint >= 0 and typ(n) != hint { poke(3,start); need(typ(n), hint) }
     n
 }
 

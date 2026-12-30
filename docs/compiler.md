@@ -60,7 +60,7 @@ The allocator reuses small blocks and returns large allocations to the operating
 | Function | 16 parameters for a named function. Eight combined parameters and captures for a closure. Up to 4,096 stack slots or 32 KiB per frame |
 | Call stack | 768 KiB for command-line targets and 512 KiB for iOS objects. Every non-leaf user function checks its entire frame, including saved registers, before extending the stack |
 | Collections | Available memory and checked size calculations |
-| Tensor storage | Eight bytes per cell, even for narrower numeric types |
+| Tensor storage | One byte per UInt8 cell, four per Float32 cell, eight for other types. See [tensor views](numeric.md) |
 
 ## Measure performance
 

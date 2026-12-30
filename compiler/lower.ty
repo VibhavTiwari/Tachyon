@@ -262,6 +262,17 @@ fn cg_native_result(n, free) {
     if mode >= 0 {
         if flag == 1 {
             cg_call_native(rt("rt_retain"))
+        } else if flag == 10 {
+            // A tensor operation can return a view or a materialized list.
+            // The runtime selects the backing descriptor when a reshape
+            // must preserve a previous non-contiguous index map.
+            r_sub_imm(9,0,24)
+            r_ldr(10,9,0)
+            r_cmp(10,31)
+            let mapped = emit(0)
+            cg_layout(mode)
+            cg_when(mapped,pos(),1)
+            cg_call_native(rt("rt_adopt"))
         } else if flag == 2 {
             // A view owns its original backing allocation, even when the
             // source itself is a view.

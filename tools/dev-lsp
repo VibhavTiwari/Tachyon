@@ -111,7 +111,7 @@ sub scan {
                 $explicit{$namecol}=$fn;
                 my @typed;
                 while($args =~ /(?:^|,)\s*([A-Za-z_]\w*)\s*(?::\s*(\w+(?:\[[^]]*\])?))?/ga){
-                    my ($arg,$type,$col)=($1,$2//'Int',$argcol+$-[1]);
+                    my ($arg,$type,$col)=($1,$2//'inferred',$argcol+$-[1]);
                     my $id="$fn:$arg";
                     $explicit{$col}=$id;
                     $local{$fn}{$arg}=$id;

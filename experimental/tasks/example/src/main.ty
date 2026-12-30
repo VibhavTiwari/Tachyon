@@ -1,0 +1,28 @@
+module main
+from tasks import spawn
+from tasks import await
+from tasks import parallel_map
+from tasks import send
+from tasks import receive
+
+fn example() -> Result[Int, String] {
+    let task = spawn(9)?
+    let first = send(0, 7, 100)?
+    let second = send(0, 5, 100)?
+    let values = [3, 1, 2]
+    let moved = move(values)
+    let squares = parallel_map(moved)?
+    print(squares.at(0))
+    print(squares.at(1))
+    print(squares.at(2))
+    print(await(task)?)
+    print(receive(first)?)
+    Ok(receive(second)?)
+}
+
+fn main() {
+    match example() {
+        Ok(value) => print(value)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

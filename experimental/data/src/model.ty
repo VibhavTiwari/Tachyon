@@ -1,0 +1,122 @@
+module model
+from dense import predict
+from dense import initial
+from dense import step_sgd
+from table import next_row
+from table import heading
+from table import finish_row
+from table import comma
+from table import number
+
+// Six signed coefficients in millionths, no user-defined shapes or operators.
+const HEADER = "TachyonDense1,i32e6,2,2,relu,1,6"
+
+fn coefficients(w: List[Float64]) -> Result[List[Int], String] {
+    var values: List[Int] = []
+    for v in w {
+        if not (v >= -1000.0 and v <= 1000.0) {
+            return Err("A weight is out of range. Try a lower learning rate.")
+        }
+        values = values.push(Int(v * 1000000.0))
+    }
+    Ok(values)
+}
+fn restore(values: List[Int]) {
+    var w: List[Float64] = []
+    for v in values { w = w.push(Float64(v) / 1000000.0) }
+    w
+}
+fn serialize(values: List[Int]) {
+    var fields: List[String] = []
+    for v in values { fields = fields.push(text_int(v)) }
+    let row = fields.join(",")
+    f"{HEADER}\n{row}\n"
+}
+
+// Never allocate from a dimension or byte count supplied by the file.
+// Parse exactly six bounded numbers and reject trailing data before inference.
+pub fn infer(x, y) -> Result[Int, String] {
+    heading(HEADER)
+    if not next_row() { return Err("The weight row is missing.") }
+    var values: List[Int] = []
+    for i in 0 until 6 {
+        if i > 0 { comma() }
+        values = values.push(number())
+    }
+    finish_row()
+    if next_row() { return Err("The model includes extra rows.") }
+    let w = restore(values)
+    print(predict(w, Float64(x), Float64(y)))
+    Ok(1)
+}
+
+fn bounded(v) { v >= -10 and v <= 10 }
+fn read_points() -> Result[List[Point], String] {
+    heading("x,y,target")
+    var rows: List[Point] = []
+    while next_row() {
+        if rows.len() == 4096 { return Err("Use at most 4096 training rows.") }
+        let x = number()
+        comma()
+        let y = number()
+        comma()
+        let target = number()
+        finish_row()
+        if not bounded(x) or not bounded(y) or target < -50 or target > 50 {
+            return Err("Use inputs from -10 to 10 and targets from -50 to 50.")
+        }
+        rows = rows.push(Point(x: x, y: y, target: target))
+    }
+    if rows.len() < 10 { return Err("Use at least 10 training rows.") }
+    Ok(rows)
+}
+
+fn evaluate(w: List[Float64], rows: List[Point], mean: Float64) {
+    var error = 0.0
+    var baseline = 0.0
+    var count = 0
+    for i in 0 until rows.len() step 5 {
+        let row = rows.at(i)
+        let gap = predict(w, Float64(row.x), Float64(row.y)) - Float64(row.target)
+        let constant_gap = mean - Float64(row.target)
+        error = error + gap * gap
+        baseline = baseline + constant_gap * constant_gap
+        count = count + 1
+    }
+    print(f"Held-out rows {count}")
+    print("Mean squared error")
+    print(error / Float64(count))
+    print("Training mean baseline")
+    print(baseline / Float64(count))
+    print("Prediction for 2,3")
+    print(predict(w, 2.0, 3.0))
+    error < baseline
+}
+
+pub fn fit(seed, path: String) -> Result[Int, String] {
+    match open_file(path) {
+        Ok(_) => { return Err("Choose a new path for the model.") }
+        Err(reason) => { if reason != "open" { return Err(reason) } }
+    }
+    let rows = read_points()?
+    var w = initial(seed)
+    var total = 0
+    var count = 0
+    for epoch in 0 until 10 {
+        for i in 0 until rows.len() {
+            if i % 5 == 0 { continue }
+            let p = rows.at(i)
+            if epoch == 0 {
+                count = count + 1
+                total = total + p.target
+            }
+            w = step_sgd(w, Float64(p.x) / 10.0, Float64(p.y) / 10.0,
+                Float64(p.target) / 10.0, 0.03)
+        }
+    }
+    let values = coefficients(w)?
+    if not evaluate(restore(values), rows, Float64(total) / Float64(count)) {
+        return Err("Held-out error did not beat the baseline. No model saved.")
+    }
+    write_file(path, serialize(values))
+}

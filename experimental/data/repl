@@ -1,0 +1,94 @@
+#!/bin/sh
+# Interactive native expressions backed by a pinned seed and a trained model.
+# Paste only trusted Tachyon. A cell executes with the current user's privileges.
+set -eu
+umask 077
+export LC_ALL=C
+here=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+root=$(CDPATH= cd -P "$here/../.." && pwd)
+ty=$root/bin/tachyon
+fail() { echo "$*" >&2; exit 1; }
+[ "$#" = 2 ] || fail "Usage: experimental/data/repl SEED TRAINING_CSV"
+case "$1" in ''|*[!0-9]*|0[0-9]*|??????*) fail 'Use a seed from 0 through 65535.' ;; esac
+[ "$1" -le 65535 ] || fail 'Use a seed from 0 through 65535.'
+[ -f "$2" ] && [ ! -L "$2" ] || fail 'Use a regular CSV file.'
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-repl.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT HUP TERM
+work=$(CDPATH= cd -P "$work" && pwd)
+app=$work/run
+mkdir -p "$app/src" "$work/params/src" "$app/training/src"
+cp "$here"/src/*.ty "$app/training/src/"
+cp "$here/Tachyon.toml" "$app/training/"
+cp "$here/Tachyon.toml" "$app/"
+cp "$here/replay" "$app/"
+# The training command accepts at most 4,096 lines of 1,024 bytes plus LF.
+dd bs=1024 count=4101 <"$2" >"$app/points.csv" 2>"$work/copy" || fail 'Could not read training data.'
+cmp -s "$2" "$app/points.csv" || fail 'The training file changed or exceeds 4,101 KiB.'
+printf '%s\n' "$1" >"$app/seed"
+"$ty" run "$app/training" --production -- train "$1" "$app/model.tn" <"$app/points.csv" >"$app/metrics" ||
+    { cat "$app/metrics" >&2; exit 1; }
+printf 'module params\npub fn experiment_seed() { %s }\n' "$1" >"$work/params/src/params.ty"
+"$ty" publish "$work/params" params 1.0.0 "$work/registry" >/dev/null
+printf 'params 1.0.0\n' >"$app/dependencies.txt"
+cp "$here/src/dense.ty" "$app/src/"
+"$ty" resolve "$app" "$work/registry"
+cat >"$work/header" <<'TY'
+module main
+from params import experiment_seed
+from dense import predict
+from dense import derivative_of_square
+type Dual { value: Float64, tangent: Float64 }
+fn model(x, y) {
+TY
+awk -F, 'NR==2 {
+    if (NF!=6) exit 1
+    printf "    let weights = ["
+    for(i=1;i<=6;i++) {
+        if ($i !~ /^-?[0-9]+$/) exit 1
+        printf "%sFloat64(%s) / 1000000.0", (i>1?", ":""), $i
+    }
+    print "]"
+}' "$app/model.tn" >>"$work/header"
+cat >>"$work/header" <<'TY'
+    predict(weights, Float64(x), Float64(y))
+}
+fn main() {
+    let seed = experiment_seed()
+TY
+: >"$work/bindings"
+cell() {
+    cat "$work/header" "$work/bindings" >"$app/src/main.ty"
+    printf '    %s\n}\n' "$1" >>"$app/src/main.ty"
+    "$ty" run "$app" --production </dev/null >"$work/result" || return 1
+    cp "$app/src/main.ty" "$work/last"
+    cp "$work/result" "$app/result"
+}
+cell 'model(2, 3)'
+echo 'Try a Tachyon expression, a let binding, :metrics, :export DIRECTORY or :quit.'
+while true; do
+    if [ -t 0 ]; then printf '> '; fi
+    IFS= read -r input || break
+    case "$input" in
+        :quit) break ;;
+        :metrics) cat "$app/metrics" ;;
+        ':export '*)
+            dest=${input#*:export }
+            [ -n "$dest" ] || fail 'Choose a new directory.'
+            case "$dest" in /*) ;; *) dest=$PWD/$dest ;; esac
+            cp "$work/last" "$app/src/main.ty"
+            "$ty" test "$app" --production </dev/null >/dev/null
+            (cd "$app"; "$root/tools/digest" seed points.csv model.tn metrics result Tachyon.lock \
+                dependencies.txt Tachyon.toml src/*.ty training/Tachyon.toml training/src/*.ty >SHA256SUMS)
+            mkdir "$dest" || fail 'Export needs a new directory.'
+            cp -R "$app/." "$dest/"
+            echo "Exported $dest" ;;
+        '') ;;
+        'let '*)
+            if cell "$input
+    seed"; then
+                printf '    %s\n' "$input" >>"$work/bindings"
+            fi ;;
+        *) if cell "$input"; then cat "$app/result"; fi ;;
+    esac
+done

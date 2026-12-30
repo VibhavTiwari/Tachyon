@@ -1,0 +1,120 @@
+// case infer-identity pass yes\ntrue\n24\n
+fn keep(x) { x }
+fn main() {
+    print(keep("yes"))
+    print(false.keep() == false)
+    keep(12) + keep(12)
+}
+
+// case infer-forward pass Ada\n
+fn clean(name) { name.trim() }
+fn main() { pass("  Ada  ") }
+fn pass(input) { clean(input) }
+
+// case infer-record-map pass 14\n
+type Order { price: Int }
+fn price(order) { order.price }
+fn main() { [Order(price: 4), Order(price: 10)].map(price).sum() }
+
+// case infer-fold pass 7\n
+fn lengths(total, word) { total + word.char_count() }
+fn main() { ["cat", "book"].fold(0, lengths) }
+
+// case infer-closure pass 6\nyes\n6\n
+fn main() {
+    let same = fn(x) { x }
+    let origin = 1
+    let size = fn(text) { text.char_count() + origin }
+    print(same(6))
+    print("yes".same())
+    ["ab", "cd"].map(size).sum()
+}
+
+// case infer-closure-captures pass k\n5\n
+fn main() {
+    let words = ["k"]
+    let choose = fn(x) { if words.len() == 1 { x } else { x } }
+    print(choose(words.at(0)))
+    choose(5)
+}
+
+// case infer-packed pass Ada\n13\n
+type Box[T] { data: T }
+type Entry[K,V] { key: K, item: Box[V] }
+fn main() {
+    let event = Entry(item: Box(data: [13]), key: "Ada")
+    print(event.key)
+    event.item.data.at(0)
+}
+
+// case infer-spread pass 8\n
+type Box[T] { data: T }
+fn main() {
+    let old = Box(data: 7)
+    Box(..old, data: 8).data
+}
+
+// case infer-fixed-and-open pass no\n
+fn choose(flag: Bool, a, b) { if flag { a } else { b } }
+fn main() { choose(false, "yes", "no") }
+
+// case infer-read pass 3\n
+fn size(read xs) { xs.len() }
+fn main() { let xs = [1, 2, 3]; size(xs) }
+
+// case infer-many pass hello\n
+fn last(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p) { p }
+fn main() { last(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,"hello") }
+
+// case infer-shared-value pass 6\n9\n
+fn keep(x) { x }
+fn main() {
+    var xs = [6, 8]
+    let old = keep(xs)
+    xs = xs.update(0, 9)
+    print(old.at(0))
+    xs.at(0)
+}
+
+// case infer-decimal pass true\n
+fn square(x) { x * x }
+fn main() { square(1.5) == 2.25 }
+
+// case infer-bad-specialization reject
+fn half(x) { x / 2 }
+fn main() { print(half(12)); half("twelve") }
+
+// case infer-clash reject
+type Pair[T] { a: T, b: T }
+fn main() { Pair(a: 1, b: "1").a }
+
+// case infer-absent reject
+type Phantom[T] { a: Int }
+fn main() { Phantom(a: 3).a }
+
+// case infer-different-branch reject
+fn choose(flag, a, b) { if flag { a } else { b } }
+fn main() { choose(true, 1, "2") }
+
+// case infer-unit reject
+fn same(x) { x }
+fn main() { same(print(1)) }
+
+// case infer-borrow-escape reject
+fn bad(read x) { x }
+fn main() { let xs = [1]; bad(xs).len() }
+
+// case infer-unused-closure reject
+fn main() { let bad = fn(x) { bad_name }; 1 }
+
+// case infer-growing-recursive reject
+fn wrap(x) { wrap([x]) }
+fn main() { wrap(1) }
+
+// case infer-annotated-conflict reject
+fn readflag(x: Bool) { x }
+fn main() { readflag("no") }
+
+// case infer-preserve-return-contract reject
+fn wrong(x) -> Int { x }
+fn main() { print(wrong(1)); wrong("seven") }

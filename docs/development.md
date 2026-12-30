@@ -20,7 +20,7 @@ Configure an editor with a language server command of `/path/to/bin/tachyon lsp 
 
 The server checks unsaved buffers in a temporary project. It publishes the first compiler error with its file and position. It supports full document updates, UTF-16 positions, function completion, signature and local type hints, definition lookup and rename edits across project imports. It preserves explicit aliases when renaming the underlying export. The editor applies the edits. Check the preview before saving.
 
-Navigation uses a source index for ordinary one-line declarations. Multiline declarations, complex nested scopes, generated names and dependencies outside the project's own `src` can be missing from the index. Hover shows declared types, default parameter types and some literal types. It leaves other inferred types unspecified. Use `--check` for authoritative type checking.
+Navigation uses a source index for ordinary one-line declarations. Multiline declarations, complex nested scopes, generated names and dependencies outside the project's own `src` can be missing from the index. Hover shows declared types, inferred parameter labels and some literal types. It leaves other inferred types unspecified. Use `--check` for authoritative type checking.
 
 ## Investigate a failure
 

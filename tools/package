@@ -21,7 +21,8 @@ trap 'exit 1' HUP INT TERM
 work=$(CDPATH= cd "$work" && pwd -P)
 root=$work/tachyon
 for directory in bin bootstrap compiler docs examples examples/mobile examples/report \
-    examples/report/src tests-native tools; do
+    examples/report/src tests-native tools experimental/data/src \
+    experimental/tasks/example/src; do
     [ -d "$directory" ] && [ ! -L "$directory" ] || fail "Expected a directory at $directory."
     mkdir -p "$root/$directory"
 done
@@ -45,6 +46,14 @@ for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty \
     tools/bench tools/bench-mac tools/bootstrap tools/check-evidence tools/digest \
     tools/incremental tools/package tools/pre-push tools/project tools/rehearse \
     tools/release-check tools/rollback tools/setup-mac tools/test-incremental \
+    tools/stable-check tools/stable-manifest tools/upgrade-check tools/review-check \
+    tests-native/stability tests-native/inference \
+    experimental/data/Tachyon.toml experimental/data/src/*.ty experimental/data/*.csv \
+    experimental/data/repl experimental/data/replay experimental/data/test \
+    experimental/tasks/Counter.pm experimental/tasks/Tasks.pm experimental/tasks/check \
+    experimental/tasks/counter.ty experimental/tasks/drive experimental/tasks/example/Tachyon.toml \
+    experimental/tasks/example/src/*.ty experimental/tasks/measure experimental/tasks/run \
+    experimental/tasks/soak experimental/tasks/square.ty experimental/tasks/test \
     tools/test-linux tools/test-mac tools/test-x86; do
     [ -f "$file" ] && [ ! -L "$file" ] || fail "Expected a regular file at $file."
     cp "$file" "$root/$file"

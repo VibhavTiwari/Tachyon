@@ -29,4 +29,10 @@ echo "Native test host: $(uname -srm)"
 ./tests-native/dev
 ./tests-native/hosts
 ./examples/mobile/check
+./tests-native/inference
+./tests-native/stability
+./tools/upgrade-check .
+./experimental/tasks/test
+echo 'Actor and worker integration passed.'
+./experimental/data/test
 ./tests-native/package

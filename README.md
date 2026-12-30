@@ -85,6 +85,7 @@ The new project includes a test and a program that prints `9`. The [developer gu
 
 The [syntax guide](docs/syntax.md) pairs each program with its expected output.
 
+- [Type inference](docs/syntax.md#type-inference), [storage and tensor views](docs/numeric.md)
 - [Variables and printing](docs/syntax.md#the-basics) and [reading input](docs/syntax.md#read-standard-input)
 - [Modules and tests](docs/syntax.md#projects-and-tests), [early returns and errors](docs/syntax.md#handle-bad-input-and-return-early) and [file operations](docs/files.md)
 - [Constants and formatted text](docs/syntax.md#constants-and-text), [sorting](docs/syntax.md#sorting-and-taking-items), [generics and borrowing](docs/syntax.md#generics-borrows-and-closures)
@@ -92,10 +93,19 @@ The [syntax guide](docs/syntax.md) pairs each program with its expected output.
 - [Collections](examples/collections.ty), [pattern matching](examples/jobs.ty) and [memory ownership](docs/syntax.md#memory-and-ownership)
 - [Tensor shapes](docs/syntax.md#tensors-and-shapes), [numeric types](docs/syntax.md#typed-tensors) and [matrix multiplication](examples/tensor.ty)
 
+## Experiments
+
+Try [parallel workers](docs/tasks.md) and [a small CPU model](docs/data.md) from the checkout. The optional task adapter and editor server use Perl. The compiler and the model run as Tachyon binaries.
+
+```sh
+./bin/tachyon tasks experimental/tasks/example experimental/tasks/square.ty
+./bin/tachyon run experimental/data -- group experimental/data/countries.csv <experimental/data/transactions.csv
+```
+
 ## Development
 
 Run `./bin/tachyon test` to rebuild the compiler and run the [local tests](tests-native/README.md). On an Apple Silicon Mac, run `./tools/setup-mac` once per clone to test commits automatically before pushing.
 
 See the [compiler overview](docs/compiler.md) for the build process, platform support and current limits. [Language proposals](docs/proposals.md) are separate from the supported syntax.
 
-See the [development roadmap](https://github.com/VibhavTiwari/Tachyon/blob/main/docs/Tachyon-Roadmap.xlsx), [P1 results](docs/p1.md), [Vulcan benchmarks](docs/vulcan.md), [platform checks](docs/platforms.md) and [release checks](docs/releasing.md).
+See the [development roadmap](https://github.com/VibhavTiwari/Tachyon/blob/main/docs/Tachyon-Roadmap.xlsx), [P1 results](docs/p1.md), [P2 results](docs/p2.md), [compatibility policy](docs/compatibility.md), [Vulcan benchmarks](docs/vulcan.md), [platform checks](docs/platforms.md) and [release checks](docs/releasing.md).

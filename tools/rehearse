@@ -48,6 +48,7 @@ cd "$work/source"
     cmp build/tachyon "$work/source/build/tachyon"
 )
 "$work/previous/tools/bootstrap" --verify >"$dest/rollback.log" 2>&1
+./tools/upgrade-check "$work/previous" >>"$dest/tests.log" 2>&1 || fail "Check $dest/tests.log."
 ./tools/rollback "$work/previous" "$work/installed/tachyon" >>"$dest/rollback.log" 2>&1 ||
     fail "Check $dest/rollback.log."
 cd "$dest"

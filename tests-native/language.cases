@@ -86,7 +86,7 @@ fn main() { grow(1) }
 type Nested[T] { item: Nested[List[T]] }
 fn main() { 1 }
 
-// case generic-missing-type reject
+// case generic-inferred-field pass 7\n
 type Box[T] { item: T }
 fn main() { Box(item: 7).item }
 

@@ -1,5 +1,7 @@
 # Tachyon syntax guide
 
+See [type inference](#type-inference) and [parallel work and data](#parallel-work-and-data) for the new examples.
+
 See the [core language rules](language.md), [constants and text](#constants-and-text), [sorting and taking items](#sorting-and-taking-items), [generics and borrows](#generics-borrows-and-closures) and [developer commands](development.md).
 
 Start with [projects and tests](#projects-and-tests), [the basics](#the-basics) and [standard input](#read-standard-input), or jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors), [tensor arithmetic](#tensor-arithmetic) or [building tools](#building-tools-in-tachyon).
@@ -728,7 +730,7 @@ true
 
 ### Work with a list of numbers
 
-`List[Int]` means a list of whole numbers. Function parameters default to `Int`. Specify other parameter types explicitly. A recursive function that returns another type also needs a return annotation.
+`List[Int]` means a list of whole numbers. Ordinary functions infer input types from calls. Write `x: Int` to require a whole number. A recursive call can need a return annotation, especially when its result is not an integer.
 
 ```tachyon
 fn total(xs: List[Int]) -> Int {
@@ -1408,7 +1410,7 @@ fn main() {
 
 ### Allocate a large tensor
 
-Each number occupies eight bytes, so the 100,000 cells need 800,000 bytes plus storage for the tensor’s shape and other metadata. A failed allocation stops the program with an error.
+Each Int here occupies eight bytes, so the 100,000 cells need 800,000 bytes plus storage for the tensor’s shape and other metadata. A failed allocation stops the program with an error.
 
 ```tachyon
 fn main() {
@@ -2280,7 +2282,7 @@ fn main() {
 
 ### Convert a tensor
 
-The dot call converts every number. You can also write `Float32(a)`. Narrower types apply rounding or range checks. Every numeric cell still uses eight bytes.
+The dot call converts every number. You can also write `Float32(a)`. Narrower types apply rounding or range checks. UInt8 uses one byte per tensor cell and Float32 uses four. Other types currently use eight.
 
 ```tachyon
 fn main() {
@@ -2550,6 +2552,114 @@ Hello
 
 `textlen` counts UTF-8 bytes. `textbyte` returns zero outside the string. `send(start, count)` writes workspace bytes to standard output and `warn(start, count)` writes them to standard error. Both return zero on success. `readin(start, count)` reads up to that many bytes from standard input. With a positive count, zero means end of input. Use a loop for a stream that may arrive in pieces. `quit(status)` ends the process immediately.
 
+### Check tensor storage
+
+Use `element_size()` to see how many bytes one cell occupies. The shape, strides and ownership information take additional space.
+
+```tachyon
+fn main() {
+    let a = UInt8(tensor([1, 2, 3]))
+    print(a.element_size())
+    print(Float32(a).element_size())
+    print(Int(a).element_size())
+}
+```
+
+**Output**
+
+```text
+1
+4
+8
+```
+
+### Repeat a row without copying it
+
+`broadcast_to` matches dimensions from the right. A missing axis or an axis of length one can expand. A stride tells you how many elements to advance on an axis. Here the first stride is zero because both rows use the same three values. Use an explicit broadcast to match shapes before adding.
+
+```tachyon
+fn main() {
+    let row = tensor([1, 3, 5])
+    let a = row.broadcast_to(2, 3)
+    for step_size in a.strides() { print(step_size) }
+    print(a.is_contiguous())
+    a.add(fill(4, 2, 3)).sum()
+}
+```
+
+**Output**
+
+```text
+0
+1
+false
+42
+```
+
+### Reshape a transposed view
+
+Transpose, permute, broadcast and reshape of a tensor share its existing cells. Reshaping a transposed view keeps its logical order. In this case `strides()` describes steps in that earlier view. `flatten()` creates a word-sized list, copying when the cells are packed or out of order. See the [tensor layout and checks](numeric.md).
+
+```tachyon
+fn main() {
+    let a = tensor([[1, 2, 3], [4, 5, 6]])
+    let b = a.transpose().reshape(2, 3)
+    print(b.at(0, 1))
+    print(b.at(1, 0))
+    print(b.is_contiguous())
+}
+```
+
+**Output**
+
+```text
+4
+5
+false
+```
+
+## Type inference
+
+### Use one function for several types
+
+```tachyon
+fn keep(x) { x }
+fn square(x) { x * x }
+
+fn main() {
+    print(keep("hello"))
+    print(true.keep())
+    print(square(4))
+    square(1.5)
+}
+```
+
+```text
+hello
+true
+16
+2.25
+```
+
+The compiler works out each input and result before the program runs. It builds one version for each combination it needs. Calling `square("hello")` fails because text cannot be multiplied. A variable still has one fixed type throughout its life.
+
+### Infer fields and callback inputs
+
+```tachyon
+type Box[T] { value: T }
+fn main() {
+    let labels = [Box(value: "red"), Box(value: "gold")]
+    let width = fn(box) { box.value.char_count() }
+    labels.map(width).sum()
+}
+```
+
+```text
+7
+```
+
+Each field supplies the missing type in `Box[String]`. The list tells the closure what each item looks like. Use a named type parameter such as `fn pair[T](a: T, b: T)` when both inputs must have the same type. See [compatibility](compatibility.md) before upgrading code that depends on integer widening.
+
 ## Generics, borrows and closures
 
 ### Reuse a function with different types
@@ -2582,7 +2692,7 @@ two
 hello
 ```
 
-A call can infer the type from its inputs. Write it explicitly when there is no input to infer it from. Record constructors always need the type arguments. A definition can use several type parameters, as in `type Entry[K, V] { key: K, value: V }`. The compiler checks each concrete version before it emits machine code. It checks unused generic bodies with their type parameters left abstract. Generic enums and type constraints are outside this version.
+A call can infer the type from its inputs. Write it explicitly when there is no input to infer it from. Record constructors infer type arguments from the supplied fields. Write them explicitly for a type parameter absent from the fields. A definition can use several type parameters, as in `type Entry[K, V] { key: K, value: V }`. The compiler checks each concrete version before it emits machine code. It checks unused generic bodies with their type parameters left abstract. Generic enums and type constraints are outside this version.
 
 ### Move a value or borrow it
 
@@ -2687,7 +2797,7 @@ fn main() {
 12
 ```
 
-An inline callback infers the item type from its collection. For a local closure, an unannotated input defaults to `Int`. Use `fn(ticket: Ticket) { ticket.price }` for another type. You can call a local closure directly or pass it to a collection operation. The current limit is eight inputs and captured values combined. Closures stay in their block. You cannot put one in a collection, return it, or capture another closure, a borrow or the closure itself.
+An inline callback infers the item type from its collection. A local closure can also infer its inputs from its calls. Use `fn(ticket: Ticket) { ticket.price }` for another type. You can call a local closure directly or pass it to a collection operation. The current limit is eight inputs and captured values combined. Closures stay in their block. You cannot put one in a collection, return it, or capture another closure, a borrow or the closure itself.
 
 ## Constants and text
 
@@ -2783,3 +2893,25 @@ fn main() {
 ```
 
 An empty list sums to zero. A negative count is an error. Sorting builds a new list, so the original stays in its previous order. The stable merge sort takes O(n log n) time and O(n) extra space.
+
+## Parallel work and data
+
+### Send work to several processes
+
+Run the [worker example](../experimental/tasks/example/src/main.ty) with the example's `tasks` module in the project. These calls belong to the optional [task library](tasks.md).
+
+```sh
+./bin/tachyon tasks experimental/tasks/example experimental/tasks/square.ty --production
+```
+
+The coordinator calls `spawn(9)?` to start a job. It can send two messages to a counter while that job runs. `parallel_map(moved)?` sends the numbers 3, 1 and 2 to workers, then returns their squares in the same order. `await(task)?` returns 81. The two counter replies are 7 and 12. The question mark forwards a failure to the caller. Read-only borrows cannot outlive a job's caller. Use owned inputs.
+
+### Train and reload a small model
+
+```sh
+work=$(mktemp -d)
+./bin/tachyon run experimental/data -- train 42 "$work/model.tn" <experimental/data/points.csv
+./bin/tachyon run experimental/data -- predict 2 3 <"$work/model.tn"
+```
+
+The program learns from a small table and tests the weights on rows it did not train on. The last command loads the saved weights and returns a number close to 13. See the [data guide](data.md) for the portable model format, gradient checks and replaying an interactive session.

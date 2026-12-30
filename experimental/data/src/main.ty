@@ -1,0 +1,45 @@
+module main
+from table import start_stream
+from table import group_by
+from model import fit
+from model import infer
+type Dual { value: Float64, tangent: Float64 }
+type Point { x: Int, y: Int, target: Int }
+
+fn integer(token: String, limit) -> Result[Int, String] {
+    let negative = textbyte(token, 0) == 45
+    let offset = if negative { 1 } else { 0 }
+    if textlen(token) == offset { return Err("Enter a whole number.") }
+    var value = 0
+    for i in offset until textlen(token) {
+        let c = textbyte(token, i)
+        if c < 48 or c > 57 { return Err("Enter a whole number.") }
+        value = value * 10 + (c - 48)
+        if value > limit { return Err("That number is out of range.") }
+    }
+    Ok(if negative { -value } else { value })
+}
+
+fn execute() -> Result[Int, String] {
+    let op = arg(0)?
+    start_stream()
+    if op == "group" or op == "group-json" {
+        return group_by(arg(1)?, op == "group-json")
+    }
+    if op == "train" {
+        let seed = integer(arg(1)?, 65535)?
+        if seed < 0 { return Err("Use a seed from 0 through 65535.") }
+        return fit(seed, arg(2)?)
+    }
+    if op == "predict" {
+        return infer(integer(arg(1)?, 10)?, integer(arg(2)?, 10)?)
+    }
+    Err("Choose train, predict, group or group-json.")
+}
+
+fn main() {
+    match execute() {
+        Ok(_) => { quit(0) }
+        Err(reason) => { print(reason); quit(1) }
+    }
+}

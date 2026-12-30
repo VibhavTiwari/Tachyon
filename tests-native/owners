@@ -15,7 +15,7 @@ trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 printf '%s' "$prod" >"$tmp/source"
 
-# Reserve three aligned counters at the end of the runtime frame. Increment
+# Reserve four aligned counters at the end of the runtime frame. Increment
 # after allocation succeeds, and subtract once per block entering rt_free.
 # Refuse to run if a hook point moves or disappears.
 awk '
@@ -35,6 +35,9 @@ awk '
     print "    } else if isname(id, \"allocations\") {"
     print "        require_runtime(28)"
     print "        native(\"rt_allocations\",0,1,0)"
+    print "    } else if isname(id, \"requested\") {"
+    print "        require_runtime(28)"
+    print "        native(\"rt_requested\",0,1,0)"
     print "    } else {"
     inside=1
     builtin++
@@ -47,6 +50,13 @@ inside && /^}/ { inside=0; print "    }" }
     print "    r_str(31,27,original_size())"
     print "    r_str(31,27,original_size()+8)"
     print "    r_str(31,27,original_size()+16)"
+    print "    r_str(31,27,original_size()+24)"
+}
+/^    r_label\("rt_alloc"\)$/ {
+    sizes++
+    print "    r_ldr(16,27,original_size()+24)"
+    print "    r_add(16,16,0)"
+    print "    r_str(16,27,original_size()+24)"
 }
 /^    r_label\("rt_retain"\)$/ {
     retained++
@@ -79,12 +89,15 @@ inside && /^}/ { inside=0; print "    }" }
     print "    r_label(\"rt_allocations\")"
     print "    r_ldr(0,27,original_size()+16)"
     print "    r_ret()"
+    print "    r_label(\"rt_requested\")"
+    print "    r_ldr(0,27,original_size()+24)"
+    print "    r_ret()"
     print "    r_label(\"rt_live_blocks\")"
     print "    r_ldr(0,27,original_size())"
     print "    r_ret()"
 }
 END {
-    if (retained!=1 || frame!=1 || init!=1 || alloc!=1 || free!=1 || builtin!=1 || observe!=1 || inside) {
+    if (sizes!=1 || retained!=1 || frame!=1 || init!=1 || alloc!=1 || free!=1 || builtin!=1 || observe!=1 || inside) {
         print "Update the ownership probes for this runtime." >"/dev/stderr"
         exit 1
     }
@@ -182,6 +195,36 @@ fn stop(n) -> Result[Int, String] {
     Ok(0)
 }
 
+type Item { xs: List[Int] }
+
+fn tensor_sizes() {
+    let dims = [17, 19]
+    let start = requested()
+    let bytes = fill(UInt8(7), dims)
+    let after_bytes = requested()
+    let floats = fill(Float32(0.5), dims)
+    let after_floats = requested()
+    let flipped = floats.transpose()
+    let after_view = requested()
+    // The header costs 48 bytes plus two words per axis.
+    if after_bytes - start != 80 + 323 { quit(1) }
+    if after_floats - after_bytes != 80 + 323 * 4 { quit(1) }
+    if after_view - after_floats != 80 { quit(1) }
+    if bytes.at(16, 18) != 7 or flipped.at(18, 16) != 0.5 { quit(1) }
+    0
+}
+
+fn tensor_owners() {
+    let v = [Item(xs: [10, 11]), Item(xs: [20, 21])]
+    let a = v.reshape(1, 2).broadcast_to(3, 2).transpose().reshape(2, 3)
+    let b = a.transpose().reshape(6).flatten()
+    if b.at(3).xs.at(1) != 21 { quit(1) }
+    let p = fill(UInt8(7), 31, 1).broadcast_to(31, 9)
+    let q = Float32(p).transpose().reshape(279)
+    if q.at(278) != 7.0 { quit(1) }
+    0
+}
+
 fn verify_exits() {
     for n in 0 until 5 {
         match stop(n) {
@@ -209,10 +252,12 @@ fn main() {
     for i in 1 to 3000 { check_result(i) }
     let baseline = live_blocks()
     views()
+    tensor_sizes()
     verify_exits()
     for i in 1 to 100 {
         if live_blocks() != baseline { quit(1) }
         verify_exits()
+        tensor_owners()
     }
     live_blocks()
 }

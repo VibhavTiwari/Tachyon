@@ -217,7 +217,7 @@ fn freshslot() {
 }
 // The first eight parameter pairs retain their original offsets. Skip
 // the runtime and early-exit flags for the remaining eight pairs.
-fn newfn() { alloc(48) }
+fn newfn() { alloc(50) }
 fn paramposition(f,i) { f + 9 + i*2 + (if i < 8 {0} else {2}) }
 fn paramtype(f,i) { mem(paramposition(f,i)+1) }
 fn paramname(f,i) { mem(paramposition(f,i)) }

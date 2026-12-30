@@ -1,0 +1,79 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Tasks;
+use IPC::Open2;
+use Errno qw(EINTR EAGAIN EWOULDBLOCK);
+
+@ARGV==3 or die "Give me three absolute executable paths.\n";
+my ($coordinator,$worker,$actor)=@ARGV;
+# The extra arguments to open2 force a direct exec even with metacharacters.
+my $pool=Tasks->new(worker=>$worker,actor=>$actor);
+my $pid=open2(my $out,my $in,$coordinator,'--task-coordinator');
+$SIG{PIPE}='IGNORE';
+$SIG{INT}=$SIG{TERM}=$SIG{HUP}=sub {warn "Task group cancelled.\n"; exit 1};
+END {
+    local $?;
+    if ($pid) {kill 'KILL',$pid; while (waitpid($pid,0)<0 && $! == EINTR) {} }
+    $pool->close if $pool;
+}
+my $buf='';
+sub next_line {
+    while (index($buf,"\n")<0) {
+        my ($ready)=$pool->poll(1,[$out]);
+        next unless @$ready;
+        my $n=sysread($out,my $part,4096);
+        next if !defined($n) && ($! == EINTR || $! == EAGAIN || $! == EWOULDBLOCK);
+        die "Cannot read task command.\n" unless defined $n;
+        die "Unfinished task command.\n" if !$n && length($buf);
+        return undef if !$n;
+        $buf.=$part;
+        die "Task output lines are limited to 8192 bytes.\n" if length($buf)>8192 && index($buf,"\n")<0;
+    }
+    my $end=index($buf,"\n");
+    die "Task output lines are limited to 8192 bytes.\n" if $end>8192;
+    my $line=substr($buf,0,$end+1,'');
+    chomp $line;
+    return $line;
+}
+sub command {
+    my ($line)=@_;
+    if ($line =~ /^\@task (spawn|short|io) (\S+)$/) {
+        return $pool->spawn($2,$1 eq 'spawn'?'cpu':$1);
+    }
+    if ($line =~ /^\@task (await|receive) (\S+)$/) {
+        return $pool->await($2,$1 eq 'receive');
+    }
+    if ($line =~ /^\@task send (\S+) (\S+) (\S+)$/) {
+        return $pool->send($1,$2,$3);
+    }
+    if ($line eq '@task cancel') { return $pool->cancel_group }
+    if ($line =~ /^\@task map (\S+)$/) {
+        my $n=Tasks::limit($1,0,128);
+        my @items=map { scalar next_line() } 1..$n;
+        return ($n,$pool->parallel_map(@items));
+    }
+    die "Unknown task request.\n";
+}
+while (defined(my $line=next_line())) {
+    if ($line !~ /^\@task /) { print "$line\n" or die "Task output closed.\n"; next }
+    my @reply=eval { command($line) };
+    if ($@) {
+        my $e=$@;
+        $e=~s/[\r\n].*//s;
+        print $in "error\n$e\n" or die "The coordinator closed its input.\n";
+    } else {
+        print $in "ok\n",join("\n",@reply),"\n" or die "The coordinator closed its input.\n";
+    }
+}
+close $in;
+close $out;
+my $done;
+do { $done=waitpid($pid,0) } while $done<0 && $! == EINTR;
+my $status=$?;
+undef $pid;
+die "Coordinator did not finish successfully.\n" if $done<0 || $status;
+die $pool->{failure} if $pool->{failure};
+die "A task is still outstanding. Await the result or cancel the group.\n" if keys %{$pool->{pending}};

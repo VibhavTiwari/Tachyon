@@ -166,7 +166,9 @@ fn rv_alu(w,d,n,m) {
 fn rv_double(w,d,n,m) {
     let op = band(w,4294966272)
     let pair = band(w,4292934656)
-    if op == 2657550336 { rv_r(121*33554432+83,d,rv_reg(n),0) }
+    if op == 505593856 { rv_r(33*33554432+83,d,n,0) } // fcvt.d.s
+    else if op == 509755392 { rv_r(32*33554432+83,d,n,1) } // fcvt.s.d (nearest even)
+    else if op == 2657550336 { rv_r(121*33554432+83,d,rv_reg(n),0) }
     else if op == 2657484800 { rv_r(113*33554432+83,rv_reg(d),n,0) }
     else if op == 2657222656 { rv_r(105*33554432+83,d,rv_reg(n),2) }
     else if op == 2658664448 or op == 2657091584 {
@@ -207,6 +209,11 @@ fn rv_instruction(i,w) {
     let op = band(w,4290772992)
     if op == 4181721088 or op == 4177526784 or op == 960495616 or op == 956301312 {
         rv_memory(op,w,rv_reg(d),rv_base(n))
+    } else if op == 3175088128 or op == 3170893824 {
+        let offset = band(shr(w,10),4095)*4
+        if offset > 2047 { fail("Packed RISC-V floating-point displacement out of range.") }
+        if op == 3175088128 { rv_i(8199,d,rv_base(n),offset) }
+        else { rv_store(8231,d,rv_base(n),offset) }
     } else if band(op,4286578688) == 2432696320 or band(op,4286578688) == 3506438144 {
         let step = if band(op,4194304) == 0 {1} else {4096}
         rv_adjust(rv_base(d),rv_base(n),(if band(op,1073741824) == 0 {1} else {-1})*step*band(shr(w,10),4095))

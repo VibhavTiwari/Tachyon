@@ -10,6 +10,7 @@ usage() {
     echo "       tachyon test [--check]"
     echo "       tachyon new | fmt | resolve | doc | publish | withdraw | history"
     echo "       tachyon lsp | explain | trace | debug | profile | native-check | native-call | edges"
+    echo "       tachyon tasks PROJECT WORKER.ty [--dev | --production]"
     echo "       tachyon --list-targets"
     echo "Build options: --stats, --incremental, --jobs N (1 to 16)"
 }
@@ -21,6 +22,7 @@ targets() {
 case "${1-}" in
     new|fmt|resolve|doc|publish|withdraw|history|lsp|explain|trace|debug|profile|native-check|native-call|edges)
         exec "$root/tools/dev" "$@" ;;
+    tasks) shift; exec "$root/experimental/tasks/run" "$@" ;;
     --list-targets) targets; exit 0 ;;
     --help|-h) usage; exit 0 ;;
 esac

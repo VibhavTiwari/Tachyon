@@ -1,0 +1,83 @@
+module dense
+
+// Forward mode. Carry a derivative in one chosen direction alongside a value.
+
+fn seed_value(v: Float64, slot, active) {
+    Dual(value: v, tangent: if slot == active { 1.0 } else { 0.0 })
+}
+fn plus(a: Dual, b: Dual) {
+    Dual(value: a.value + b.value, tangent: a.tangent + b.tangent)
+}
+fn times(a: Dual, b: Dual) {
+    Dual(value: a.value * b.value, tangent: a.tangent * b.value + a.value * b.tangent)
+}
+fn relu(a: Dual) {
+    if a.value > 0.0 { a } else { Dual(value: 0.0, tangent: 0.0) }
+}
+fn square(x: Dual) { times(x, x) }
+pub fn derivative_of_square(x: Float64) -> Float64 {
+    let d = square(seed_value(x, 0, 0))
+    d.tangent
+}
+fn dot(x: Dual, y: Dual, a: Dual, b: Dual) { plus(times(x, a), times(y, b)) }
+
+fn network(w: List[Float64], a: Float64, b: Float64, active) {
+    let x = seed_value(a, 6, active)
+    let y = seed_value(b, 7, active)
+    let u = relu(dot(x, y, seed_value(w.at(0), 0, active), seed_value(w.at(1), 1, active)))
+    let v = relu(dot(x, y, seed_value(w.at(2), 2, active), seed_value(w.at(3), 3, active)))
+    dot(u, v, seed_value(w.at(4), 4, active), seed_value(w.at(5), 5, active))
+}
+fn loss(w: List[Float64], a: Float64, b: Float64, target: Float64, active) {
+    square(plus(network(w, a, b, active), Dual(value: 0.0 - target, tangent: 0.0)))
+}
+pub fn predict(w: List[Float64], x: Float64, y: Float64) -> Float64 {
+    network(w, x, y, -1).value
+}
+
+// The whole gradient is evaluated at the same weights before the next step.
+pub fn step_sgd(w: List[Float64], x: Float64, y: Float64, target: Float64, rate: Float64) {
+    var next: List[Float64] = []
+    for i in 0 until 6 {
+        let g = loss(w, x, y, target, i).tangent
+        next = next.push(w.at(i) - rate * g)
+    }
+    next
+}
+
+pub fn initial(seed) {
+    var state = seed
+    var w: List[Float64] = []
+    for i in 0 until 6 {
+        state = (state * 1664525 + 1013904223) % 4294967296
+        w = w.push(Float64(250 + (state / 256) % 500) / 1000.0)
+    }
+    w
+}
+
+test "the derivative of x squared at three is six" {
+    assert derivative_of_square(3.0) == 6.0
+}
+
+test "finite differences match both layers and both shared inputs" {
+    let w = initial(42)
+    let eps = 0.000001
+    let values = w.push(0.7).push(0.4)
+    for i in 0 until 8 {
+        let up = values.update(i, values.at(i) + eps)
+        let down = values.update(i, values.at(i) - eps)
+        let high = loss(up, up.at(6), up.at(7), 2.1, -1).value
+        let low = loss(down, down.at(6), down.at(7), 2.1, -1).value
+        let estimate = (high - low) / (2.0 * eps)
+        let actual = loss(w, 0.7, 0.4, 2.1, i).tangent
+        let error = actual - estimate
+        assert error < 0.0000001 and error > -0.0000001
+    }
+}
+
+test "an inactive unit contributes zero and ReLU uses zero at the kink" {
+    let w = [1.0, 0.0, 0.0, 1.0, 2.0, 3.0]
+    assert predict(w, -1.0, 2.0) == 6.0
+    assert loss(w, -1.0, 2.0, 1.0, 6).tangent == 0.0
+    assert loss(w, 0.0, 2.0, 1.0, 6).tangent == 0.0
+}

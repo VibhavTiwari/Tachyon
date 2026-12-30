@@ -27,6 +27,9 @@ To uninstall, remove the copy of `pre-push` installed by setup from this clone's
 - [Developer commands](dev) cover project creation, formatting, editor requests, debugging, packages, documentation, native adapters and generated edge cases.
 - [Host kits](hosts) and [mobile probes](../examples/mobile/check) check cross-built files and run local controls. The [platform guide](../docs/platforms.md) explains the remaining device tests.
 
+- [Inference](inference) compares generated binaries, parallel compilation and diagnostics. [Upgrade tests](../tools/upgrade-check) keep two independent packages locked while rebuilding the report. The [review tests](stability) reject incomplete and unsafe release evidence.
+- [Workers](../experimental/tasks/test) exercise bounded queues and forced failures on loopback. [Data tests](../experimental/data/test) compare gradients, training, model decoding and offline replay. The full host suite needs Perl with its core modules. The [full-day counter test](../docs/tasks.md) and [large stream tests](../docs/data.md) run separately.
+
 Read the [safety rules](../docs/safety.md), [benchmark procedure](../docs/compiler.md#measure-performance) and [release checks](../docs/releasing.md). Benchmarks and release rehearsals run separately from ordinary pushes.
 
 ## Add a case

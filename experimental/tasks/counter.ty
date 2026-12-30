@@ -1,0 +1,10 @@
+// A transition must be safe to retry. The host commits the new state
+// only after it receives a complete, checked integer.
+fn main() {
+    while true {
+        match read_input[Int]() {
+            Ok(state) => print(state + input[Int]())
+            Err(_) => quit(0)
+        }
+    }
+}

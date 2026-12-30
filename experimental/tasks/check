@@ -1,0 +1,127 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Tasks;
+use Counter;
+use IO::Socket::INET;
+use Test::More;
+
+my ($worker,$actor)=@ARGV;
+my $p=Tasks->new(worker=>$worker,actor=>$actor,workers=>2,capacity=>1,retries=>1,deadline_ms=>2000);
+my $server;
+END { local $?; $server->close if $server; $p->close if $p }
+$SIG{ALRM}=sub { die "Timeout waiting for task tests.\n" };
+alarm 20;
+ok(Tasks::integer('-9223372036854775808') && Tasks::integer('9223372036854775807'),'Int boundaries');
+ok(!Tasks::integer('-9223372036854775809') && !Tasks::integer('9223372036854775808'),'Int overflow');
+for ('', '3.14', '01', "1\n", 'NaN', '3 4') {
+    eval { $p->spawn($_) };
+    like($@,qr/signed Int/,'Reject malformed input');
+}
+is_deeply([$p->parallel_map()],[],'Empty map');
+is_deeply([$p->parallel_map(reverse 1..128)],[map { $_*$_ } reverse 1..128],'Input order at capacity');
+eval { $p->parallel_map(1..129) };
+like($@,qr/128/,'Oversize map');
+my $a=$p->spawn(-1);
+my $b=$p->spawn(-2);
+my $c=$p->spawn(0,'io');
+my $small=$p->spawn(7,'short');
+is($p->await($small),49,'Short task completes while CPU and I/O lanes are blocked');
+is($p->{peak},4,'Bounded process count');
+ok(!$p->ready($a) && !$p->ready($b) && !$p->ready($c),'Slow tasks remain live');
+is($p->cancel_group,3,'Cancel siblings');
+is(waitpid(-1,1),-1,'All children joined');
+eval { $p->parallel_map(-1,99999999999,3) };
+like($@,qr/index 1.*99999999999/,'Worker error includes index and item');
+is(waitpid(-1,1),-1,'No orphan process after failure');
+$p->cancel_group;
+my $timeout=Tasks->new(worker=>$worker,deadline_ms=>100);
+eval { $timeout->await($timeout->spawn(-1)) };
+like($@,qr/deadline exceeded/,'Kill a non-cooperative task');
+$timeout->close;
+
+my $later=$p->send(0,0,0);
+eval { $p->send(0,1,25) };
+like($@,qr/timed out/,'Backpressure when the mailbox is full');
+is($p->depth(0),1,'Mailbox depth includes in-flight work');
+my $other=$p->send(1,9,10);
+is($p->await($other,1),9,'Healthy actor keeps running');
+$p->cancel_ticket($later);
+my $ticket=$p->send(0,3,0);
+kill 'KILL',$p->{actors}{0}{pid};
+is($p->await($ticket,1),3,'One retry restored the last committed state');
+is($p->{actors}{0}{crashes},1,'Failure used the budget');
+eval { $p->await($p->send(0,-1,0),1) };
+like($@,qr/restart budget/,'Repeated failure is visible');
+eval { $p->send(0,1,0) };
+like($@,qr/restart budget/,'Failed actor stays down');
+is($p->await($p->send(1,4,0),1),13,'Healthy state survived');
+$p->close;
+is(waitpid(-1,1),-1,'All children joined after actor failures');
+# Replay a deterministic schedule while the operating system varies the
+# actual interleaving. Each actor is a private, ordered prefix sum.
+sub schedule {
+    my $seed=shift;
+    my $group=Tasks->new(actor=>$actor);
+    my (@seen,@expected,@totals,@tickets);
+    for my $batch (1..12) {
+        for my $item (0..7) {
+            $seed=($seed*48271)%2147483647;
+            my $which=$seed%3;
+            my $delta=1+$seed%7;
+            push @tickets,$group->send($which,$delta,100);
+            $totals[$which]+=$delta;
+            push @expected,$totals[$which];
+        }
+        if ($batch==3 || $batch==10) {
+            my $s=$group->{actors}{$seed%3};
+            kill('KILL',$s->{pid})==1 or die "Cannot stop test worker.\n";
+        }
+        while (@tickets) { push @seen,$group->await(shift @tickets,1) }
+    }
+    $group->close;
+    is_deeply(\@seen,\@expected,'Actor outputs match independent prefix sums');
+    return \@seen;
+}
+is_deeply(schedule(731),schedule(731),'Replay the admission and failure schedule');
+
+
+$p=Tasks->new(actor=>$actor,capacity=>2);
+$server=Counter->new(pool=>$p,timeout_ms=>500);
+sub connect_local {
+    my $client=IO::Socket::INET->new(PeerAddr=>'127.0.0.1',PeerPort=>$server->port,Proto=>'tcp',Timeout=>2)
+        or die "Loopback connection failed.\n";
+    return $client;
+}
+sub wait_closed {
+    my $target=shift;
+    while ($server->{disconnected}<$target) { $server->tick(0.05) }
+}
+my $client=connect_local();
+print $client "3\n5\n";
+$server->tick(0.001) until $server->{accepted}==2 && !keys(%{$p->{pending}});
+$server->tick(0.01);
+is(scalar <$client>,"3\n",'Stream first reply');
+is(scalar <$client>,"8\n",'Stream second reply');
+print $client "0\n";
+$server->tick(0.01) until $server->{accepted}==3;
+close $client;
+wait_closed(1);
+is(scalar keys(%{$p->{pending}}),0,'Disconnect cancelled the blocked request');
+is(waitpid(-1,1),-1,'Disconnect reaped its worker');
+$client=connect_local();
+print $client '1'x300;
+wait_closed(2);
+is(scalar keys(%{$server->{clients}}),0,'Oversized input disconnected');
+close $client;
+$client=connect_local();
+print $client "1";
+wait_closed(3);
+is($server->{expired},1,'Deadline expires on a partial line');
+close $client;
+$server->close;
+$p->close;
+alarm 0;
+done_testing();

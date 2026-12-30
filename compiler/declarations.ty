@@ -24,7 +24,7 @@ fn bindname(id, t, mut) {
 // Function descriptor: code position, body, frame size, arity, result,
 // first token, resolution state, next, name, eight (name, type) pairs,
 // runtime groups, early exits, eight extra pairs and the read mask.
-// Tail fields 44..47 describe generics. See generic.ty.
+// Tail fields 44..49 describe generic and inferred specializations.
 fn signature() {
     expect(300)
     let id = name()
@@ -48,6 +48,7 @@ fn signature() {
         poke(position,name())
         var t = 1
         if accept(58) { t = readtype() }
+        else if mem(f+44) == 0 { poke(f+48,bor(mem(f+48),shl(1,n))) }
         if t == 0 { fail("An input needs a value. Choose a type other than Unit.") }
         poke(position+1, t)
         n = n+1
@@ -56,6 +57,7 @@ fn signature() {
     expect(41)
     poke(f+3, n)
     poke(f+4, if accept(262) { readtype() } else { -1 })
+    poke(f+49,mem(f+4))
     poke(147,0)
     poke(f+5, mem(3))
     expect(123)
@@ -112,6 +114,8 @@ fn resolve(f) -> Int {
         }
         let types = mem(147)
         let scope = mem(150)
+        let closures = mem(153)
+        poke(153,0)
         poke(150,0)
         poke(147,mem(f+47))
         poke(3, mem(f+5))
@@ -146,6 +150,12 @@ fn resolve(f) -> Int {
         poke(f+1, body)
         poke(f+2, mem(5))
         poke(f+6, 2)
+        var pending = mem(153)
+        while pending != 0 {
+            if mem(pending+6) == 0 { resolve(pending) }
+            pending = mem(pending+46)
+        }
+        poke(153,closures)
         poke(150,scope)
         poke(147,types)
         for i in 0 until 5 { poke(3+i, mem(saved+i)) }

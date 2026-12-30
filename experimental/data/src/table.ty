@@ -1,0 +1,241 @@
+module table
+
+// A fixed stream buffer, one bounded line, then two columns of a row batch.
+// Only the scanner touches bytes. Cells and cursor positions use word offsets.
+const LINE = 65600
+const LIMIT = 1024
+const KEYS = 8328
+const AMOUNTS = KEYS + 128
+const NULL_CELL = 2000000000
+
+pub fn start_stream() { workspace(AMOUNTS + 128) }
+
+fn invalid(reason: String) {
+    let number = mem(4)
+    print(f"Row {number}. {reason}")
+    quit(1)
+}
+
+// Skip aligned blocks of JSON indentation while retaining the original
+// line-length limit. Never read ahead into the next unfilled buffer.
+fn indentation(pos, end, room) {
+    let space = 2314885530818453536
+    let limit = if end < pos + room { end } else { pos + room }
+    var p = pos
+    while p < limit and band(p, 7) != 0 {
+        if octet(64 + p) != 32 { return p - pos }
+        p = p + 1
+    }
+    var word = 8 + shr(p, 3)
+    let last = 8 + shr(limit, 3)
+    while word + 4 <= last {
+        if mem(word) != space or mem(word + 1) != space or
+            mem(word + 2) != space or mem(word + 3) != space { break }
+        word = word + 4
+        p = p + 32
+    }
+    while p < limit and octet(64 + p) == 32 { p = p + 1 }
+    p - pos
+}
+
+// Words 0 and 1 are byte positions in the input buffer. Words 2 and 3
+// delimit the unparsed part of this record. Word 4 counts physical lines.
+fn scan(json: Bool) -> Bool {
+    var pos = mem(0)
+    var end = mem(1)
+    var n = 0
+    var skipped = 0
+    poke(4, mem(4) + 1)
+    while true {
+        if pos == end {
+            pos = 0
+            end = readin(64, 65536)
+            if end == 0 {
+                if n == 0 and skipped == 0 { return false }
+                break
+            }
+        }
+        if json and n == 0 and octet(64 + pos) == 32 {
+            let consumed = indentation(pos, end, LIMIT - skipped)
+            pos = pos + consumed
+            skipped = skipped + consumed
+            if pos == end { continue }
+        }
+        let c = octet(64 + pos)
+        pos = pos + 1
+        if c == 10 { break }
+        if n + skipped == LIMIT { invalid("Use at most 1,024 bytes per line.") }
+        setbyte(LINE + n, c)
+        n = n + 1
+    }
+    if n > 0 and octet(LINE + n - 1) == 13 { n = n - 1 }
+    poke(0, pos)
+    poke(1, end)
+    poke(2, LINE)
+    poke(3, LINE + n)
+    true
+}
+
+pub fn next_row() -> Bool { scan(false) }
+fn peek() { if mem(2) < mem(3) { octet(mem(2)) } else { -1 } }
+fn advance() { poke(2, mem(2) + 1) }
+fn skip() {
+    while peek() == 32 or peek() == 9 { advance() }
+    0
+}
+fn accept(c) -> Bool {
+    if peek() != c { return false }
+    advance()
+    true
+}
+fn literal(expected: String) {
+    for i in 0 until textlen(expected) {
+        if not accept(textbyte(expected, i)) { invalid(f"Expected {expected}.") }
+    }
+    0
+}
+pub fn finish_row() {
+    if peek() != -1 { invalid("Remove the extra data at the end of this line.") }
+    0
+}
+pub fn heading(name: String) {
+    if not next_row() { invalid(f"Expected {name}.") }
+    literal(name)
+    finish_row()
+}
+fn numeric(json: Bool) {
+    let sign = if accept(45) { -1 } else { 1 }
+    let start = mem(2)
+    var x = 0
+    while true {
+        let c = peek()
+        if c < 48 or c > 57 { break }
+        if json and mem(2) != start and x == 0 {
+            invalid("A JSON number cannot have a leading zero.")
+        }
+        x = x * 10 + (c - 48)
+        if x > 1000000000 { invalid("Expected a number between -1000000000 and 1000000000.") }
+        advance()
+    }
+    if mem(2) == start { invalid("Expected a whole number.") }
+    x * sign
+}
+pub fn number() { numeric(false) }
+pub fn comma() { literal(",") }
+
+fn csv_value() {
+    if peek() == 44 or peek() == -1 { return NULL_CELL }
+    let quoted = accept(34)
+    let x = if quoted and peek() == 34 { NULL_CELL } else { number() }
+    if quoted { literal("\"") }
+    x
+}
+
+fn json_value() {
+    if peek() == 110 { literal("null"); return NULL_CELL }
+    numeric(true)
+}
+
+fn parse_json(index) {
+    skip()
+    literal("{")
+    var seen = 0
+    for i in 0 until 2 {
+        if i == 1 { literal(",") }
+        skip()
+        literal("\"")
+        let key = peek() == 107
+        let bit = if key { 1 } else { 2 }
+        if band(seen, bit) != 0 { invalid("A JSON key must appear once.") }
+        seen = bor(seen, bit)
+        if key { literal("key\"") } else { literal("amount\"") }
+        skip()
+        literal(":")
+        skip()
+        let dst = if key { KEYS } else { AMOUNTS }
+        poke(dst + index, json_value())
+        skip()
+    }
+    literal("}")
+    skip()
+    finish_row()
+}
+
+fn parse_csv(index) {
+    poke(KEYS + index, csv_value())
+    comma()
+    poke(AMOUNTS + index, csv_value())
+    finish_row()
+}
+
+fn id(text: String) -> Result[Int, String] {
+    if textlen(text) == 0 { return Err("Use a numeric join ID.") }
+    var value = 0
+    for i in 0 until textlen(text) {
+        let c = textbyte(text, i)
+        if c < 48 or c > 57 { return Err("Use digits for each join ID.") }
+        value = value * 10 + (c - 48)
+        if value > 1000000000 { return Err("Join IDs must be at most 1000000000.") }
+    }
+    Ok(value)
+}
+
+// Load a short, trusted lookup table. A missing group drops the joined row.
+fn dimension(path: String) -> Result[Map[Int, Int], String] {
+    let file = open_file(path)?
+    let header = read_line(file)?
+    if header != "key,group" { return Err("The lookup table needs key,group.") }
+    var table: Map[Int, Int] = {}
+    while true {
+        match read_line(file) {
+            Ok(row) => {
+                if textlen(row) > 64 or table.len() == 4096 {
+                    return Err("Use up to 4,096 lookup rows of at most 64 bytes.")
+                }
+                let pair = row.split(",")
+                if pair.len() != 2 { return Err("Expected key,group.") }
+                let k = id(pair.at(0))?
+                if table.has(k) { return Err("A lookup key appeared twice.") }
+                let g = if pair.at(1) == "" { -1 } else { id(pair.at(1))? }
+                table = table.put(k, g)
+            }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    Ok(table)
+}
+
+// Inner join, positive filter and grouped sum. Output follows first match.
+pub fn group_by(path: String, json: Bool) -> Result[Int, String] {
+    let groups = dimension(path)?
+    if not json { heading("key,amount") }
+    var sums: Map[Int, Int] = {}
+    var count = 0
+    while true {
+        var n = 0
+        while n < 128 and scan(json) {
+            if json { parse_json(n) } else { parse_csv(n) }
+            n = n + 1
+        }
+        for i in 0 until n {
+            let k = mem(KEYS + i)
+            let value = mem(AMOUNTS + i)
+            if k == NULL_CELL or value == NULL_CELL or value <= 0 { continue }
+            let g = groups.get_or(k, -1)
+            if g < 0 { continue }
+            let total = sums.get_or(g, 0) + value
+            sums = sums.put(g, total)
+            count = count + 1
+        }
+        if n < 128 { break }
+    }
+    print("group,total")
+    for g in sums.keys() {
+        let sum = sums.at(g)
+        print(f"{g},{sum}")
+    }
+    Ok(count)
+}

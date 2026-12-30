@@ -211,7 +211,7 @@ if command -v perl >/dev/null && perl -MJSON::PP -e 1 >/dev/null 2>&1; then
         frame("initialize",{});
         frame("textDocument/didOpen",{textDocument=>{uri=>$uri,text=>"from prices import double\nfn main() { double(7) } // double\n"}});
         for(qw(completion hover definition rename)){frame("textDocument/$_",$p)}
-        frame("textDocument/didChange",{textDocument=>{uri=>$uri},contentChanges=>[{text=>"from prices import double\nfn main() { double(false) }\n"}]});
+        frame("textDocument/didChange",{textDocument=>{uri=>$uri},contentChanges=>[{text=>"from prices import double\nfn main() { let x: Int = false; double(x) }\n"}]});
         frame("shutdown",{}); frame("exit",{});
     ' >messages
     "$ty" lsp . <messages >reply
@@ -228,7 +228,7 @@ if command -v perl >/dev/null && perl -MJSON::PP -e 1 >/dev/null 2>&1; then
             }else{$result{$msg->{id}}=$msg->{result}}
         }
         die "Missing completion.\n" unless grep {$_->{label} eq "double"} @{$result{2}};
-        die "Missing hover.\n" unless $result{3}{contents}{value}=~/x: Int/;
+        die "Missing hover.\n" unless $result{3}{contents}{value}=~/x: inferred/;
         die "Wrong definition.\n" unless $result{4}{uri}=~/prices\.ty$/ && $result{4}{range}{start}{line}==3;
         my $edits=$result{5}{changes};
         die "Bad rename.\n" unless keys(%$edits)==2 && (sort map {scalar @$_} values %$edits)[1]==2;

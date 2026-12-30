@@ -1,0 +1,84 @@
+// Omitted input types are holes, never runtime tags. A call fixes them
+// using the exact static types of its arguments. The original descriptor
+// serves the first tuple. Additional tuples get private direct targets.
+// +48 is the bit mask of holes. +49 preserves the declared result, since
+// resolving one body must not constrain the result of another version.
+fn inferred_input(f,i) -> Bool {
+    band(mem(f+48),shl(1,i)) != 0
+}
+
+fn input_context(f,i) {
+    if inferred_input(f,i) { -1 } else { paramtype(f,i) }
+}
+
+fn infer_inputs(base,f,head,write: Bool) -> Bool {
+    var arg = head
+    var same = true
+    var mask = mem(base+48)
+    var i = 0
+    while mask != 0 {
+        if band(mask,1) != 0 {
+            let t = typ(arg)
+            if t <= 0 { fail("This input needs a value. A statement like print has no result.") }
+            if write { poke(paramposition(f,i)+1,t) }
+            else if paramtype(f,i) != t { same = false; break }
+        }
+        mask = shr(mask,1)
+        i = i+1
+        arg = mem(arg+5)
+    }
+    same
+}
+
+fn inferred_target(base,head) -> Int {
+    var f = base
+    if mem(base+48) != 0 {
+        if mem(base+6) == 0 {
+            infer_inputs(base,base,head,true)
+        } else {
+            while f != 0 and not infer_inputs(base,f,head,false) { f = mem(f+45) }
+            if f == 0 {
+                if mem(148) >= 64 {
+                    fail("This call keeps creating new input types. Give the recursive input a fixed type.")
+                }
+                f = newfn()
+                poke(f+3,mem(base+3))
+                poke(f+4,mem(base+49))
+                poke(f+5,mem(base+5))
+                poke(f+8,module_private(mem(base+8)))
+                poke(f+43,mem(base+43))
+                poke(f+47,mem(base+47))
+                for i in 0 until mem(base+3) {
+                    let dest = paramposition(f,i)
+                    poke(dest,paramname(base,i))
+                    poke(dest+1,paramtype(base,i))
+                }
+                infer_inputs(base,f,head,true)
+                // Publish before checking the body so recursive calls can
+                // target this same function. Each tuple is checked once.
+                poke(f+45,mem(base+45))
+                poke(base+45,f)
+                poke(148,mem(148)+1)
+                generic_add(f)
+                poke(148,mem(148)-1)
+            }
+        }
+    }
+    f
+}
+
+// Give calls from known signatures a chance to determine missing types
+// first. Still check unused functions and every unused local closure.
+fn resolve_all() {
+    var f = mem(8)
+    while f != 0 {
+        if mem(f+48) == 0 { resolve(f) }
+        f = mem(f+7)
+    }
+    f = mem(8)
+    while f != 0 {
+        if mem(f+6) == 0 { resolve(f) }
+        f = mem(f+7)
+    }
+    0
+}

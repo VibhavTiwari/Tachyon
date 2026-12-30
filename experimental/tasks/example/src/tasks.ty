@@ -1,0 +1,60 @@
+module tasks
+
+// Only immutable signed integers cross a worker boundary. A list is
+// serialised before its owner can go out of scope. No pointer is sent.
+fn response() -> Result[Int, String] {
+    let header = read_input()?
+    if header == "error" { return Err(read_input()?) }
+    if header != "ok" { return Err("Invalid task reply.") }
+    read_input[Int]()
+}
+
+pub fn spawn(value: Int) -> Result[Int, String] {
+    print(f"@task spawn {value}")
+    response()
+}
+
+pub fn spawn_short(value: Int) -> Result[Int, String] {
+    print(f"@task short {value}")
+    response()
+}
+
+pub fn spawn_io(value: Int) -> Result[Int, String] {
+    print(f"@task io {value}")
+    response()
+}
+
+pub fn await(ticket: Int) -> Result[Int, String] {
+    print(f"@task await {ticket}")
+    response()
+}
+
+pub fn cancel_group() -> Result[Int, String] {
+    print("@task cancel")
+    response()
+}
+
+pub fn parallel_map(items: List[Int]) -> Result[List[Int], String] {
+    let count = items.len()
+    if count > 128 { return Err("Split this batch into at most 128 items.") }
+    print(f"@task map {count}")
+    for item in items { print(item) }
+    let size = response()?
+    if size != count { return Err("The worker returned the wrong number of items.") }
+    var values: List[Int] = []
+    for i in 0 until size {
+        let value = read_input[Int]()?
+        values = values.push(value)
+    }
+    Ok(values)
+}
+
+pub fn send(actor: Int, delta: Int, timeout_ms: Int) -> Result[Int, String] {
+    print(f"@task send {actor} {delta} {timeout_ms}")
+    response()
+}
+
+pub fn receive(ticket: Int) -> Result[Int, String] {
+    print(f"@task receive {ticket}")
+    response()
+}

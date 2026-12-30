@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+umask 077
+dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+cc=$dir/../../bin/tachyon
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-workers.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+mkdir -p "$work/project/src"
+cp "$dir/example/Tachyon.toml" "$work/project/"
+cp "$dir/example/src/tasks.ty" "$work/project/src/"
+cat >"$work/project/src/main.ty" <<'TY'
+module main
+from tasks import parallel_map
+fn main() {
+    let values = [1, 2]
+    let view = borrow(values)
+    match parallel_map(view) {
+        Ok(xs) => print(xs.sum())
+        Err(problem) => print(problem)
+    }
+}
+TY
+cat >"$work/slow.ty" <<'TY'
+// Negative input never replies. Zero blocks waiting for another message.
+fn main() {
+    while true {
+        let value = input[Int]()
+        if value < 0 { while true { 0 } }
+        if value == 0 { print(input[Int]()) }
+        else { print(value * value) }
+    }
+}
+TY
+cat >"$work/actor.ty" <<'TY'
+fn main() {
+    while true {
+        let state = input[Int]()
+        let value = input[Int]()
+        if value == 0 { while true { 0 } }
+        if value < 0 { quit(1) }
+        print(state + value)
+    }
+}
+TY
+printf '%s\n' 9 1 4 81 7 12 >"$work/expected"
+for mode in --dev --production; do
+    if "$cc" "$work/project" "$mode" -o "$work/invalid" 2>"$work/err"; then
+        echo 'A borrowed list crossed into a worker.' >&2; exit 1
+    fi
+    grep -qi 'borrow' "$work/err" || { cat "$work/err" >&2; exit 1; }
+    "$dir/run" "$dir/example" "$dir/square.ty" "$mode" >"$work/actual"
+    cmp "$work/expected" "$work/actual"
+    "$cc" "$work/slow.ty" "$mode" -o "$work/slow"
+    "$cc" "$work/actor.ty" "$mode" -o "$work/actor"
+    "$dir/check" "$work/slow" "$work/actor" 2>"$work/errors" || { cat "$work/errors" >&2; exit 1; }
+    grep -q "result is out of range" "$work/errors" || { cat "$work/errors" >&2; exit 1; }
+    [ "$(wc -l <"$work/errors")" -eq 1 ] || { cat "$work/errors" >&2; exit 1; }
+done
+"$dir/soak" 1

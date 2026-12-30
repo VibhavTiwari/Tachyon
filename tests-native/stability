@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+umask 077
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-review.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$work"
+hash=1111111111111111111111111111111111111111
+review=$root/tools/review-check
+for row in memory-safety wrong-code soak macos-arm64 linux-x86_64 api upgrade rollback support F07; do
+    case "$row" in memory-safety|wrong-code) status=0 ;; soak) status=86400 ;; *) status=passed ;; esac
+    printf '%s\t%s\t%s\tfixture\n' "$row" "$hash" "$status"
+done >good
+"$review" "$hash" good
+for change in '1s/0/1/' '2s/0/1/' '3s/86400/86399/' '4d' '5s/111/112/' '7s/upgrade/api/' '8s/fixture/ /' '9s/passed/pending/'; do
+    sed "$change" good >bad
+    if "$review" "$hash" bad 2>/dev/null; then echo "Accepted review error $change" >&2; exit 1; fi
+done
+echo "Stable review rejected unsafe, missing and stale evidence."

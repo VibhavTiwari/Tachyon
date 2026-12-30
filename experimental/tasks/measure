@@ -1,0 +1,83 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Tasks;
+use Counter;
+use IO::Socket::INET;
+
+my ($app,$duration)=@ARGV;
+$duration=Tasks::limit($duration,1,86400);
+my $pool=Tasks->new(actor=>$app,retries=>10);
+my $server=Counter->new(pool=>$pool,timeout_ms=>2000);
+$SIG{INT}=$SIG{HUP}=$SIG{TERM}=sub {warn "Soak interrupted.\n"; exit 1};
+END { local $?; $server->close if $server; $pool->close if $pool }
+my $sock=IO::Socket::INET->new(PeerAddr=>'127.0.0.1',PeerPort=>$server->port,
+    Proto=>'tcp',Timeout=>2) or die "Loopback client: $!\n";
+$sock->blocking(0);
+sub memory {
+    my $pid=$pool->{actors}{0}{pid} // die "No active counter.\n";
+    open my $ps,'-|','ps','-o','rss=','-p',"$$,$pid" or die "ps: $!\n";
+    my ($n,$sum)=(0,0);
+    while (<$ps>) { if (/^\s*(\d+)\s*$/) { ++$n; $sum+=$1 } }
+    close $ps && $n==2 or die "Cannot measure both processes.\n";
+    return $sum;
+}
+# A compact latency histogram, in 10 us buckets below 1 ms. Above 1 ms
+# use 1 ms buckets. Values are upper bounds and include the local client.
+my %hist;
+my $seed=731;
+my ($count,$expected,$faults,$peak)=(0,0,0,0);
+my $start=Tasks::now();
+my $end=$start+$duration;
+my $measure=$start;
+my $crash=$start+$duration/8;
+my $first;
+while (Tasks::now()<$end || $faults<7) {
+    $seed=($seed*48271)%2147483647;
+    my $delta=1+$seed%9;
+    my $request="$delta\n";
+    my $begin=Tasks::now();
+    (syswrite($sock,$request)//0)==length($request) or die "Request failed.\n";
+    my $result='';
+    while (index($result,"\n")<0) {
+        $server->tick(0.002);
+        if (Tasks::now()>=$crash && $pool->depth(0) && $faults<7) {
+            my $s=$pool->{actors}{0};
+            kill('KILL',$s->{pid})==1 or die "Could not inject a worker failure.\n";
+            ++$faults;
+            $crash+=$duration/8;
+        }
+        my $n=sysread($sock,my $chunk,32);
+        die "Client disconnected or deadline exceeded.\n"
+            if (defined($n) && !$n) || Tasks::now()-$begin>3;
+        $result.=$chunk if $n;
+    }
+    $expected+=$delta;
+    die "Counter mismatch after $count replies.\n" unless $result eq "$expected\n";
+    my $us=(Tasks::now()-$begin)*1000000;
+    my $width=$us<1000 ? 10 : 1000;
+    ++$hist{(int($us/$width)+1)*$width};
+    ++$count;
+    if (Tasks::now()>=$measure) {
+        my $rss=memory();
+        $first//=$rss;
+        $peak=$rss if $rss>$peak;
+        $measure=Tasks::now()+($duration>600 ? 60 : $duration/5);
+    }
+}
+my $time=Tasks::now()-$start;
+my $last=memory();
+$peak=$last if $last>$peak;
+my $p99;
+my $seen=0;
+for my $us (sort {$a<=>$b} keys %hist) {
+    $seen+=$hist{$us};
+    if ($seen*100 >= $count*99) { $p99=$us; last }
+}
+my $lost=$server->{accepted}-$count;
+my $pending=scalar keys %{$pool->{pending}};
+printf "seconds=%.3f seed=731 accepted=%d replies=%d faults=%d lost=%d pending=%d p99_us_at_most=%d peak_depth=%d rss_kib_start=%d rss_kib_peak=%d rss_kib_end=%d\n",
+    $time,$server->{accepted},$count,$faults,$lost,$pending,$p99,$server->{peak},$first,$peak,$last;
+die "Incomplete soak.\n" if $time<$duration || $faults!=7 || $lost || $pending || !$count;

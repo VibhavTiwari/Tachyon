@@ -4,11 +4,7 @@ fn checked_program(mode) {
     targetmode(mode)
     project_sources()
     declarations()
-    var f = mem(8)
-    while f != 0 {
-        resolve(f)
-        f = mem(f+7)
-    }
+    resolve_all()
     generic_validate()
     let result = mem(mem(17)+4)
     if kind(result) == 28 { fail("This lookup may find nothing. Match Some(value) and None or use get_or.") }

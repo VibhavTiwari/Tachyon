@@ -39,6 +39,7 @@ fn closure_parse(id,item,initial) -> Int {
         var t = if item != 0 {item} else {1}
         if n == 0 and initial != 0 { t = typ(initial) }
         if accept(58) { t = type_value() }
+        else if item == 0 { poke(f+48,bor(mem(f+48),shl(1,n))) }
         poke(p+1,t)
         n = n+1
         if not accept(44) { break }
@@ -84,7 +85,15 @@ fn closure_parse(id,item,initial) -> Int {
         cursor = mem(cursor)
     }
     poke(f+3,n)
-    generic_add(f)
+    if mem(f+48) != 0 {
+        // Delay until the first direct or collection call. A function-local
+        // list also checks closures that were never called.
+        poke(f+49,mem(f+4))
+        poke(f+46,mem(153))
+        poke(153,f)
+        poke(f+7,mem(8))
+        poke(8,f)
+    } else { generic_add(f) }
     info
 }
 
@@ -123,13 +132,13 @@ fn closure_call(entry,receiver) -> Int {
     var i = 0
     if head != 0 {
         if count == 0 { fail("This closure takes no inputs.") }
-        need(typ(head),paramtype(f,0))
+        if not inferred_input(f,0) { need(typ(head),paramtype(f,0)) }
         i = 1
     }
     expect(40)
     while token() != 41 {
         if i >= count { fail("This closure takes fewer inputs.") }
-        let arg = literal_value(paramtype(f,i))
+        let arg = literal_value(input_context(f,i))
         if tail == 0 { head = arg } else { linknodes(tail,arg) }
         tail = arg
         i = i+1
@@ -138,7 +147,7 @@ fn closure_call(entry,receiver) -> Int {
     expect(41)
     if i != count { fail("This closure needs another input.") }
     if tail == 0 { head = mem(info+1) } else { linknodes(tail,mem(info+1)) }
-    checked_call(f,head)
+    checked_call(inferred_target(f,head),head)
 }
 
 fn callback_target(obj,initial) -> Int {
@@ -168,8 +177,14 @@ fn callback_target(obj,initial) -> Int {
     }
     accept(44)
     expect(41)
-    let f = mem(selected)
+    var f = mem(selected)
     if mem(selected+3) != 1+index { namederror(mem(f+8),"takes the wrong number of inputs for this operation.") }
+    if mem(f+48) != 0 {
+        let value = local(0,item)
+        let inputs = if initial == 0 {value} else {linknodes(local(0,typ(initial)),value)}
+        f = inferred_target(f,inputs)
+        poke(selected,f)
+    }
     if initial != 0 { need(typ(initial),paramtype(f,0)) }
     need(item,paramtype(f,index))
     if resolve(f) == 0 { namederror(mem(f+8),"must return a value.") }

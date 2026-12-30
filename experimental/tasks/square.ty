@@ -1,0 +1,8 @@
+fn main() {
+    while true {
+        match read_input[Int]() {
+            Ok(value) => print(value * value)
+            Err(_) => quit(0)
+        }
+    }
+}

@@ -96,7 +96,7 @@ fn callback(id, receiver) -> Int {
 }
 
 fn inputhint(id,f,i,hint) {
-    if f > 0 and i < mem(f+3) { paramtype(f,i) }
+    if f > 0 and i < mem(f+3) { input_context(f,i) }
     else if i == 0 and hint > 0 and seq_constructor(id) == kind(hint) and hint != 15 {
         type2(20,itemtype(hint),0)
     } else {
@@ -133,7 +133,6 @@ fn callvalue(id, receiver, hint) -> Int {
     } else if f != 0 and mem(f+44) != 0 {
         generic_call(f,receiver,at)
     } else if kind(t) == 31 {
-        if mem(t+5) != 0 { fail("Give the record its type arguments, like Box[Int](value: 5).") }
         if receiver != 0 { fail("Use the type name and named fields to make this record.") }
         record(t)
     } else {
@@ -149,7 +148,7 @@ fn callvalue(id, receiver, hint) -> Int {
             var count = 0
             if receiver != 0 {
                 count = 1
-                if f != 0 and mem(f+3) > 0 {
+                if f != 0 and mem(f+3) > 0 and not inferred_input(f,0) {
                     head = convert(receiver,paramtype(f,0))
                     need(typ(head),paramtype(f,0))
                 }
@@ -167,7 +166,7 @@ fn callvalue(id, receiver, hint) -> Int {
             expect(41)
             if f != 0 {
                 if count != mem(f+3) { poke(3,at); wrongarity(f,count) }
-                checked_call(f,head)
+                checked_call(inferred_target(f,head),head)
             } else { builtin(id,head,hint,at) }
         }
     }

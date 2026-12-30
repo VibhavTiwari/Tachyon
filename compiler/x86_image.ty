@@ -3,7 +3,11 @@
 fn x86_double(w,d,n,m) {
     let op = band(w,4294966272)
     let pair = band(w,4292934656)
-    if op == 2657550336 or op == 2657222656 {
+    if op == 505593856 or op == 509755392 {
+        // cvtss2sd and cvtsd2ss. Packed values are widened to double
+        // for the same checked scalar operations used elsewhere.
+        x86_4(if op == 505593856 {243} else {242},15,90,192+8*d+n)
+    } else if op == 2657550336 or op == 2657222656 {
         x86_get(0,n)
         if op == 2657550336 { x86_4(102,72,15,110) } else { x86_4(242,72,15,42) }
         x86_byte(192+8*d)
@@ -57,6 +61,12 @@ fn x86_instruction(i,w) {
     let op = band(w,4290772992)
     if op == 4181721088 or op == 4177526784 or op == 960495616 or op == 956301312 {
         x86_memory(op,w,d,n)
+    } else if op == 3175088128 or op == 3170893824 {
+        let base = x86_base(n)
+        x86_byte(243)
+        if base >= 8 { x86_byte(65) }
+        x86_2(15,if op == 3175088128 {16} else {17})
+        x86_offset(d,base,band(shr(w,10),4095)*4)
     } else if band(op,4290772992-4194304) == 2432696320 or band(op,4290772992-4194304) == 3506438144 {
         x86_immediate(op,w,d,n)
     } else if band(w,2080374784) == 335544320 {

@@ -1,0 +1,309 @@
+// case packed-layout pass 1\n4\n8\n0\n255\n-2.25\n
+fn main() {
+    let a: Tensor[UInt8] = tensor([[0, 1], [2, 255]])
+    let b: Tensor[Float32] = tensor([1.25, 0.5, -2.25])
+    print(a.element_size())
+    print(b.element_size())
+    print(Int(a).element_size())
+    print(a.at(0, 0))
+    print(a.transpose().at(1, 1))
+    b.at(2)
+}
+
+// case packed-through-fill pass 21\n4.5\n9\n1.5\n0.5\n
+fn main() {
+    let a = fill(UInt8(7), 3)
+    let b = fill(Float32(1.5), 3)
+    print(a.sum())
+    print(b.sum())
+    print(reshape([UInt8(8), UInt8(9)], 2).at(1))
+    print(reshape([Float32(1.5)], []).at())
+    Float32(tensor([0.5])).flatten().first()
+}
+
+// case packed-scalar pass 1\n4\n0\n15.0\n3.0\n
+fn main() {
+    let scalar = tensor(Float32(2.5))
+    print(UInt8(tensor(7)).element_size())
+    print(scalar.element_size())
+    print(scalar.broadcast_to([]).strides().len())
+    print(scalar.broadcast_to([2, 3]).sum())
+    tensor(Float32(3)).reshape([]).at()
+}
+
+// case packed-view-strides pass 3\n1\n1\n3\nfalse\ntrue\ntrue\n
+fn main() {
+    let m = Float32(tensor([[1, 2, 3], [4, 5, 6]]))
+    let t = m.transpose()
+    for s in m.strides() { print(s) }
+    for s in t.strides() { print(s) }
+    print(t.is_contiguous())
+    print(t.transpose().is_contiguous())
+    m.is_contiguous()
+}
+
+// case packed-broadcast pass 0\n1\n5\n5\n42\n
+fn main() {
+    let row = UInt8(tensor([1, 3, 5]))
+    let batch = row.broadcast_to(2, 3)
+    for s in batch.strides() { print(s) }
+    print(batch.at(1, 2))
+    print(batch.transpose().at(2, 1))
+    batch.add(fill(UInt8(4), 2, 3)).sum()
+}
+
+// case packed-broadcast-multiple pass 24\n6.0\n84.0\n
+fn main() {
+    let a = Float32(tensor([[[1], [2], [3]], [[4], [5], [6]]]))
+    let x = a.broadcast_to(2, 3, 4).permute([2, 0, 1])
+    print(x.len())
+    print(x.at(3, 1, 2))
+    x.sum()
+}
+
+// case packed-mapped-reshape pass 1\n4\n2\n5\n3\n6\nfalse\n15.0\n
+fn main() {
+    let t = UInt8(tensor([[1, 2, 3], [4, 5, 6]])).transpose().reshape(2, 3)
+    for v in t.flatten() { print(v) }
+    print(t.is_contiguous())
+    let u = Float32(t.transpose().reshape(3, 2).transpose().reshape(2, 3))
+    u.at(0, 1) + u.at(1, 0) + u.at(1, 2)
+}
+
+// case packed-release-views pass apple\npear\npear\napple\n
+// stdin apple
+// stdin pear
+type Packet { label: String }
+fn packaged() {
+    let words = [Packet(label: input()), Packet(label: input())]
+    let v = words.reshape(1, 2).broadcast_to(3, 2).transpose().reshape(2, 3)
+    v.permute([1, 0]).reshape(6)
+}
+fn main() {
+    let x = packaged()
+    print(x.at(0).label)
+    print(x.at(5).label)
+    let flat = x.flatten()
+    print(flat.at(3).label)
+    flat.at(4).label
+}
+
+// case packed-multiple-backing-owners pass 3\n2\n9\n
+fn main() {
+    var a = [1, 2, 3, 4]
+    let t = a.reshape(2, 2).transpose().reshape(4)
+    let v = t.reshape(2, 2).transpose().reshape(4)
+    a = a.update(1, 9)
+    print(t.at(1))
+    print(v.at(1))
+    a.at(1)
+}
+
+// case packed-high-rank pass 13\n11\n22\n
+fn main() {
+    let t = tensor(UInt8(11)).broadcast_to(1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1)
+    print(t.rank())
+    print(t.transpose().at(0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0))
+    t.sum()
+}
+
+// case packed-empty pass 0\n0.0\n0\n0\n0.0\n
+fn main() {
+    let a = fill(Float32(0.5), 3, 0).transpose()
+    print(a.len())
+    print(a.sum())
+    print(a.reshape(0).broadcast_to(2, 0).len())
+    print(tensor(UInt8(2)).broadcast_to(2, 0, 3).flatten().len())
+    fill(Float32(1.0), 3, 0).matmul(fill(Float32(2.0), 0, 4)).sum()
+}
+
+// case packed-narrow-overflow numeric
+fn main() { UInt8(tensor([200, 56])).sum() }
+
+// case packed-narrow-ordered-overflow numeric
+fn main() { tensor(UInt8(128)).broadcast_to(2).sum() }
+
+// case packed-narrow-matmul-overflow numeric
+fn main() { UInt8(tensor([[16]])).matmul(UInt8(tensor([[16]]))).sum() }
+
+// case packed-narrow-add-overflow numeric
+fn main() { UInt8(tensor([255])).add(UInt8(tensor([1]))).at(0) }
+
+// case packed-strided-quantize pass -4\n10\n2.5\n
+fn main() {
+    let t = Float32(tensor([[-1.0, 0.5], [2.5, 3.0]])).transpose()
+    let q = t.quantize(0.25)
+    print(q.at(0, 0))
+    print(q.at(0, 1))
+    q.transpose().dequantize(0.25).at(1, 0)
+}
+
+// case packed-subnormal pass true\ntrue\ntrue\n
+fn main() {
+    let small = Float32(1.401298464324817e-45)
+    let large = Float32(3.4028234663852886e38)
+    let a = tensor([small, large, -small])
+    print(a.at(0) == small)
+    print(a.at(1) == large)
+    print(a.at(2) == -small)
+}
+
+// case packed-negative-axis shape
+fn main() { tensor(1).broadcast_to(-1, 2).sum() }
+
+// case packed-axis-overflow shape
+fn main() { tensor(1).broadcast_to(9223372036854775807, 2).sum() }
+
+// case packed-reshape-mismatch shape
+fn main() { tensor([1, 2]).broadcast_to(2, 2).reshape(3).sum() }
+
+// case packed-broadcast-mismatch shape
+fn main() { tensor([1, 2]).broadcast_to(2, 3).sum() }
+
+// case packed-broadcast-missing shape
+fn main() { tensor([[1, 2]]).broadcast_to([2]).sum() }
+
+// case packed-broadcast-empty shape
+fn main() { fill(1, 0).broadcast_to(1).sum() }
+
+// case packed-broadcast-axes reject
+fn main() { tensor(1).broadcast_to(1.25).sum() }
+
+// case packed-broadcast-no-shape reject
+fn main() { tensor(1).broadcast_to().sum() }
+
+// case packed-broadcast-negative-index bounds
+fn main() { tensor(1).broadcast_to(4).at(-1) }
+
+// case packed-broadcast-bounds bounds
+fn main() { tensor(1).broadcast_to(4).at(4) }
+
+// case packed-no-payload-copy pass 8000000000\n4.5\n
+fn main() {
+    let a = tensor(Float32(4.5)).broadcast_to(1000000, 8000).transpose().reshape(8000000000)
+    print(a.len())
+    a.at(7999999999)
+}
+
+// case kernels-int-scalar-reference pass true\n
+fn agrees(a: Tensor[Int], b: Tensor[Int]) {
+    let product = a.matmul(b)
+    var expected = Int(0)
+    for row in 0 until a.rows() {
+        for col in 0 until b.cols() {
+            var cell = Int(0)
+            for k in 0 until a.cols() {
+                cell = cell + a.at(row, k) * b.at(k, col)
+            }
+            if cell != product.at(row, col) { return false }
+            expected = expected + cell
+        }
+    }
+    expected == product.sum()
+}
+fn main() {
+    let a = Int(tensor([[1, 2, 3], [3, 2, 1]]))
+    let b = Int(tensor([[3, 2], [1, 3], [2, 1]]))
+    agrees(a, b) and agrees(b.transpose(), a.transpose()) and
+        agrees(a.transpose().reshape(2, 3), b.transpose().reshape(3, 2)) and
+        agrees(a, Int(tensor(1)).broadcast_to(3, 2))
+}
+
+// case kernels-uint8-scalar-reference pass true\n
+fn agrees(a: Tensor[UInt8], b: Tensor[UInt8]) {
+    let product = a.matmul(b)
+    var expected = UInt8(0)
+    for row in 0 until a.rows() {
+        for col in 0 until b.cols() {
+            var cell = UInt8(0)
+            for k in 0 until a.cols() {
+                cell = cell + a.at(row, k) * b.at(k, col)
+            }
+            if cell != product.at(row, col) { return false }
+            expected = expected + cell
+        }
+    }
+    expected == product.sum()
+}
+fn main() {
+    let a = UInt8(tensor([[1, 2, 3], [3, 2, 1]]))
+    let b = UInt8(tensor([[3, 2], [1, 3], [2, 1]]))
+    agrees(a, b) and agrees(b.transpose(), a.transpose()) and
+        agrees(a.transpose().reshape(2, 3), b.transpose().reshape(3, 2)) and
+        agrees(a, UInt8(tensor(1)).broadcast_to(3, 2))
+}
+
+// case kernels-float32-scalar-reference pass true\n
+fn agrees(a: Tensor[Float32], b: Tensor[Float32]) {
+    let product = a.matmul(b)
+    var expected = Float32(0)
+    for row in 0 until a.rows() {
+        for col in 0 until b.cols() {
+            var cell = Float32(0)
+            for k in 0 until a.cols() {
+                cell = cell + a.at(row, k) * b.at(k, col)
+            }
+            if cell != product.at(row, col) { return false }
+            expected = expected + cell
+        }
+    }
+    expected == product.sum()
+}
+fn main() {
+    let a = Float32(tensor([[0.1, -2.25, 3.75], [4.25, 5.5, -6.0]]))
+    let b = Float32(tensor([[2.1, -3.5], [0.3, 1.6], [8.375, 4.25]]))
+    agrees(a, b) and agrees(b.transpose(), a.transpose()) and
+        agrees(a.transpose().reshape(2, 3), b.transpose().reshape(3, 2)) and
+        agrees(a, Float32(tensor(1)).broadcast_to(3, 2))
+}
+
+// case kernels-float64-scalar-reference pass true\n
+fn agrees(a: Tensor[Float64], b: Tensor[Float64]) {
+    let product = a.matmul(b)
+    var expected = Float64(0)
+    for row in 0 until a.rows() {
+        for col in 0 until b.cols() {
+            var cell = Float64(0)
+            for k in 0 until a.cols() {
+                cell = cell + a.at(row, k) * b.at(k, col)
+            }
+            if cell != product.at(row, col) { return false }
+            expected = expected + cell
+        }
+    }
+    expected == product.sum()
+}
+fn main() {
+    let a = Float64(tensor([[0.1, -2.25, 3.75], [4.25, 5.5, -6.0]]))
+    let b = Float64(tensor([[2.1, -3.5], [0.3, 1.6], [8.375, 4.25]]))
+    agrees(a, b) and agrees(b.transpose(), a.transpose()) and
+        agrees(a.transpose().reshape(2, 3), b.transpose().reshape(3, 2)) and
+        agrees(a, Float64(tensor(1)).broadcast_to(3, 2))
+}
+
+// case kernels-int-outer-reference pass true\n
+fn main() {
+    let col = tensor([3, -4, 2]).reshape(3, 1)
+    let row = tensor([-1, 8, 3]).reshape(1, 3)
+    let p = col.matmul(row)
+    for i in 0 until 3 {
+        for j in 0 until 3 {
+            if p.at(i, j) != col.at(i, 0) * row.at(0, j) { return false }
+        }
+    }
+    p.sum() == 10
+}
+
+// case kernels-ordered-float32 pass 1.0\n0.0\n
+fn main() {
+    let a = Float32(tensor([[16777216, -16777216], [1, 0]]))
+    print(a.sum())
+    a.transpose().sum()
+}
+
+// case kernels-unused-runtime pass 42\n
+fn unused() {
+    let t = fill(Float32(0.5), [1, 2]).broadcast_to(3, 2)
+    t.transpose().quantize(1).sum()
+}
+fn main() { 42 }
