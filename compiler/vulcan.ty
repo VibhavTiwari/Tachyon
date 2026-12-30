@@ -9,7 +9,6 @@ fn vulcan(n) {
     let b = mem(right+1)
     let l = mem(left) == 1
     let r = mem(right) == 1
-    let small = a >= -2147483648 and a <= 2147483647 and b >= -2147483648 and b <= 2147483647
     if l and op == 260 { if a == 0 { left } else { right } }
     else if l and op == 261 { if a != 0 { left } else { right } }
     else if r and ((b == 0 and (op == 43 or op == 45)) or (b == 1 and (op == 42 or op == 47))) { left }
@@ -21,12 +20,10 @@ fn vulcan(n) {
     else if op == 257 { truth(a != b) }
     else if op == 258 { truth(a <= b) }
     else if op == 259 { truth(a >= b) }
-    else if op == 43 and small { num(a+b) }
-    else if op == 45 and small { num(a-b) }
-    else if op == 42 and small { num(a*b) }
-    else if op == 47 and b != 0 and not (a == -9223372036854775808 and b == -1) { num(a/b) }
-    else if op == 37 and b != 0 { num(a%b) }
-    else { n }
+    else if (op == 47 or op == 37) and b == 0 { n }
+    else if op == 43 or op == 45 or op == 42 or op == 47 or op == 37 {
+        if int_overflow(a,b,op) { n } else { num(int_evaluate(a,b,op)) }
+    } else { n }
 }
 
 // Run only on checked IR. A work list follows calls that survive folding,
@@ -125,24 +122,53 @@ fn v_binary(n, ctx) {
     0
 }
 
-// Keep arithmetic leaves in the caller when their complete cost is one
-// checked integer operation. A repeated argument must be a simple scalar.
-// A two-input helper may take effectful arguments only in source order.
+// A one-input expression may have up to three operations on a single
+// path from the argument to the result. The other operands must be Int
+// literals. This keeps all potentially trapping operations after the
+// argument. Never splice the callee's locals into the caller.
+fn v_inline_path(n,arg,depth) -> Int {
+    var value = 0
+    if mem(n) == 2 and mem(n+1) == 0 and typ(n) == 1 {
+        value = arg
+    } else if depth > 0 and mem(n) == 9 {
+        var left = mem(n+2)
+        var right = mem(n+3)
+        if typ(left) == 1 and typ(right) == 1 {
+            if mem(left) == 1 { right = v_inline_path(right,arg,depth-1) }
+            else if mem(right) == 1 { left = v_inline_path(left,arg,depth-1) }
+            else if mem(left) == 2 and mem(right) == 2 and mem(left+1) == 0 and
+                mem(right+1) == 0 and (mem(arg) == 1 or mem(arg) == 2) {
+                left = arg
+                right = arg
+            } else { left = 0 }
+            if left != 0 and right != 0 {
+                value = vulcan(ir(9,mem(n+1),left,right,0,typ(n)))
+            }
+        }
+    }
+    value
+}
+
 fn v_inline_scalar(n,f,args) -> Bool {
     let body = mem(f+1)
     let op = if mem(body) == 4 { mem(body+1) } else { body }
-    let lhs = mem(op+2)
-    let rhs = mem(op+3)
-    if mem(f+43) != 0 or mem(f+26) != 0 or mem(op) != 9 or mem(op+5) != 0 or
-        typ(op) != 1 or mem(lhs) != 2 or mem(rhs) != 2 or typ(lhs) != 1 or typ(rhs) != 1 or
-        mem(lhs+1) != 0 or args == 0 { false }
-    else if mem(f+3) == 2 and mem(rhs+1) == 1 {
-        v_replace(n,ir(9,mem(op+1),args,mem(args+5),0,1))
-        true
-    } else if mem(f+3) == 1 and mem(rhs+1) == 0 and (mem(args) == 1 or mem(args) == 2) {
-        v_replace(n,ir(9,mem(op+1),args,args,0,1))
-        true
-    } else { false }
+    var value = 0
+    if mem(f+43) == 0 and mem(f+26) == 0 and args != 0 and mem(op) == 9 and
+        mem(op+5) == 0 and (typ(op) == 1 or typ(op) == 2) and typ(args) == 1 {
+        if mem(f+3) == 1 {
+            value = v_inline_path(op,args,3)
+        } else if mem(f+3) == 2 {
+            // Evaluate both arguments in source order, once each.
+            let lhs = mem(op+2)
+            let rhs = mem(op+3)
+            if mem(lhs) == 2 and mem(rhs) == 2 and mem(lhs+1) == 0 and mem(rhs+1) == 1 and
+                typ(lhs) == 1 and typ(rhs) == 1 {
+                value = vulcan(ir(9,mem(op+1),args,mem(args+5),0,typ(op)))
+            }
+        }
+    }
+    if value != 0 { v_replace(n,value) }
+    value != 0
 }
 
 // The parser initially assumes that any source of dynamic text is live.

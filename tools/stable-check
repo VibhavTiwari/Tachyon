@@ -17,9 +17,9 @@ trap 'exit 1' HUP INT TERM
 "$root/tools/stable-manifest" "$1" . >"$work/expected"
 cmp "$work/expected" release.manifest || fail "The release files have changed."
 ssh-keygen -Y verify -f "$trust" -I tachyon-release -n tachyon-stable -s release.manifest.sig <"$work/expected"
-"$root/tools/review-check" "$commit" review.tsv
+seconds=$("$root/bin/tachyon" run "$root/tools/evidence.ty" --production -- review "$commit" review.tsv) || fail "Invalid release review."
 "$root/tools/release-check" "$1" mac linux pilot.tsv signoff.tsv
-"$root/tools/soak-check" mac/soak.status mac/dist/MANIFEST.sha256 "$(awk -F '\t' '$1=="soak"{print $3}' review.tsv)"
+"$root/tools/soak-check" mac/soak.status mac/dist/MANIFEST.sha256 "$seconds"
 for dir in mac linux; do
     for marker in 'Two pinned libraries and the report rebuilt offline' 'Actor and worker integration passed.' 'The second and third compiler builds are byte-identical.'; do
         grep -Fq "$marker" "$dir/tests.log" || fail "Missing $dir test evidence for $marker"

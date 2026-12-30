@@ -1,0 +1,347 @@
+module actors
+from behavior import valid
+from behavior import convert
+from behavior import accepts
+from behavior import observe
+from behavior import receive
+
+// The workspace is one process-lifetime allocation. Header words hold
+// capacity, stride, mailbox depth, ready head and tail, free head, number
+// of slots used so far, last event and discarded count.
+// Each slot holds id, next, previous, kind, version, state, retries left,
+// fallback version, mailbox head, count, subscriber handle, first waiting
+// sender and reserved sender, followed by (operation, payload) pairs.
+// No pointers to application data enter a queue.
+pub fn start(capacity: Int, depth: Int) -> Result[Int, String] {
+    if capacity <= 0 or depth <= 0 { return Err("Choose positive actor and mailbox sizes.") }
+    let available = 288230376151711743 - 9
+    if depth > (available - 13) / 2 { return Err("Mailbox too large.") }
+    let stride = 13 + depth * 2
+    if capacity > available / stride { return Err("Pool too large.") }
+    let bytes_reserved = workspace(9 + capacity * stride)
+    poke(0, capacity)
+    poke(1, stride)
+    poke(2, depth)
+    Ok(bytes_reserved)
+}
+
+// Handles advance by one full pool on reuse. Never let a generation wrap.
+fn lookup(id: Int) -> Int {
+    if id <= 0 { return 0 }
+    let p = 9 + ((id - 1) % mem(0)) * mem(1)
+    if mem(p) == id { p } else { 0 }
+}
+
+pub fn spawn(kind: Int, initial: Int, retries: Int) -> Result[Int, String] {
+    if retries < 0 or not valid(kind, 1, initial) { return Err("Invalid actor configuration.") }
+    var p = mem(5)
+    if p == 0 {
+        let index = mem(6)
+        if index == mem(0) { return Err("No free actors.") }
+        p = 9 + index * mem(1)
+        poke(6, index + 1)
+        poke(p, index + 1)
+    } else {
+        poke(5, mem(p + 1))
+        poke(p, mem(0) - mem(p))
+    }
+    poke(p + 3, kind)
+    poke(p + 4, 1)
+    poke(p + 5, initial)
+    poke(p + 6, retries)
+    poke(p + 7, 0)
+    poke(p + 8, 0)
+    poke(p + 9, 0)
+    poke(p + 10, 0)
+    poke(p + 11, 0)
+    poke(p + 12, 0)
+    Ok(mem(p))
+}
+
+// Every nonempty actor is either ready, in a turn or waiting for space.
+fn schedule(p: Int) {
+    let tail = mem(4)
+    if tail == 0 { poke(3, p) } else { poke(tail + 1, p) }
+    poke(p + 1, 0)
+    poke(p + 2, tail)
+    poke(4, p)
+}
+
+fn unlink(p: Int) {
+    let next = mem(p + 1)
+    let previous = mem(p + 2)
+    if previous == 0 { poke(3, next) } else { poke(previous + 1, next) }
+    if next == 0 { poke(4, previous) } else { poke(next + 2, previous) }
+}
+
+// Waiting senders reuse the ready links in a circular FIFO. A negative
+// subscriber handle marks a parked sender. A slot can never be both ready
+// and waiting on a live subscriber.
+fn park(q: Int, p: Int) {
+    let head = mem(q + 11)
+    if head == 0 {
+        poke(p + 1, p)
+        poke(p + 2, p)
+        poke(q + 11, p)
+    } else {
+        let tail = mem(head + 2)
+        poke(p + 1, head)
+        poke(p + 2, tail)
+        poke(tail + 1, p)
+        poke(head + 2, p)
+    }
+    poke(p + 10, -mem(p + 10))
+}
+
+fn unpark(q: Int, p: Int) {
+    let next = mem(p + 1)
+    if next == p { poke(q + 11, 0) }
+    else {
+        let prev = mem(p + 2)
+        poke(prev + 1, next)
+        poke(next + 2, prev)
+        if mem(q + 11) == p { poke(q + 11, next) }
+    }
+    poke(p + 10, -mem(p + 10))
+}
+
+// Give the oldest waiting sender the next place. Keep it reserved across
+// retries. A newly arriving sender cannot take it between turns.
+fn grant(q: Int) {
+    let head = mem(q + 11)
+    if head != 0 and mem(q + 12) == 0 and mem(q + 9) < mem(2) {
+        unpark(q, head)
+        poke(q + 12, head)
+        schedule(head)
+    }
+    0
+}
+
+fn release(p: Int) {
+    let q = lookup(mem(p + 10))
+    if q != 0 and mem(q + 12) == p {
+        poke(q + 12, 0)
+        grant(q)
+    }
+    // Splice all parked senders back in one operation. Their negative
+    // handles identify a disconnected subscriber even after slot reuse.
+    let head = mem(p + 11)
+    if head != 0 {
+        let tail = mem(head + 2)
+        let last = mem(4)
+        if last == 0 { poke(3, head) } else { poke(last + 1, head) }
+        poke(head + 2, last)
+        poke(tail + 1, 0)
+        poke(4, tail)
+    }
+    let id = mem(p)
+    poke(p, -id)
+    if id <= 9223372036854775807 - mem(0) {
+        poke(p + 1, mem(5))
+        poke(5, p)
+    }
+    0
+}
+
+pub fn stop(id: Int) -> Result[Int, String] {
+    let p = lookup(id)
+    if p == 0 { return Err("Unknown actor.") }
+    let count = mem(p + 9)
+    if count > 0 {
+        let target = mem(p + 10)
+        let q = if target < 0 { lookup(-target) } else { 0 }
+        if q == 0 { unlink(p) } else { unpark(q, p) }
+    }
+    release(p)
+    Ok(count)
+}
+
+pub fn state(id: Int) -> Result[Int, String] {
+    let p = lookup(id)
+    if p == 0 { return Err("Unknown actor.") }
+    Ok(observe(mem(p + 4), mem(p + 5)))
+}
+
+pub fn version(id: Int) -> Result[Int, String] {
+    let p = lookup(id)
+    if p == 0 { return Err("Unknown actor.") }
+    Ok(mem(p + 4))
+}
+
+pub fn pending(id: Int) -> Result[Int, String] {
+    let p = lookup(id)
+    if p == 0 { return Err("Unknown actor.") }
+    Ok(mem(p + 9))
+}
+
+// One optional subscriber per actor. Wiring occurs between batches.
+// Acyclic links let pressure propagate without a ring of blocked senders.
+pub fn connect(id: Int, subscriber: Int) -> Result[Int, String] {
+    let p = lookup(id)
+    if p == 0 { return Err("Unknown actor.") }
+    if mem(p + 9) != 0 { return Err("Drain the sender first.") }
+    var next = subscriber
+    while next != 0 {
+        if next == id { return Err("Connection cycle.") }
+        let q = lookup(next)
+        if q == 0 { return Err("Unknown subscriber.") }
+        let target = mem(q + 10)
+        next = if target < 0 { -target } else { target }
+    }
+    poke(p + 10, subscriber)
+    Ok(subscriber)
+}
+
+// Call only after admission checks. No allocation for internal sends.
+fn push_message(p: Int, operation: Int, payload: Int) -> Int {
+    let count = mem(p + 9)
+    let depth = mem(2)
+    var index = mem(p + 8) + count
+    if index >= depth { index = index - depth }
+    let slot = p + 13 + index * 2
+    poke(slot, operation)
+    poke(slot + 1, payload)
+    poke(p + 9, count + 1)
+    if count == 0 { schedule(p) }
+    count + 1
+}
+
+fn enqueue(id: Int, operation: Int, payload: Int) -> Result[Int, String] {
+    let p = lookup(id)
+    if p == 0 { return Err("Unknown actor.") }
+    if mem(p + 9) == mem(2) { return Err("Mailbox full.") }
+    if mem(p + 12) != 0 { return Err("Mailbox reserved.") }
+    Ok(push_message(p, operation, payload))
+}
+
+pub fn post(id: Int, message: Int) -> Result[Int, String] { enqueue(id, 0, message) }
+
+// Allocation-free admission when a caller treats all rejections alike.
+pub fn try_post(id: Int, message: Int) -> Bool {
+    let p = lookup(id)
+    if p == 0 or mem(p + 9) == mem(2) or mem(p + 12) != 0 { return false }
+    push_message(p, 0, message)
+    true
+}
+
+pub fn upgrade(id: Int, target: Int) -> Result[Int, String] {
+    if target <= 0 { return Err("Choose a positive version.") }
+    enqueue(id, target, 0)
+}
+
+pub fn rollback(id: Int) -> Result[Int, String] { enqueue(id, -1, 0) }
+
+// Validate both conversions before publishing a new version. Rolling back
+// converts the latest committed value, preserving successful writes.
+fn migrate(p: Int, requested: Int) -> Bool {
+    let kind = mem(p + 3)
+    let source = mem(p + 4)
+    let current = mem(p + 5)
+    let target = if requested == -1 { mem(p + 7) } else { requested }
+    if target == 0 or target == source { return false }
+    match convert(kind, source, target, current) {
+        Err(reason) => { return false }
+        Ok(candidate) => {
+            if not valid(kind, target, candidate) { return false }
+            if observe(target, candidate) != observe(source, current) { return false }
+            match convert(kind, target, source, candidate) {
+                Err(reason) => { return false }
+                Ok(original) => {
+                    if original != current { return false }
+                }
+            }
+            poke(p + 4, target)
+            poke(p + 5, candidate)
+            poke(p + 7, if requested == -1 { 0 } else { source })
+        }
+    }
+    true
+}
+
+// Successful and rejected operations consume one FIFO entry. A failed
+// transition keeps the message at the front but yields to the next actor.
+fn dispatch(p: Int, slot: Int) -> Int {
+    let op = mem(slot)
+    if op != 0 {
+        if migrate(p, op) { return 2 }
+        return 3
+    }
+    let kind = mem(p + 3)
+    let active = mem(p + 4)
+    let subscriber = mem(p + 10)
+    var q = 0
+    if subscriber != 0 {
+        q = lookup(subscriber)
+        if q == 0 { return 7 }
+        let reserved = mem(q + 12)
+        if mem(q + 9) == mem(2) or (reserved != 0 and reserved != p) {
+            park(q, p)
+            return 8
+        }
+    }
+    let current = mem(p + 5)
+    let message = mem(slot + 1)
+    if accepts(kind, active, current, message) {
+        let candidate = receive(kind, active, current, message)
+        if valid(kind, active, candidate) {
+            if q != 0 {
+                push_message(q, 0, observe(active, candidate))
+                if mem(q + 12) == p {
+                    poke(q + 12, 0)
+                    grant(q)
+                }
+            }
+            poke(p + 5, candidate)
+            return 1
+        }
+    }
+    if mem(p + 7) != 0 and migrate(p, -1) { return 4 }
+    let remaining = mem(p + 6)
+    if remaining == 0 { return 6 }
+    poke(p + 6, remaining - 1)
+    5
+}
+
+pub fn tick() -> Int {
+    let p = mem(3)
+    poke(8, 0)
+    if p == 0 {
+        poke(7, 0)
+        return 0
+    }
+    let id = mem(p)
+    unlink(p)
+    let head = mem(p + 8)
+    let status = dispatch(p, p + 13 + head * 2)
+    poke(7, status)
+    if status == 8 { return id }
+    var count = mem(p + 9)
+    if status == 6 or status == 7 {
+        poke(8, count)
+        release(p)
+        return id
+    }
+    if status <= 3 {
+        count = count - 1
+        poke(p + 9, count)
+        poke(p + 8, if head + 1 == mem(2) { 0 } else { head + 1 })
+        if mem(p + 11) != 0 { grant(p) }
+    }
+    if count != 0 { schedule(p) }
+    id
+}
+
+pub fn discarded() -> Int { mem(8) }
+
+pub fn event() -> String {
+    let status = mem(7)
+    if status == 1 { return "applied" }
+    if status == 2 { return "switched" }
+    if status == 3 { return "rejected" }
+    if status == 4 { return "fallback" }
+    if status == 5 { return "retry" }
+    if status == 6 { return "stopped" }
+    if status == 7 { return "disconnected" }
+    if status == 8 { return "blocked" }
+    "idle"
+}

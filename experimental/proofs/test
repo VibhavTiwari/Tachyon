@@ -6,11 +6,25 @@ ty=$(CDPATH= cd ../.. && pwd -P)/bin/tachyon
 work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-proof.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
-cp prefix.tyc prefix.proof call.ty "$work"
+cp prefix.tyc *.proof call.ty "$work"
 cd "$work"
 reject() {
     if "$@" >out 2>err; then echo "Unexpected success for $*" >&2; exit 1; fi
 }
+"$ty" test "$(dirname "$ty")/../experimental/proofs/kernel" --dev
+"$ty" test "$(dirname "$ty")/../experimental/proofs/kernel" --production
+"$ty" theorem "0 + n = n" zero-left.proof
+"$ty" theorem "(x + y) + z = x + (y + z)" associative.proof
+"$ty" theorem "(A -> B) -> (B -> C) -> A -> C" compose.proof
+reject "$ty" theorem "0 + n = 0" zero-left.proof
+sed "s/^succ$/symm/" zero-left.proof >bad
+reject "$ty" theorem "0 + n = n" bad
+printf "assume A\nhyp A\n" >bad
+reject "$ty" theorem A bad
+printf "refl 0\000\n" >bad
+reject "$ty" theorem "0 = 0" bad
+head -c 8193 /dev/zero >bad
+reject "$ty" theorem A bad
 "$ty" prove prefix.tyc valid
 cmp valid prefix.proof
 "$ty" proof-check prefix.tyc valid
@@ -23,6 +37,56 @@ reject "$ty" proof-check prefix.tyc bad
 rc=0
 "$ty" prove prefix.tyc timed 0 >out || rc=$?
 [ "$rc" = 2 ] && [ ! -e timed ] && [ "$(grep -c unknown out)" = 3 ] || exit 1
+# The supervisor must not publish if its timer failed, the worker stopped
+# early or even a completed proof arrived after its budget.
+mkdir timer
+cat >timer/timeout <<'PROBE'
+#!/bin/sh
+set -eu
+[ "$1" = -k ] || exit 126
+shift 3
+case "$TIMER_PROBE" in
+    error) exit 125 ;;
+    early) exit 0 ;;
+    partial) "$@"; printf 'partial\n' >"$5" ;;
+    expired) "$@"; exit 124 ;;
+    *) exit 126 ;;
+esac
+PROBE
+chmod 700 timer/timeout
+for scenario in error early partial expired; do
+    rc=0
+    PATH="$work/timer:$PATH" TIMER_PROBE=$scenario "$ty" prove prefix.tyc unpublished 1000 >out 2>err || rc=$?
+    [ "$rc" != 0 ] && [ ! -e unpublished ] || exit 1
+    case "$scenario" in
+        error) [ "$rc" = 125 ] || exit 1 ;;
+        early) grep -q 'did not finish' err ;;
+        partial) grep -q 'did not replay' err ;;
+        expired) [ "$rc" = 2 ] && [ "$(grep -c unknown out)" = 3 ] || exit 1 ;;
+    esac
+done
+# A matching digest does not rescue fabricated claims about the upper bound.
+max=9223372036854775807
+sed "s/>= 0/>= $max/;s/n + 0/n - $max/;s/== n/== n - $max/" prefix.tyc >edge.tyc
+"$ty" prove edge.tyc boundary
+"$ty" proof-check edge.tyc boundary
+sed "s/>= 0/>= $max/;s/<= xs/< xs/" prefix.tyc >empty-domain.tyc
+reject "$ty" prove empty-domain.tyc impossible
+sed 's/n + 0/n + 9223372036854775808/' prefix.tyc >constant.tyc
+reject "$ty" prove constant.tyc impossible
+sed 's/== n/== n + 1/' prefix.tyc >post-overflow.tyc
+digest=$("$(dirname "$ty")/../tools/digest" post-overflow.tyc)
+sed "1s/ .*/ ${digest%% *}/" valid >forged
+reject "$ty" proof-check post-overflow.tyc forged
+reject "$ty" contracts post-overflow.tyc call.ty --proof forged --production -o forged-app
+[ ! -e forged-app ]
+head -c 70 valid >bad
+reject "$ty" proof-check prefix.tyc bad
+printf 'before\n' >existing
+ln -s existing link
+reject "$ty" prove prefix.tyc link
+reject "$ty" prove prefix.tyc existing
+[ "$(cat existing)" = before ]
 sed 's/n + 0/n + 1/' prefix.tyc >overflow.tyc
 reject "$ty" prove overflow.tyc bad1
 grep -q 'arithmetic refuted' out

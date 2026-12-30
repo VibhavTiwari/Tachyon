@@ -1,0 +1,8 @@
+add-zero 0
+assume 0 + n = n
+add-succ 0, n
+hyp 0 + n = n
+succ
+trans
+intro
+induct n, 0 + n = n

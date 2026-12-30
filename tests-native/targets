@@ -91,9 +91,7 @@ for target in linux-riscv64 linux-x86_64 windows-x86_64; do
     for body in '7' '[1].len()' 'input[Int]()'; do
         printf 'fn main() { print("ABCDEFG"); %s }\n' "$body" >"$src"
         ./bin/tachyon "$src" --target "$target" --production -o "$tmp/app"
-        od -An -v -tx1 "$tmp/app" | tr -d ' \n' | awk '
-            { p=index($0,"0800000000000000414243444546470a"); if (!p || (p-1)%16) exit 1 }
-        ' || fail "Unaligned literal in $target."
+        od -An -v -tx1 "$tmp/app" | tr -d ' \n' | grep -Eq '^(.{16})*0800000000000000414243444546470a' || fail "Unaligned literal in $target."
     done
 done
 echo "All target header, alignment, rebuild and launcher checks passed."

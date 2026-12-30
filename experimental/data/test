@@ -16,6 +16,7 @@ reject() {
     [ "$rc" = 1 ] && [ -s "$work/message" ] && [ ! -s "$work/error" ] ||
         fail "Expected a checked rejection from $*"
 }
+./bin/tachyon tests-native/metrics.ty --production -o "$work/metrics"
 header=TachyonDense1,i32e6,2,2,relu,1,6
 printf 'group,total\n10,43\n20,24\n' >"$work/groups"
 printf 'key,group\n1,2\n1,3\n' >"$work/duplicate"
@@ -38,21 +39,17 @@ for mode in dev production; do
     "$app" group-json "$data/countries.csv" <"$work/lines" >"$work/out"
     cmp "$work/groups" "$work/out"
     # Exercise each alignment and exact byte limits across scanner refills.
-    awk 'BEGIN {
-        row="{\"key\":1,\"amount\":2}"
-        for(i=0;i<256;i++) {
-            print sprintf("%*s",1024-length(row)-i%64,"") row
-        }
-    }' >"$work/indented"
+    i=0
+    while [ "$i" -lt 256 ]; do
+        printf '%*s\n' "$((1024-i%64))" '{"key":1,"amount":2}'
+        i=$((i+1))
+    done >"$work/indented"
     "$app" group-json "$data/countries.csv" <"$work/indented" >"$work/out"
     printf 'group,total\n10,512\n' | cmp - "$work/out"
-    awk 'BEGIN {
-        row="{\"key\":1,\"amount\":2}"
-        print sprintf("%*s",1025-length(row),"") row
-    }' | reject group-json "$data/countries.csv"
+    printf '%1025s\n' '{"key":1,"amount":2}' | reject group-json "$data/countries.csv"
     printf 'key,amount\r\n1,"43"\r\n3,24' | "$app" group "$data/countries.csv" >"$work/out"
     cmp "$work/groups" "$work/out"
-    awk 'BEGIN{print "key,amount"; for(i=0;i<17024;i++) print "1,3"}' >"$work/batches"
+    { echo 'key,amount'; yes '1,3' 2>/dev/null | head -n 17024; } >"$work/batches"
     "$app" group "$data/countries.csv" <"$work/batches" >"$work/out"
     printf 'group,total\n10,51072\n' | cmp - "$work/out"
     reject group "$work/duplicate" <"$data/transactions.csv"
@@ -63,24 +60,23 @@ for mode in dev production; do
         '{"key":1,"amount":2}x' '{"key":1,"amount":"3"}' '[]'; do
         printf '%s\n' "$bad" | reject group-json "$data/countries.csv"
     done
-    awk 'BEGIN{for(i=1;i<=1025;i++) printf " "}' | reject group-json "$data/countries.csv"
+    printf '%1025s' '' | reject group-json "$data/countries.csv"
     model=$work/model-$mode
     "$app" train 42 "$model" <"$data/points.csv" >"$work/metrics-$mode"
-    awk 'NR==1 && $0!="Held-out rows 25"{exit 1}
-        NR==3 {model=$1}
-        NR==5 {if(model<0 || model>0.000001 || $1<121.335624 || $1>121.335626) exit 1}
-        END {if(NR!=7)exit 1}' "$work/metrics-$mode"
+    [ "$(wc -l <"$work/metrics-$mode")" -eq 7 ]
+    { echo metrics; cat "$work/metrics-$mode"; } | "$work/metrics"
     "$app" predict 2 3 <"$model" >"$work/prediction"
     tail -n 1 "$work/metrics-$mode" | cmp - "$work/prediction"
-    awk -F, 'NR>1 && (NR-2)%5==0 {print $1,$2,$3}' "$data/points.csv" >"$work/held"
+    tail -n +2 "$data/points.csv" | sed -n 'p;n;n;n;n' | tr ',' ' ' >"$work/held"
+    [ "$(wc -l <"$work/held")" -eq 25 ]
     while read -r x y expected; do
         actual=$("$app" predict "$x" "$y" <"$model")
-        awk -v p="$actual" -v y="$expected" 'BEGIN {if ((p-y)^2>1e-6) exit 1}'
+        printf 'prediction\n%s\n%s\n' "$actual" "$expected" | "$work/metrics"
     done <"$work/held"
     printf 'keep\n' >"$work/old"
     reject train -1 "$work/old" <"$data/points.csv"
     reject train 42 "$work/old" <"$data/points.csv"
-    awk 'BEGIN{print "x,y,target"; for(i=0;i<10;i++) print "0,0,1"}' | reject train 7 "$work/skipped"
+    { echo 'x,y,target'; yes '0,0,1' 2>/dev/null | head -n 10; } | reject train 7 "$work/skipped"
     printf 'keep\n' | cmp - "$work/old"
     [ ! -e "$work/skipped" ]
     # Known reference weights implement 2 * max(x,0) + 3 * max(y,0).
@@ -111,7 +107,7 @@ if "$work/export/replay" "$root" >/dev/null 2>&1; then fail 'The modified datase
 echo 'Native grouping, gradients, training, model checks and offline replay passed.'
 if [ "${1-}" = --large ]; then
     [ "$(uname -s)" = Linux ] || fail 'Run the resource-limited large check on Linux.'
-    awk 'BEGIN {for(i=1;i<=600000;i++)printf "{\"key\":%d,\"amount\":%d}\n",i%3+1,i%5+1}' >"$work/large"
+    echo large | "$work/metrics" >"$work/large"
     [ "$(wc -c <"$work/large")" -gt 8388608 ]
     printf 'group,total\n10,1200000\n20,600000\n' >"$work/known"
     for mode in dev production; do
@@ -122,7 +118,7 @@ if [ "${1-}" = --large ]; then
 fi
 if [ "${1-}" = --physical ]; then
     [ "$(uname -s)" = Linux ] || fail 'The physical RAM check reads Linux /proc/meminfo.'
-    ram=$(awk '$1=="MemTotal:" && $3=="kB" {print $2}' /proc/meminfo)
+    ram=$(sed -n 's/^MemTotal:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*kB$/\1/p' /proc/meminfo)
     [ "$ram" -gt 0 ] || fail 'Cannot determine physical memory.'
     # A complete 15-row cycle covers all three keys and all five amounts.
     # Each record has JSON indentation, data and LF totalling one KiB.
@@ -132,21 +128,7 @@ if [ "${1-}" = --physical ]; then
     printf 'group,total\n10,%s\n20,%s\n' "$((cycles * 30))" "$((cycles * 15))" >"$work/known"
     echo "Streaming $rows rows ($((rows * 1024)) bytes) on a host with $((ram * 1024)) bytes RAM."
     (
-        perl -e '
-            use strict;
-            use warnings;
-            my $cycles = shift;
-            my $block = "";
-            for my $i (1..15) {
-                my $key = $i%3+1;
-                my $amount = $i%5+1;
-                my $row = qq({"key":$key,"amount":$amount}\n);
-                $block .= (" " x (1024 - length $row)) . $row;
-            }
-            die "Unexpected length" unless length($block) == 15360;
-            for (1..$cycles) { print $block or die "Stream write failed"; }
-            close STDOUT or die "Stream close failed";
-        ' "$cycles" && touch "$work/complete"
+        printf 'physical\n%d\n' "$cycles" | "$work/metrics" && touch "$work/complete"
     ) | (ulimit -v 8192; exec "$work/production" group-json "$data/countries.csv") >"$work/out"
     [ -f "$work/complete" ] || fail 'The producer stopped early.'
     cmp "$work/known" "$work/out"

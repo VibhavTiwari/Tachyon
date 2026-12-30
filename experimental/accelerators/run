@@ -1,5 +1,5 @@
 #!/bin/sh
-# Keep the optional host outside the compiler and all files private.
+# Report a CPU result only after the checked request and computation succeed.
 set -eu
 umask 077
 export LC_ALL=C
@@ -13,5 +13,60 @@ printf 'entry = "main"\n' >"$w/reference/Tachyon.toml"
 cp "$d/cpu.ty" "$w/reference/src/main.ty"
 cp experimental/data/src/dense.ty "$w/reference/src/dense.ty"
 ./bin/tachyon "$w/reference" --production -o "$w/cpu"
-./bin/tachyon experimental/data --production -o "$w/model"
-node "$d/adapter.mjs" "$w/cpu" "$w/model" "$w/model.tn" "$@"
+./bin/tachyon "$d/request.ty" --production -o "$w/request"
+fail() { echo "$*" >&2; exit 1; }
+[ "$#" -ge 2 ] && [ "$#" -le 3 ] || fail "Choose a backend and an operation."
+backend=$1
+op=$2
+if [ "$#" = 3 ]; then
+    [ "$3" = --allow-cpu ] || fail "Unknown fallback option."
+    [ "$op" != check ] || fail "Acceptance checks forbid fallback."
+fi
+reason=null
+case "$backend" in
+    cpu) ;;
+    metal|nvidia)
+        reason='"Device execution unsupported in this build"'
+        [ "$#" = 3 ] || fail "$reason"
+        ;;
+    *) fail "Choose cpu, metal or nvidia." ;;
+esac
+publish() {
+    printf '{"op":"%s","requested":"%s","executed":"cpu","reason":%s,' "$1" "$backend" "$reason"
+    cat "$w/report"
+    printf '}\n'
+}
+matrix() {
+    "$w/request" "$1" >"$w/wire" || fail "Check the matrix fields, dimensions and decimal cells."
+    "$w/cpu" <"$w/wire" >"$w/numbers"
+    rows=$(sed -n '2p' "$w/wire")
+    inner=$(sed -n '3p' "$w/wire")
+    case "$1" in
+        matmul) cols=$(sed -n "$((4+rows*inner))p" "$w/wire") ;;
+        relu) cols=$inner ;;
+        transpose) cols=$rows; rows=$inner ;;
+    esac
+    [ "$(wc -l <"$w/numbers")" -eq "$((rows*cols))" ] || fail "Incomplete matrix output."
+    {
+        printf '"shape":[%d,%d],"values":[' "$rows" "$cols"
+        sed 's/\.0$//' "$w/numbers" | paste -sd, - | tr -d '\n'
+        printf ']'
+    } >"$w/report"
+    publish "$1"
+}
+train() {
+    [ "$(wc -l <experimental/data/points.csv)" -eq 122 ] || fail "Expected 121 training rows."
+    { echo report; tail -n +2 experimental/data/points.csv | tr ',' '\n'; } >"$w/rows"
+    "$w/cpu" <"$w/rows" >"$w/result"
+    tr -d '\n' <"$w/result" >"$w/report"
+    publish train
+}
+case "$op" in
+    check)
+        echo '{"rows":2,"inner":3,"cols":2,"a":[1,2,3,4,5,6],"b":[1,2,3,4,5,6]}' | matrix matmul
+        echo '{"rows":1,"inner":5,"a":[-2,0,0.25,1,2]}' | matrix relu
+        train ;;
+    train) train ;;
+    matmul|relu|transpose) matrix "$op" ;;
+    *) fail "Choose check, train, matmul, relu or transpose." ;;
+esac

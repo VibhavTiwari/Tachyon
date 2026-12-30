@@ -18,92 +18,12 @@ printf '%s' "$prod" >"$tmp/source"
 # Reserve four aligned counters at the end of the runtime frame. Increment
 # after allocation succeeds, and subtract once per block entering rt_free.
 # Refuse to run if a hook point moves or disappears.
-awk '
-/^fn runtime_frame_size\(\)/ {
-    sub("fn runtime_frame_size", "fn original_size")
-    frame++
+./bin/tachyon tests-native/probes.ty --production -o "$tmp/probes"
+cat compiler/*.ty >"$tmp/plain"
+"$tmp/probes" "$tmp/plain" >>"$tmp/source" || {
+    echo "Update the ownership probes for this runtime." >&2
+    exit 1
 }
-/^fn builtin\(/ {
-    print
-    print "    if isname(id, \"live_blocks\") {"
-    print "        seq_check(args,0)"
-    print "        require_runtime(28)"
-    print "        native(\"rt_live_blocks\",0,1,0)"
-    print "    } else if isname(id, \"retains\") {"
-    print "        require_runtime(28)"
-    print "        native(\"rt_retains\",0,1,0)"
-    print "    } else if isname(id, \"allocations\") {"
-    print "        require_runtime(28)"
-    print "        native(\"rt_allocations\",0,1,0)"
-    print "    } else if isname(id, \"requested\") {"
-    print "        require_runtime(28)"
-    print "        native(\"rt_requested\",0,1,0)"
-    print "    } else {"
-    inside=1
-    builtin++
-    next
-}
-inside && /^}/ { inside=0; print "    }" }
-{print}
-/^    r_add_imm\(27, 31, 0\)$/ {
-    init++
-    print "    r_str(31,27,original_size())"
-    print "    r_str(31,27,original_size()+8)"
-    print "    r_str(31,27,original_size()+16)"
-    print "    r_str(31,27,original_size()+24)"
-}
-/^    r_label\("rt_alloc"\)$/ {
-    sizes++
-    print "    r_ldr(16,27,original_size()+24)"
-    print "    r_add(16,16,0)"
-    print "    r_str(16,27,original_size()+24)"
-}
-/^    r_label\("rt_retain"\)$/ {
-    retained++
-    print "    r_ldr(16,27,original_size()+8)"
-    print "    r_add_imm(16,16,1)"
-    print "    r_str(16,27,original_size()+8)"
-}
-/^    r_label\("rt_alloc_ready"\)$/ {
-    alloc++
-    print "    r_ldr(16,27,original_size()+16)"
-    print "    r_add_imm(16,16,1)"
-    print "    r_str(16,27,original_size()+16)"
-    print "    r_ldr(16,27,original_size())"
-    print "    r_add_imm(16,16,1)"
-    print "    r_str(16,27,original_size())"
-}
-/^    r_label\("rt_free"\)$/ {
-    free++
-    print "    r_ldr(16,27,original_size())"
-    print "    r_cmp(16,31)"
-    print "    r_b_cond(0,\"err_free\")"
-    print "    r_sub_imm(16,16,1)"
-    print "    r_str(16,27,original_size())"
-}
-/^    r_label\("rt_allocator_end"\)$/ {
-    observe++
-    print "    r_label(\"rt_retains\")"
-    print "    r_ldr(0,27,original_size()+8)"
-    print "    r_ret()"
-    print "    r_label(\"rt_allocations\")"
-    print "    r_ldr(0,27,original_size()+16)"
-    print "    r_ret()"
-    print "    r_label(\"rt_requested\")"
-    print "    r_ldr(0,27,original_size()+24)"
-    print "    r_ret()"
-    print "    r_label(\"rt_live_blocks\")"
-    print "    r_ldr(0,27,original_size())"
-    print "    r_ret()"
-}
-END {
-    if (sizes!=1 || retained!=1 || frame!=1 || init!=1 || alloc!=1 || free!=1 || builtin!=1 || observe!=1 || inside) {
-        print "Update the ownership probes for this runtime." >"/dev/stderr"
-        exit 1
-    }
-    print "fn runtime_frame_size() { original_size() + 32 }"
-}
-' compiler/*.ty >>"$tmp/source"
 build/tachyon <"$tmp/source" >"$tmp/compiler"
 chmod 700 "$tmp/compiler"
 
@@ -155,6 +75,26 @@ fn check_result(n) {
 }
 
 fn inspect(read values: Bytes) { values.sum() }
+fn forward(xs: List[Int], n) -> List[Int] {
+    if n == 0 { return xs }
+    let next = n - 1
+    forward(xs, next)
+}
+fn transfer(xs: List[Int]) {
+    var result = xs
+    result = result.update(0, 7)
+    result
+}
+fn last_use() {
+    let baseline = retains()
+    let start = allocations()
+    let original = [1, 2]
+    let next = original
+    let value = transfer(forward([3, 4], 1000))
+    if next.sum() != 3 or value.sum() != 11 { quit(1) }
+    if retains() != baseline or allocations() != start + 2 { quit(1) }
+    0
+}
 fn views() {
     var data = bytes([1, 2, 3])
     let previous = retains()
@@ -251,6 +191,7 @@ fn main() {
     print(live_blocks())
     for i in 1 to 3000 { check_result(i) }
     let baseline = live_blocks()
+    last_use()
     views()
     tensor_sizes()
     verify_exits()
@@ -262,7 +203,7 @@ fn main() {
     live_blocks()
 }
 PROGRAM
-awk 'BEGIN { for (i=0; i<=20000; i++) print "word " i }' >"$tmp/in"
+"$tmp/probes" >"$tmp/in"
 # Before reading, only the list owned by change stays alive inside that
 # function. Input retains its read buffer and a weak string table.
 printf '0\n1\n1\n100003\n0\n2\n2\n2\n' >"$tmp/expected"

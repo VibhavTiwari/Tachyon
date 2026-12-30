@@ -1,0 +1,390 @@
+module main
+from actors import start
+from actors import spawn
+from actors import stop
+from actors import connect
+from actors import post
+from actors import try_post
+from actors import upgrade
+from actors import rollback
+from actors import tick
+from actors import event
+from actors import discarded
+from actors import state
+from actors import version
+from actors import pending
+from behavior import counter
+from behavior import peak
+
+fn demo() -> Result[Int, String] {
+    start(2, 5)?
+    let total = spawn(counter(), 0, 1)?
+    let high = spawn(peak(), 0, 0)?
+    connect(total, high)?
+    post(total, 7)?
+    upgrade(total, 2)?
+    post(total, 5)?
+    rollback(total)?
+    post(total, -2)?
+    while tick() != 0 {
+        let current = state(total)?
+        let active = version(total)?
+        let best = state(high)?
+        let action = event()
+        print(f"{action}   v{active}   total {current}   peak {best}")
+    }
+    Ok(0)
+}
+
+// Exercise every slot, verify service order and check every resulting state.
+// Fresh pools allocate handles consecutively from 1.
+fn scale(size: Int) -> Result[Int, String] {
+    let bytes_reserved = start(size, 1)?
+    for i in 1 to size {
+        let id = spawn(counter(), i, 0)?
+        if i != id { return Err("Unexpected handle.") }
+        post(id, i)?
+    }
+    for i in 1 to size {
+        if tick() != i { return Err("Out of order.") }
+    }
+    for i in 1 to size {
+        let total = state(i)?
+        if total != i * 2 { return Err("Wrong state.") }
+    }
+    if tick() != 0 { return Err("Unexpected extra turn.") }
+    print(f"{size} actors, {size} messages, {bytes_reserved} workspace bytes")
+    Ok(0)
+}
+
+// Reuse the same bounded queues for a million submissions and forwards.
+fn stream() -> Result[Int, String] {
+    let bytes_reserved = start(2, 8)?
+    let source = spawn(counter(), 0, 0)?
+    let sink = spawn(counter(), 0, 0)?
+    connect(source, sink)?
+    for batch in 1 to 125000 {
+        for j in 1 to 8 {
+            if not try_post(source, 1) { return Err("Message rejected.") }
+        }
+        for j in 1 to 16 {
+            if tick() == 0 { return Err("Missing message.") }
+        }
+    }
+    if tick() != 0 { return Err("Unexpected extra turn.") }
+    let total = state(sink)?
+    if total != 500000500000 { return Err("Wrong total.") }
+    print(f"2000000 turns, total {total}, {bytes_reserved} workspace bytes")
+    Ok(0)
+}
+
+// Fill a depth-one subscriber, serve every sender in order, then retire
+// the subscriber with the same number waiting and reuse its slot.
+fn fan_in(size: Int) -> Result[Int, String] {
+    let bytes_reserved = start(size + 1, 1)?
+    let sink = spawn(counter(), 0, 0)?
+    for i in 1 to size {
+        let source = spawn(counter(), 0, 0)?
+        connect(source, sink)?
+        post(source, i)?
+    }
+    for i in 1 to size {
+        if tick() != i + 1 { return Err("Unexpected sender order.") }
+    }
+    for i in 1 to size {
+        if tick() != sink { return Err("Missing subscriber turn.") }
+        if i < size and tick() != i + 2 { return Err("A sender lost its place.") }
+    }
+    let total = state(sink)?
+    if tick() != 0 or total != size * (size + 1) / 2 { return Err("Wrong total.") }
+    for i in 1 to size { post(i + 1, i)? }
+    for i in 1 to size {
+        if tick() != i + 1 { return Err("Unexpected order in the second batch.") }
+    }
+    if stop(sink)? != 1 { return Err("Missing queued update.") }
+    let replacement = spawn(counter(), -19, 0)?
+    for i in 2 to size {
+        if tick() != i + 1 or event() != "disconnected" or discarded() != 1 {
+            return Err("Missing disconnect notification.")
+        }
+    }
+    if tick() != 0 or state(replacement)? != -19 { return Err("Stale delivery.") }
+    print(f"{size} senders, total {total}, {bytes_reserved} workspace bytes")
+    Ok(0)
+}
+
+fn run() -> Result[Int, String] {
+    match arg(0) {
+        Ok(option) => {
+            if option == "million" { return scale(1000000) }
+            if option == "stream" { return stream() }
+            if option == "fanin" { return fan_in(1000000) }
+            Err("Run with no arguments or choose 'million', 'stream' or 'fanin'.")
+        }
+        Err(reason) => demo()
+    }
+}
+
+fn main() {
+    match run() {
+        Ok(code) => quit(code)
+        Err(reason) => {
+            print(reason)
+            quit(1)
+        }
+    }
+}
+
+fn value(result: Result[Int, String]) -> Int {
+    match result {
+        Ok(n) => n
+        Err(reason) => {
+            print(reason)
+            quit(1)
+            0
+        }
+    }
+}
+
+fn failure(result: Result[Int, String]) -> String {
+    match result {
+        Err(reason) => reason
+        Ok(n) => "unexpected success"
+    }
+}
+
+fn turn(id: Int, expected: String) {
+    let actual = tick()
+    let action = event()
+    if actual != id or action != expected {
+        print(f"Expected {id} {expected}, saw {actual} {action}.")
+        quit(1)
+    }
+    0
+}
+
+test "reject invalid limits before reserving any space" {
+    assert failure(start(0, 1)) == "Choose positive actor and mailbox sizes."
+    assert failure(start(1, -1)) == "Choose positive actor and mailbox sizes."
+    assert failure(start(9223372036854775807, 1)) == "Pool too large."
+    assert failure(start(1, 9223372036854775807)) == "Mailbox too large."
+}
+
+test "bounded queues, actor failures, migration and slot reuse" {
+    assert value(start(1025, 3)) == 155872
+    assert failure(spawn(99, 0, 0)) == "Invalid actor configuration."
+    assert failure(spawn(counter(), 0, -1)) == "Invalid actor configuration."
+    assert failure(post(-1, 1)) == "Unknown actor."
+    assert failure(post(0, 1)) == "Unknown actor."
+    assert failure(post(9223372036854775807, 1)) == "Unknown actor."
+    let a = value(spawn(counter(), -7, 1))
+    let b = value(spawn(peak(), 0, 0))
+    let c = value(spawn(counter(), 0, 0))
+
+    // Control messages share a FIFO with data, including across wraparound.
+    value(post(a, 2))
+    value(upgrade(a, 2))
+    value(post(a, 15))
+    assert failure(post(a, 99)) == "Mailbox full."
+    assert try_post(a, 99) == false
+    assert failure(rollback(a)) == "Mailbox full."
+    value(upgrade(b, 2))
+    value(post(b, 3))
+    turn(a, "applied")
+    assert value(state(a)) == -5
+    assert value(version(a)) == 1
+    value(rollback(a))
+    turn(b, "rejected")
+    turn(a, "switched")
+    assert value(version(a)) == 2
+    assert value(state(a)) == -5
+    turn(b, "applied")
+    turn(a, "applied")
+    turn(a, "switched")
+    assert value(version(a)) == 1
+    assert value(state(a)) == 10
+    assert value(state(b)) == 3
+    value(rollback(a))
+    turn(a, "rejected")
+    turn(0, "idle")
+
+    // A failed v2 transition falls back before replay. A rejected migration
+    // leaves v1 serving messages. The uncommitted message counts only once.
+    value(upgrade(a, 2))
+    value(post(a, 2147483647))
+    value(upgrade(a, 2))
+    turn(a, "switched")
+    turn(a, "fallback")
+    assert value(version(a)) == 1
+    assert value(state(a)) == 10
+    assert value(pending(a)) == 2
+    turn(a, "applied")
+    turn(a, "rejected")
+    assert value(state(a)) == 2147483657
+
+    // Exhaustion retires only the failing actor. Other actors take a turn
+    // between attempts, and cancellation removes a pending actor immediately.
+    value(post(a, 9223372036854775807))
+    value(post(a, 4))
+    value(post(b, 5))
+    value(post(c, 3))
+    turn(a, "retry")
+    assert value(state(a)) == 2147483657
+    turn(b, "applied")
+    turn(c, "applied")
+    turn(a, "stopped")
+    assert discarded() == 2
+    assert failure(state(a)) == "Unknown actor."
+    let d = value(spawn(counter(), -1, 0))
+    assert d != a
+    assert failure(post(a, 99)) == "Unknown actor."
+    assert try_post(a, 99) == false
+    value(post(b, 11))
+    value(post(d, -9223372036854775807 - 1))
+    value(post(c, 7))
+    assert value(stop(d)) == 1
+    assert failure(stop(d)) == "Unknown actor."
+    turn(b, "applied")
+    turn(c, "applied")
+    assert value(state(c)) == 10
+    let e = value(spawn(counter(), -1, 0))
+    value(post(e, -9223372036854775807 - 1))
+    turn(e, "stopped")
+    assert discarded() == 1
+    turn(0, "idle")
+    assert discarded() == 0
+
+    // A full downstream inbox delays both the local commit and publication.
+    let f = value(spawn(counter(), 0, 0))
+    value(connect(c, b))
+    value(connect(b, f))
+    assert failure(connect(f, c)) == "Connection cycle."
+    assert failure(connect(f, f)) == "Connection cycle."
+    value(post(c, 5))
+    assert failure(connect(c, 0)) == "Drain the sender first."
+    value(post(b, -1))
+    value(post(b, 8))
+    value(post(b, 9))
+    turn(c, "blocked")
+    assert value(state(c)) == 10
+    turn(b, "applied")
+    turn(f, "applied")
+    turn(c, "applied")
+    assert value(state(c)) == 15
+    assert value(pending(b)) == 3
+    for n in 1 to 3 {
+        turn(b, "applied")
+        turn(f, "applied")
+    }
+    assert value(state(f)) == 48
+    turn(0, "idle")
+
+    // Reuse a subscriber's slot. Its replacement receives no old messages.
+    value(stop(f))
+    let g = value(spawn(counter(), 0, 0))
+    value(post(b, 2))
+    turn(b, "disconnected")
+    assert discarded() == 1
+    assert value(pending(g)) == 0
+    assert failure(connect(g, f)) == "Unknown subscriber."
+    value(connect(c, 0))
+    value(stop(c))
+    value(stop(g))
+
+    // Churn every slot and repeatedly wrap each mailbox while a tensor lives.
+    let weights = tensor([[1, 2], [3, 4]])
+    for i in 1 to 4096 {
+        let x = value(spawn(counter(), i, 1))
+        let y = value(spawn(peak(), 0, 1))
+        let z = value(spawn(counter(), 0, 1))
+        value(connect(x, y))
+        value(connect(y, z))
+        for j in 1 to 3 { value(post(x, j)) }
+        for j in 1 to 9 { assert tick() != 0 }
+        assert value(state(z)) == i * 3 + 10
+        for j in 1 to 3 { value(post(x, -j)) }
+        for j in 1 to 9 { assert tick() != 0 }
+        assert value(state(z)) == i * 6 + 28
+        assert tick() == 0
+        value(stop(x))
+        value(stop(y))
+        value(stop(z))
+    }
+    assert weights.sum() == 10
+
+    // A reserved sender keeps its place through a failed attempt. On
+    // exhaustion the next sender must be able to publish immediately.
+    let failer = value(spawn(counter(), 9223372036854775807, 1))
+    let good = value(spawn(counter(), 0, 0))
+    let receiver = value(spawn(counter(), 0, 0))
+    value(connect(failer, receiver))
+    value(connect(good, receiver))
+    value(post(failer, 1))
+    value(post(good, 7))
+    for i in 1 to 3 { value(post(receiver, 0)) }
+    turn(failer, "blocked")
+    turn(good, "blocked")
+    turn(receiver, "applied")
+    turn(failer, "retry")
+    turn(receiver, "applied")
+    turn(failer, "stopped")
+    assert discarded() == 1
+    turn(receiver, "applied")
+    turn(good, "applied")
+    turn(receiver, "applied")
+    assert value(state(receiver)) == 7
+    value(stop(good))
+    value(stop(receiver))
+
+    // A producer that immediately resubmits must join behind older waits.
+    // Once parked, each sender needs only one more turn to commit.
+    let sink = value(spawn(counter(), 0, 0))
+    var senders: List[Int] = []
+    for n in 1 to 1024 {
+        let producer = value(spawn(counter(), 0, 0))
+        senders = senders.push(producer)
+        value(connect(producer, sink))
+        value(post(producer, n))
+    }
+    assert failure(spawn(counter(), 0, 0)) == "No free actors."
+    for i in 0 until 1024 {
+        turn(senders.at(i), if i < 3 { "applied" } else { "blocked" })
+    }
+    value(post(senders.at(0), 1))
+    turn(sink, "applied")
+    assert failure(post(sink, 10)) == "Mailbox reserved."
+    assert try_post(sink, 10) == false
+    turn(senders.at(0), "blocked")
+    for i in 3 until 1024 {
+        turn(senders.at(i), "applied")
+        turn(sink, "applied")
+    }
+    turn(senders.at(0), "applied")
+    for i in 1 to 3 { turn(sink, "applied") }
+    assert value(state(sink)) == 524802
+    turn(0, "idle")
+
+    // Cancel the reservation, the head, a middle waiter and the tail.
+    // Retire the subscriber while both ready and parked senders exist.
+    for id in senders { value(post(id, 0)) }
+    for i in 0 until 1024 {
+        turn(senders.at(i), if i < 3 { "applied" } else { "blocked" })
+    }
+    turn(sink, "applied")
+    for i in [3, 5, 511, 1023] { assert value(stop(senders.at(i))) == 1 }
+    turn(sink, "applied")
+    turn(senders.at(4), "applied")
+    assert value(stop(sink)) == 2
+    let replacement = value(spawn(counter(), 17, 0))
+    assert replacement != sink
+    assert failure(post(sink, 1)) == "Unknown actor."
+    assert value(stop(senders.at(7))) == 1
+    for i in 6 until 1023 {
+        if i == 7 or i == 511 { continue }
+        turn(senders.at(i), "disconnected")
+        assert discarded() == 1
+    }
+    assert value(state(replacement)) == 17
+    assert value(pending(replacement)) == 0
+    assert tick() == 0
+}

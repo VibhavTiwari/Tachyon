@@ -1,0 +1,138 @@
+// Independent, byte-oriented client. Send coalesced requests and read the
+// exact byte length of each response so a malformed frame fails the test.
+fn fail(reason: String) -> Int {
+    for i in 0 until textlen(reason) { setbyte(i, textbyte(reason, i)) }
+    warn(0, textlen(reason))
+    quit(1)
+    0
+}
+
+fn write_bytes(text: String) {
+    for i in 0 until textlen(text) { setbyte(i, textbyte(text, i)) }
+    if send(0, textlen(text)) != 0 { fail("Could not send request.\n") }
+    0
+}
+
+fn request(id: Int, method: String, params: String) {
+    let number = if id == 0 { "" } else { f"\"id\":{id}," }
+    let body = f"{{\"jsonrpc\":\"2.0\",{number}\"method\":\"{method}\",\"params\":{params}}}"
+    write_bytes(f"Content-Length: {textlen(body)}\r\n\r\n")
+    write_bytes(body)
+}
+
+fn path_uri(path: String) -> String {
+    var result: List[String] = []
+    let digits = "0123456789ABCDEF"
+    for i in 0 until textlen(path) {
+        let c = textbyte(path, i)
+        let a = c / 16
+        let b = c % 16
+        result = result.push(concat("%", concat(text_slice(digits, a, a + 1), text_slice(digits, b, b + 1))))
+    }
+    concat("file://", result.join(""))
+}
+
+fn requests(path: String) {
+    let url = path_uri(path)
+    let doc = f"\"textDocument\":{{\"uri\":\"{url}\"}}"
+    let position = "\"position\":{\"line\":1,\"character\":13}"
+    let text = "from prices import double\\nfn main() { double(7) } // double\\n"
+    let params = f"{{{doc},{position},\"newName\":\"twice\"}}"
+    request(1, "initialize", "{}")
+    request(0, "textDocument/didOpen", f"{{\"textDocument\":{{\"uri\":\"{url}\",\"text\":\"{text}\"}}}}")
+    request(2, "textDocument/completion", params)
+    request(3, "textDocument/hover", params)
+    request(4, "textDocument/definition", params)
+    request(5, "textDocument/rename", params)
+    let bad = "from prices import double\\nfn main() { let x: Int = false; double(x) }\\n"
+    request(0, "textDocument/didChange", f"{{{doc},\"contentChanges\":[{{\"text\":\"{bad}\"}}]}}")
+    let alias = "from prices import double as twice\\nfn main() { twice(7) }\\n"
+    request(0, "textDocument/didChange", f"{{{doc},\"contentChanges\":[{{\"text\":\"{alias}\"}}]}}")
+    request(6, "textDocument/prepareRename", params)
+    request(7, "textDocument/rename", params)
+    request(8, "textDocument/definition", params)
+    request(9, "textDocument/hover", "{\"textDocument\":{\"uri\":\"file:///outside.ty\"}}")
+    request(10, "shutdown", "{}")
+    request(0, "exit", "{}")
+}
+
+fn read_byte() -> Int {
+    if readin(0, 1) != 1 { return fail("Missing frame header.\n") }
+    octet(0)
+}
+
+fn header(expected: String) {
+    for i in 0 until textlen(expected) {
+        if read_byte() != textbyte(expected, i) { fail("Invalid frame header.\n") }
+    }
+    0
+}
+
+fn response() -> Int {
+    header("Content-Length: ")
+    var size = 0
+    while true {
+        let c = read_byte()
+        if c == 13 { break }
+        if c < 48 or c > 57 { return fail("Invalid byte count.\n") }
+        size = size * 10 + c - 48
+        if size > 65536 { return fail("Response too large.\n") }
+    }
+    header("\n\r\n")
+    var n = 0
+    while n < size {
+        let got = readin(n, size - n)
+        if got <= 0 { return fail("Incomplete frame.\n") }
+        n = n + got
+    }
+    size
+}
+
+fn expect(size: Int, needle: String, count: Int) {
+    var found = 0
+    for i in 0 until size - textlen(needle) + 1 {
+        var j = 0
+        while j < textlen(needle) and octet(i + j) == textbyte(needle, j) { j = j + 1 }
+        if j == textlen(needle) { found = found + 1 }
+    }
+    if found != count {
+        warn(0, size)
+        fail(f"\nWrong number of matches for {needle}.\n")
+    }
+    0
+}
+
+fn verify() {
+    expect(response(), "\"positionEncoding\":\"utf-16\"", 1)
+    expect(response(), "\"diagnostics\":[]", 1)
+    expect(response(), "\"label\":\"double\"", 1)
+    expect(response(), "fn double(x: inferred)", 1)
+    let definition = response()
+    expect(definition, "/prices.ty\"", 1)
+    expect(definition, "\"line\":3", 2)
+    let edits = response()
+    expect(edits, "/prices.ty\"", 1)
+    expect(edits, "/main.ty\"", 1)
+    expect(edits, "\"newText\":\"twice\"", 3)
+    let errors = response()
+    expect(errors, "textDocument/publishDiagnostics", 1)
+    expect(errors, "/main.ty\"", 1)
+    expect(errors, "This needs Int.", 1)
+    expect(response(), "\"diagnostics\":[]", 1)
+    expect(response(), "\"result\":null", 1)
+    expect(response(), "Rename the imported function", 1)
+    expect(response(), "/prices.ty\"", 1)
+    expect(response(), "Choose a source in this project", 1)
+    expect(response(), "\"result\":null", 1)
+    if readin(0, 1) != 0 { fail("Unexpected trailing reply.\n") }
+    0
+}
+
+fn main() {
+    workspace(8192)
+    match arg(0) {
+        Ok(path) => requests(path)
+        Err(reason) => verify()
+    }
+    quit(0)
+}

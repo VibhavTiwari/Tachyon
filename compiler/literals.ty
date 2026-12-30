@@ -177,7 +177,7 @@ fn record(template) -> Int {
             if not accept(58) { fail("Put ':' between the field name and its value.") }
             if args == 0 { n = literal_value(typ(part)) }
             else {
-                n = literal_value(-1)
+                n = literal_value(generic_context(typ(part),args))
                 generic_match(typ(part),typ(n),args)
             }
             poke(p, local(slot, typ(n)))

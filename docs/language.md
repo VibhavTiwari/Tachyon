@@ -6,7 +6,7 @@ This document specifies how Tachyon reads a source file and evaluates an express
 
 Sources use UTF-8. Names start with an ASCII letter or underscore. Digits are allowed after the first character. Names are case-sensitive. Outside a string, `//` starts a comment that ends with the line. Use double quotes for text.
 
-A program has one entry function, `fn main()`. A directory project selects its entry file in `Tachyon.toml`. Each imported module declares its filename without the extension. A function is private unless it starts with `pub fn`. An explicit import can give the function a local alias. Import cycles fail before code generation. Functions are type-checked even when unreachable. For ordinary functions and local closures, each call supplies the exact types of omitted parameters. A collection supplies its item type and a fold also supplies its accumulator type. Distinct combinations generate separate checked bodies. Mutating a variable cannot change its type. A declaration with an explicit generic parameter list uses the declared type variables. Annotate each generic input that should vary. Unused inputs with no call information and bare inputs on explicit generic declarations retain the legacy Int default. Recursion without a known result defaults to Int on the recursive edge. Specify other recursive results explicitly. A chain that keeps generating fresh specializations is bounded.
+A program has one entry function, `fn main()`. A directory project selects its entry file in `Tachyon.toml`. Each imported module declares its filename without the extension. A function is private unless it starts with `pub fn`. An explicit import can give the function a local alias. Import cycles fail before code generation. Functions are type-checked even when unreachable. For ordinary functions and local closures, each call supplies the exact types of omitted parameters. A collection supplies its item type and a fold also supplies its accumulator type. Distinct combinations generate separate checked bodies. Mutating a variable cannot change its type. An unannotated input on a generic declaration is also inferred independently. When no calls supply an input type, the compiler checks the unused body with Int for that input. A recursive result can get its type from a known branch or annotation. A recursive edge with no usable context defaults to Int. A chain of expanding specializations is bounded.
 
 File constants use `const NAME = value` on a separate line or before a semicolon. Integer initializers can refer to earlier integer constants in that file. They support parentheses, unary minus and checked arithmetic. A compiler error stops a build with an invalid or overflowing initializer, even for an unused name. Boolean and string initializers are literals. A constant reserves its name in that file. Choose unique names that do not collide with fields or local declarations.
 
@@ -40,3 +40,38 @@ A range loop evaluates the start, end and step once, in that order. The default 
 `break` exits the innermost loop. `continue` advances to the next iteration. Map and set traversal preserves insertion order. Replacing a key leaves its original position intact. Removing a key and inserting it again places it last.
 
 The [core language tests](../tests-native/core-language.cases), [collection comparisons](../tests-native/collections) and executable examples exercise these rules in both native build modes.
+
+## Static and dynamic semantics of the checked core
+
+These rules specify the scalar, call and ownership subset. The case files linked below exercise the rules in check mode and in both binary modes. Tensor arithmetic, low-level workspace operations and host effects have separate contracts.
+
+### Static judgements
+
+Write `Γ ⊢ e : T` when the names and types in Γ give expression e a type T. A substitution S maps a type parameter to one type. A parameter without a type gets its own independent slot. No substitution is stored in a running program.
+
+| Construct | Rule |
+| --- | --- |
+| Name | If Γ binds x to an accessible slot of type T, then Γ ⊢ x : T. A moved name or an ended view is inaccessible. |
+| Binding | Check the initializer before adding the new slot. A type annotation constrains the initializer. Reject a Unit initializer, duplicate local name or reassignment of an immutable slot. |
+| Literal | An ordinary whole number has type Int. A truth value has type Bool. A quoted value has type String. A literal collection has a single element type. Without other information an empty list has type List[Int]. |
+| Integer operation | Two Int operands give Int for arithmetic and Bool for comparison. Both operands must type-check even if one is unreachable. Numeric conversions for other scalar types follow the [numeric rules](numeric.md). |
+| Conditional | The condition has type Bool. In value position each branch that can fall through must yield the same result type. A branch that always returns early places no constraint on the other branch's value. |
+| Generic parameter | Matching T against U adds T ↦ U if unbound. A repeated T must agree with the earlier binding. Match compound types recursively, including tuple arity, nominal record identity and tensor dimensions. |
+| Generic call | Match receiver and arguments from left to right. Previously bound variables can supply context for later literals. A complete expected result may fix unresolved result parameters. Reject remaining unknowns. |
+| Application | The specialization key includes explicit substitutions and the exact types of all unannotated inputs. Reuse a matching body or check a fresh one. Reject wrong arity, conflicting annotated results or unbounded specialization. |
+| Return | In `fn f(x: A) -> B`, every reachable return supplies B, including a final expression. Unit is the absence of a value. A result annotation constrains checking and does not perform an unchecked cast. |
+
+For example, matching `f[T](a: T, b: List[T], c)` against `f("A", [], true)` first binds T to String. The list is then checked as List[String]. The last input independently fixes c to Bool. Changing c to an integer requires a different specialization. Changing b to a list of Booleans fails.
+
+### Transitions and failure
+
+An evaluation step changes the current expression, local slots, live owners and observable stream of effects. A result is a value, an early control transfer or a trap. A trap terminates this execution. It cannot be treated as an ordinary Result. Earlier output is observable.
+
+1. Evaluate the receiver and each argument once in source order. A failure stops evaluation before the next argument. Invoke the body only when all inputs are ready.
+2. Select just one conditional arm. For `and`, skip the right operand when the left is false. For `or`, skip it when the left is true.
+3. For Int addition, subtraction, negation and multiplication, compute the mathematical result and trap if it falls outside [−2⁶³, 2⁶³ − 1]. Division truncates toward zero. Division by zero and remainder by zero trap. The quotient of −2⁶³ by −1 traps. Its remainder is zero.
+4. A move transfers the obligation to release the value. A read view cannot escape. A writer excludes other live views. End a used view only at a later statement boundary in its own block. A conflicting subsequent use fails during compilation.
+5. On a normal exit, return, loop exit or propagated error, release owned temporaries and exited slots exactly once, excluding transferred results. Shared buffers remain alive until the final owner releases them. A process trap offers no user cleanup guarantee.
+6. A valid optimization preserves output order, the answer or first trap and ownership obligations. In particular, multiplying by zero cannot discard a failing operand. A constant branch cannot hide an invalid type.
+
+The [inference cases](../tests-native/inference_p4.cases), [ownership cases](../tests-native/ownership_p4.cases), [optimizer cases](../tests-native/vulcan_p4.cases) and [independent integer oracle](../tests-native/differential) provide executable checks. The [proof checker](proofs.md) covers a smaller logic. These tests do not establish a proof of compiler correctness.

@@ -1,4 +1,5 @@
 module main
+from dense import predict
 from dense import initial
 from dense import step_sgd
 type Dual { value: Float64, tangent: Float64 }
@@ -41,33 +42,38 @@ fn activate(v: Float32) -> Float32 {
 
 // Reuse the original CPU model for each epoch. Its unquantised trajectory
 // is separate from the final portable model emitted by the P2 trainer.
-fn full_curve() {
-    var data: List[Float64] = []
+fn samples() {
+    var rows: List[Int] = []
     for i in 0 until 121 {
-        data = data.push(Float64(limited(-10,10)) / 10.0)
-        data = data.push(Float64(limited(-10,10)) / 10.0)
-        data = data.push(Float64(limited(-50,50)) / 10.0)
+        rows = rows.push(limited(-10,10))
+        rows = rows.push(limited(-10,10))
+        rows = rows.push(limited(-50,50))
     }
+    rows
+}
+
+fn full_curve(rows: List[Int]) {
+    var data: List[Float64] = []
+    for item in rows { data = data.push(Float64(item) / 10.0) }
+    var curve: List[Float64] = []
     var w = initial(42)
     for epoch in 0 until 10 {
         for i in 0 until 121 {
             if i % 5 == 0 { continue }
             w = step_sgd(w, data.at(3*i), data.at(3*i+1), data.at(3*i+2), 0.03)
         }
-        for value in w { print(value) }
+        for value in w { curve = curve.push(value) }
     }
-    0
+    curve
 }
 
-fn mixed() {
-    let initial_scale = limited(1, 1048576)
+type Training { weights: List[Float64], retries: Int, scale: Int, updates: Int }
+
+fn mixed(initial_scale, rows: List[Int]) {
     var scale = Float32(initial_scale)
     var data: List[Float32] = []
-    for i in 0 until 121 {
-        data = data.push(half(Float32(limited(-10,10)) / Float32(10)))
-        data = data.push(half(Float32(limited(-10,10)) / Float32(10)))
-        data = data.push(half(Float32(limited(-50,50)) / Float32(10)))
-    }
+    for item in rows { data = data.push(half(Float32(item) / Float32(10))) }
+    var curve: List[Float64] = []
     var state = 42
     var w: List[Float32] = []
     for j in 0 until 6 {
@@ -112,18 +118,91 @@ fn mixed() {
             }
             updates = updates + 1
         }
-        for value in w { print(value) }
+        for value in w { curve = curve.push(Float64(value)) }
     }
-    print(retries)
-    print(Int(scale))
-    print(updates)
+    Training(weights: curve, retries: retries, scale: Int(scale), updates: updates)
+}
+
+fn coefficients(weights: List[Float64], epoch, exported: Bool) {
+    var w: List[Float64] = []
+    for j in 0 until 6 {
+        let x = weights.at(6*epoch+j)
+        if x < -1000.0 or x > 1000.0 { quit(1) }
+        w = w.push(if exported { Float64(Int(x*1000000.0))/1000000.0 } else { x })
+    }
+    w
+}
+
+fn error(rows: List[Int], w: List[Float64], mean: Float64) {
+    var sum = 0.0
+    for i in 0 until 121 step 5 {
+        let y = if w.len() == 0 { mean }
+            else { predict(w,Float64(rows.at(3*i)),Float64(rows.at(3*i+1))) }
+        let d = y - Float64(rows.at(3*i+2))
+        sum = sum+d*d
+    }
+    sum/25.0
+}
+
+fn epochs(rows: List[Int], weights: List[Float64]) {
+    print("[")
+    for i in 0 until 10 {
+        if i > 0 { print(",") }
+        print(error(rows,coefficients(weights,i,false),0.0))
+    }
+    print("]")
+}
+
+fn report(rows: List[Int]) {
+    let full = full_curve(rows)
+    let run = mixed(1048576,rows)
+    let ref = coefficients(full,9,true)
+    let last = coefficients(run.weights,9,false)
+    var sum = 0
+    for i in 0 until 121 { if i%5 != 0 { sum = sum + rows.at(3*i+2) } }
+    let baseline = error(rows,[],Float64(sum)/96.0)
+    let saved = error(rows,ref,0.0)
+    let mse = error(rows,last,0.0)
+    let answer = predict(last,2.0,3.0)
+    let expected = predict(ref,2.0,3.0)
+    let delta = answer-expected
+    if run.updates != 960 or run.retries <= 0 or run.retries > 20 or run.scale != shr(1048576,run.retries) or
+        saved >= baseline or error(rows,coefficients(full,9,false),0.0) >= 0.001 or
+        mse >= 0.001 or mse >= baseline or delta <= -0.02 or delta >= 0.02 { quit(1) }
+    print("\"float64\":{\"mse\":")
+    print(saved)
+    print(",\"baseline\":")
+    print(baseline)
+    print(",\"prediction\":")
+    print(expected)
+    print(",\"epochs\":")
+    epochs(rows,full)
+    print("},\"mixedCpu\":{\"mse\":")
+    print(mse)
+    print(",\"prediction\":")
+    print(answer)
+    print(",\"epochs\":")
+    epochs(rows,run.weights)
+    print(",\"retries\":")
+    print(run.retries)
+    print(",\"scale\":")
+    print(run.scale)
+    print(",\"updates\":")
+    print(run.updates)
+    print("},\"float64LogicalBytes\":2952,\"mixedLogicalBytes\":750")
     0
 }
 
 fn main() {
     let op = input()
-    if op == "train" { mixed() }
-    else if op == "curve" { full_curve() }
+    if op == "train" {
+        let run = mixed(limited(1,1048576),samples())
+        for value in run.weights { print(Float32(value)) }
+        print(run.retries)
+        print(run.scale)
+        print(run.updates)
+    } else if op == "report" { report(samples()) }
+    else if op == "curve" { for value in full_curve(samples()) { print(value) } }
     else { matrix(op) }
     quit(0)
 }

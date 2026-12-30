@@ -14,16 +14,9 @@ fn main() { calculate(1) }
 PROGRAM
 
 mode=production
+./bin/tachyon tools/workloads.ty --production -o "$work/generate"
 for functions in 8 1024; do
-    awk -v count="$functions" 'BEGIN {
-        print "module arithmetic"
-        for(i=1;i<=count;i++) print "fn step"i"(n) { n + "i" }"
-        print "pub fn calculate(n) {"
-        print "    var sum = 0"
-        for(i=1;i<=count;i++) print "    sum = sum + step"i"(n)"
-        print "    sum"
-        print "}"
-    }' >"$work/app/src/arithmetic.ty"
+    printf 'workers\n%d\n' "$functions" | "$work/generate" >"$work/app/src/arithmetic.ty"
     ./bin/tachyon "$work/app" --production -o "$work/ref"
     [ "$("$work/ref")" = "$((functions*(functions+3)/2))" ] || fail "Incorrect reference total."
     for jobs in 1 4; do

@@ -23,8 +23,7 @@ make_dir() {
 case "$cmd" in
     lsp)
         [ "$#" = 1 ] || usage 'lsp PROJECT'
-        command -v perl >/dev/null || fail "The editor server needs Perl with JSON::PP."
-        exec perl "$here/dev-lsp" "$tachyon" "$(absolute "$1")" ;;
+        exec "$here/dev-lsp" "$tachyon" "$(absolute "$1")" ;;
     new)
         [ "$#" = 1 ] || usage 'new NEW_DIRECTORY'
         project=$(absolute "$1")
@@ -56,12 +55,16 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 work=$(CDPATH= cd "$work" && pwd -P)
+case "$cmd" in
+    history) ;;
+    *) "$tachyon" "$here/dev-tools.ty" --production -o "$work/tools" ;;
+esac
 valid_module() {
     case "$1" in ''|[0-9]*|*[!A-Za-z_0-9]*) fail "Choose a module name like prices." ;; esac
 }
 format_one() {
     check_file "$1"
-    awk -f "$here/dev-format.awk" <"$1" >"$work/fmt"
+    "$work/tools" fmt "$1" >"$work/fmt"
     if cmp -s "$1" "$work/fmt"; then return; fi
     if [ "$check" = yes ]; then echo "$1 needs formatting." >&2; return 1; fi
     stage=$(mktemp -d "${1%/*}/.tachyon-fmt.XXXXXXXX")
@@ -73,13 +76,14 @@ format_one() {
 }
 check_id() {
     valid_module "$1"
-    printf '%s\n' "$2" | awk 'NR!=1 || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ { exit 1 }' ||
+    "$work/tools" version "$2" ||
         fail "Pin $1 to one exact version, for example 1.0.0."
 }
 digest() {
     # Hash bytes through stdin. Never parse a path from an untrusted sums file.
     "$here/digest" <"$1" >"$work/hash"
-    awk 'NR==1 { print $1 }' "$work/hash"
+    read -r hash_value rest <"$work/hash"
+    printf '%s\n' "$hash_value"
 }
 # Only regular source files and an optional exact dependency list are part of
 # a package. Hash the sorted file names as well as their content digests.
@@ -112,12 +116,7 @@ copy_pkg() (
 read_deps() {
     if [ -e "$1/dependencies.txt" ] || [ -L "$1/dependencies.txt" ]; then
         check_file "$1/dependencies.txt"
-        awk '
-        /^[[:space:]]*(#.*)?$/ { next }
-        NF!=2 || $1 !~ /^[a-zA-Z_][a-zA-Z0-9_]*$/ || $2 !~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ || seen[$1]++ {
-            print "Use one exact version per dependency. Check line " NR " of " FILENAME "." >"/dev/stderr"; exit 1
-        }
-        { print $1, $2 }' "$1/dependencies.txt" >>"$work/queue"
+        "$work/tools" deps "$1/dependencies.txt" >>"$work/queue"
     fi
 }
 index_source() {
@@ -146,8 +145,7 @@ resolve() {
         make_dir "$cache"
     else
         check_file "$project/Tachyon.lock"
-        awk 'NF != 3 || $1 !~ /^[a-zA-Z_][a-zA-Z0-9_]*$/ || length($3)!=64 || $3 !~ /^[a-f0-9]+$/ || seen[$1]++ { exit 1 }' "$project/Tachyon.lock" ||
-            fail "Invalid Tachyon.lock. Run resolve again."
+        "$work/tools" lock "$project/Tachyon.lock" >"$work/input-lock"
     fi
     # Append transitive dependencies to a private work list. A repeated
     # package must resolve to exactly the same version everywhere.
@@ -181,7 +179,13 @@ resolve() {
                 stage=
             fi
         else
-            sum=$(awk -v n="$name" -v v="$version" '$1==n && $2==v {print $3}' "$project/Tachyon.lock")
+            sum=
+            while read -r package_name package_version package_hash; do
+                if [ "$name" = "$package_name" ] && [ "$version" = "$package_version" ]; then
+                    sum=$package_hash
+                    break
+                fi
+            done <"$work/input-lock"
             [ -n "$sum" ] || fail "Missing lock entry for $name $version. Run resolve first."
         fi
         check_dir "$cache"
@@ -232,14 +236,10 @@ documentation() {
     for file in "$project"/src/*.ty; do
         leaf=${file##*/}
         mod=${leaf%.ty}
-        : >"$work/imports"
-        : >"$work/calls"
         require=0
         if [ "$cmd" = publish ]; then require=1; fi
-        IMPORTS=$work/imports CALLS=$work/calls DOCS=$work/docs awk -v module="$mod" -v required="$require" \
-            -f "$here/dev-doc.awk" "$file"
-        if [ -s "$work/imports" ]; then
-            cat "$work/imports" "$work/calls" >"$work/example/src/docEntry.ty"
+        "$work/tools" doc "$file" "$mod" "$require" "$work/example/src/docEntry.ty" >>"$work/docs"
+        if [ -s "$work/example/src/docEntry.ty" ]; then
             "$tachyon" "$work/example" --check
         fi
     done
@@ -261,7 +261,7 @@ case "$cmd" in
         [ "$#" = 1 ] || [ "$#" = 2 ] || usage 'doc PROJECT [SEARCH]'
         project=$(absolute "$1")
         documentation
-        SEARCH=${2-} awk 'BEGIN{q=tolower(ENVIRON["SEARCH"])} /^    /{if(show)print;next} {show=index(tolower($0),q); if(show) print}' "$work/docs" ;;
+        "$work/tools" search "$work/docs" "${2-}" ;;
     publish)
         [ "$#" = 4 ] || usage 'publish LIBRARY NAME VERSION REGISTRY'
         project=$(absolute "$1")
@@ -322,12 +322,7 @@ case "$cmd" in
             exit
         fi
         cat "$work/error" >&2
-        awk '
-            /This needs Int\./{ print "Try a whole number such as 1 here. Use 0 for zero." }
-            /This needs Bool\./{ print "Use true or false here, or write a comparison such as value > 0." }
-            /This needs String\./{ print "Give this step text such as \"hello\"." }
-            /isn.t defined here/ && !/Did you mean/{ print "For example, give count a value with let count = 0 before using it." }
-        ' "$work/error" >&2
+        "$work/tools" explain "$work/error" >&2
         exit 1 ;;
     native-check|native-call)
         if [ "$cmd" = native-check ]; then
@@ -339,16 +334,14 @@ case "$cmd" in
         check_file "$2"
         cat <"$1" >"$work/expected"
         cat <"$2" >"$work/provided"
-        for f in "$work/expected" "$work/provided"; do
-            awk -f "$here/dev-abi.awk" <"$f"
-        done
+        "$work/tools" abi "$work/expected" >"$work/sizes"
+        "$work/tools" abi "$work/provided" >/dev/null
         cmp -s "$work/expected" "$work/provided" || fail "Native layouts differ. Supply an adapter with the expected layout."
         if [ "$cmd" = native-check ]; then echo "Interface declarations match."; exit; fi
         adapter=$(absolute "$3")
         check_file "$adapter"
         [ -x "$adapter" ] || fail "Choose an executable adapter."
-        request=$(awk '$1=="input"{print $2}' "$work/expected")
-        response=$(awk '$1=="output"{print $2}' "$work/expected")
+        read -r request response <"$work/sizes"
         dd bs=1 count=$((request+1)) of="$work/request" 2>"$work/read-log"
         [ "$(wc -c <"$work/request")" -eq "$request" ] || fail "Wrong request size. Supply exactly $request bytes."
         (ulimit -f 256; exec "$adapter") <"$work/request" >"$work/response" || fail "The native adapter failed."

@@ -7,7 +7,7 @@ case "$#:${1-}" in
     *) echo "Usage: tools/test-linux [--check]" >&2; exit 2 ;;
 esac
 ./tools/test-x86 --check
-for program in git awk cmp diff mktemp tar sha256sum; do
+for program in git cmp diff mktemp tar sha256sum; do
     command -v "$program" >/dev/null || { echo "Missing $program." >&2; exit 1; }
 done
 if [ "${1-}" = --check ]; then exit 0; fi
@@ -27,12 +27,18 @@ echo "Native test host: $(uname -srm)"
 ./tests-native/files
 ./tests-native/orders
 ./tests-native/dev
+./bin/tachyon test tools/dev-tools.ty --dev
+./bin/tachyon test tools/dev-tools.ty --production
 ./tests-native/hosts
 ./examples/mobile/check
 ./tests-native/inference
+./bin/tachyon test tools/evidence.ty --dev
+./bin/tachyon test tools/evidence.ty --production
 ./tests-native/stability
 ./tools/upgrade-check .
 ./experimental/tasks/test
+./bin/tachyon test experimental/actors --dev
+./bin/tachyon test experimental/actors --production
 ./tests-native/soak-mac
 ./tests-native/soak
 echo 'Actor and worker integration passed.'

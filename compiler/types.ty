@@ -62,8 +62,38 @@ fn type_descriptor(k, a, b, id) {
     t
 }
 
+// Word 155 holds a lazy per-compilation index. Hash only immutable
+// structure. Field lists are filled later, so a generic record is keyed
+// by its template and type arguments. Collisions use exact comparison.
+fn type_bucket(k,a,b) {
+    if mem(155) == 0 { poke(155,alloc(1024)) }
+    var h = k
+    var parts = 0
+    if k == 30 { parts = a }
+    else {
+        h = band(h*33+a,1023)
+        if k == 27 or k == 31 { parts = b }
+        else { h = band(h*33+b,1023) }
+    }
+    while parts != 0 {
+        let v = if k == 27 { mem(parts+1) } else { typ(parts) }
+        h = band(h*33+band(v,1023),1023)
+        parts = mem(parts+5)
+    }
+    mem(155)+h
+}
+
+fn type_index(bucket,t) {
+    let entry = alloc(2)
+    poke(entry,t)
+    poke(entry+1,mem(bucket))
+    poke(bucket,entry)
+}
+
 fn type2(k, a, b) {
-    var t = mem(10)
+    let bucket = type_bucket(k,a,b)
+    var entry = mem(bucket)
+    var t = mem(entry)
     while t != 0 {
         if kind(t) == k {
             let x = mem(t + 1)
@@ -72,11 +102,13 @@ fn type2(k, a, b) {
             if k == 27 and x == a and equalshape(y, b) { break }
             if k == 30 and y == b and type_same_tuple(x, a) { break }
         }
-        t = mem(t + 3)
+        entry = mem(entry+1)
+        t = mem(entry)
     }
     if t == 0 {
         let first = if k == 30 { type_tuple_copy(a) } else { a }
         t = type_descriptor(k, first, b, 0)
+        type_index(bucket,t)
     }
     t
 }

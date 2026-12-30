@@ -7,6 +7,10 @@ w=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-aggregate.XXXXXXXX")
 trap 'rm -rf "$w"' EXIT
 trap 'exit 1' INT TERM HUP
 ./generate "$blocks" >"$w/input"
+for bad in 0 0001 10001 -1 '2x'; do
+    if ./generate "$bad" >"$w/invalid" 2>"$w/log"; then exit 1; fi
+    [ ! -s "$w/invalid" ]
+done
 printf 'group,count,total\n10,%s,%s\n20,%s,%s\n' "$((32768*blocks))" "$((81920*blocks))" "$((16384*blocks))" "$((180224*blocks))" >"$w/want"
 if [ "$blocks" = 192 ]; then
     [ "$(uname -s)" = Linux ] || { echo 'The memory cap requires Linux.' >&2; exit 2; }
@@ -14,10 +18,11 @@ if [ "$blocks" = 192 ]; then
 fi
 run() (
     if [ "$blocks" = 192 ]; then ulimit -v 32768; fi
-    ./aggregate "$w/worker" "$@"
+    ./aggregate --codec "$w/columns" "$w/worker" "$@"
 )
 for mode in --dev --production; do
     ../../bin/tachyon worker.ty "$mode" -o "$w/worker"
+    ../../bin/tachyon columns.ty "$mode" -o "$w/columns"
     run keys.csv "$w/input" 1 >"$w/one"
     cmp "$w/want" "$w/one"
     run keys.csv "$w/input" 3 --interrupt >"$w/three" 2>"$w/log" || { cat "$w/log" >&2; exit 1; }
@@ -43,19 +48,44 @@ exec "$STATE/worker"
 SH
         chmod 700 "$w/fixture/ssh"
         rmdir "$w/retry" 2>/dev/null || :
-        PATH="$w/fixture:$PATH" STATE="$w" ./aggregate - keys.csv "$w/input" east west south >"$w/remote" 2>"$w/transport"
+        PATH="$w/fixture:$PATH" STATE="$w" ./aggregate --codec "$w/columns" - keys.csv "$w/input" east west south >"$w/remote" 2>"$w/transport"
         grep -q 'Retrying shard 2' "$w/transport"
         cmp "$w/one" "$w/remote"
         cat "$w/input" | run keys.csv - 3 >"$w/from-stdin"
         cmp "$w/one" "$w/from-stdin"
+        for hosts in 'east east south' 'east west -other' 'east west north:22'; do
+            if PATH="$w/fixture:$PATH" STATE="$w" ./aggregate --codec "$w/columns" - keys.csv "$w/input" $hosts >"$w/partial" 2>"$w/log"; then exit 1; fi
+            [ ! -s "$w/partial" ]
+        done
+        # A successful process with missing rows or extra bytes is a failure.
+        for bytes in 4103 4104 4105; do
+            printf '#!/bin/sh\ndd if=/dev/zero bs=%d count=1 2>/dev/null\n' "$bytes" >"$w/invalid-worker"
+            chmod 700 "$w/invalid-worker"
+            if ./aggregate --codec "$w/columns" "$w/invalid-worker" keys.csv "$w/input" 3 >"$w/partial" 2>"$w/log"; then exit 1; fi
+            [ ! -s "$w/partial" ]
+        done
+        # Exercise the real watchdog with a short test clock. A stalled
+        # command must be killed even if it ignores ordinary termination.
+        mkdir -p "$w/clock"
+        printf '#!/bin/sh\n[ "$1" = 120 ] || exit 3\nexec /bin/sleep 0.05\n' >"$w/clock/sleep"
+        printf '#!/bin/sh\ntrap "" TERM\nexec /bin/sleep 2\n' >"$w/late"
+        chmod 700 "$w/late" "$w/clock/sleep"
+        if PATH="$w/clock:$PATH" ./aggregate --codec "$w/columns" "$w/late" keys.csv "$w/input" 1 >"$w/partial" 2>"$w/log"; then exit 1; fi
+        [ ! -s "$w/partial" ]
+        grep -q 'Retrying shard 0' "$w/log"
+        grep -q 'Shard 0 failed twice' "$w/log"
     fi
     printf 'TYC1' >"$w/truncated"
     cp keys.csv "$w/keys"
     echo '1,30' >>"$w/keys"
-    perl -e 'print "TYC1",pack("q<*",1,256,7,0)' >"$w/bad"
-    for bad in truncated bad; do
-        if run keys.csv "$w/$bad" 1 >"$w/partial" 2>"$w/log"; then exit 1; fi
-        [ ! -s "$w/partial" ]
+    # One row with key 256 and amount 7, followed by the zero terminator.
+    printf 'TYC1\001\0\0\0\0\0\0\0\0\001\0\0\0\0\0\0\007\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' >"$w/bad"
+    printf 'TYC1\0\0\0\0\0\0\0\0x' >"$w/trailing"
+    for bad in truncated bad trailing; do
+        for count in 1 3; do
+            if run keys.csv "$w/$bad" "$count" >"$w/partial" 2>"$w/log"; then exit 1; fi
+            [ ! -s "$w/partial" ]
+        done
     done
     if run "$w/keys" "$w/input" 3 >"$w/partial" 2>"$w/log"; then exit 1; fi
     [ ! -s "$w/partial" ]

@@ -13,7 +13,7 @@ mkdir "$HOME"
 source_file="$work/test program.ty"
 code() {
     cat >"$source_file" <<END
-fn scale(x) { $1 }
+fn scale(x) { var value = x; $1 }
 fn banner() {
     let pair = ("answer", [2, 3])
     print(pair[0])
@@ -29,7 +29,7 @@ compare() {
     "$tachyon" "$source_file" --stats --production --incremental "$@" -o "$work/result" 2>"$work/stats"
     cmp "$work/result" "$work/clean"
 }
-code 'x * 2'
+code 'value * 2'
 clean
 compare
 grep -q '0 functions loaded' "$work/stats"
@@ -43,7 +43,7 @@ set -- "$cache"/*.cache
 [ "$#" = 1 ] && [ -f "$1" ]
 cp "$1" "$work/old.cache"
 cp "$work/result" "$work/old.output"
-code 'x * 4'
+code 'value * 4'
 clean
 compare
 if cmp -s "$work/old.output" "$work/result"; then
@@ -55,11 +55,11 @@ compare
 grep -q '2 functions loaded' "$work/stats"
 # Grow a function ahead of callers with text references and a field table.
 # The other two functions must be reused and relocated.
-code 'x * 2 + 3'
+code 'value * 2 + 3'
 clean
 compare
 grep -q '2 functions loaded' "$work/stats"
-code 'x * 2 + 1000000000'
+code 'value * 2 + 1000000000'
 clean
 compare --jobs 3
 grep -q '3 functions loaded' "$work/stats"
@@ -84,7 +84,7 @@ if "$tachyon" "$source_file" --production --stats --jobs 3 -o "$work/result" 2>"
 fi
 grep -q 'missing' "$work/error"
 cmp "$work/clean" "$work/result"
-code 'x * 2 + 1000000000'
+code 'value * 2 + 1000000000'
 compare
 grep -q 'identical compiler input' "$work/stats"
 
@@ -93,6 +93,14 @@ for target in macos-arm64 linux-x86_64; do
     "$tachyon" "$source_file" --dev --target "$target" -o "$work/clean"
     "$tachyon" "$source_file" --dev --target "$target" --jobs 3 -o "$work/result"
     cmp "$work/clean" "$work/result"
+done
+# An edit to an inlined body has to invalidate the caller even when
+# neither its source text nor the callee's signature changes.
+for delta in 1 2; do
+    printf 'fn price(x) { x * 3 + %s }\nfn main() { price(7) }\n' "$delta" >"$source_file"
+    clean
+    compare
+    [ "$("$work/result")" = "$((21+delta))" ]
 done
 # An unsafe cache path always falls back to a clean compile.
 mv "$cache" "$work/private"

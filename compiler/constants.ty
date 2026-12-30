@@ -6,7 +6,7 @@ fn const_find(table,id) {
     row
 }
 
-fn const_math(a,b,op) {
+fn int_overflow(a,b,op) -> Bool {
     let lo = -9223372036854775808
     let hi = 9223372036854775807
     var overflowed = false
@@ -20,15 +20,23 @@ fn const_math(a,b,op) {
             overflowed = if a > 0 { b < lo/a } else { a < hi/b }
         }
     } else {
-        if b == 0 { fail("This constant divides by zero. Use a nonzero divisor.") }
         overflowed = a == lo and b == -1 and op == 47
     }
-    if overflowed { fail("This constant exceeds the Int range. Use a smaller value.") }
+    overflowed
+}
+
+fn const_math(a,b,op) {
+    if (op == 47 or op == 37) and b == 0 { fail("This constant divides by zero. Use a nonzero divisor.") }
+    if int_overflow(a,b,op) { fail("This constant exceeds the Int range. Use a smaller value.") }
+    int_evaluate(a,b,op)
+}
+
+fn int_evaluate(a,b,op) {
     if op == 43 { a+b }
     else if op == 45 { a-b }
     else if op == 42 { a*b }
     else if op == 47 { a/b }
-    else if a == lo and b == -1 { 0 }
+    else if a == -9223372036854775808 and b == -1 { 0 }
     else { a%b }
 }
 

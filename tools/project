@@ -38,17 +38,17 @@ elif [ -f "$project" ]; then
 else
     manifest=$project/Tachyon.toml
     check_source "$manifest"
-    entry=$(awk '
-        /^[[:space:]]*(#.*)?$/ {next}
-        /^[[:space:]]*entry[[:space:]]*=[[:space:]]*"[a-zA-Z_][a-zA-Z0-9_]*"[[:space:]]*$/ {
-            if (++seen != 1) exit 1
-            split($0, names, "\"")
-            print names[2]
-            next
-        }
-        {exit 1}
-        END {if (seen != 1) exit 1}
-    ' <"$manifest") || fail "Set the entry once in $manifest, for example entry = \"main\"."
+    entry=$(sed -n '
+        /^[[:space:]]*\(#.*\)\{0,1\}$/d
+        s/^[[:space:]]*entry[[:space:]]*=[[:space:]]*"\([a-zA-Z_][a-zA-Z0-9_]*\)"[[:space:]]*$/\1/
+        t valid
+        s/.*/!/
+        :valid
+        p
+    ' <"$manifest")
+    case "$entry" in
+        ''|*[!a-zA-Z0-9_]*) fail "Set the entry once in $manifest, for example entry = \"main\"." ;;
+    esac
     src=$project/src
     [ -d "$src" ] && [ ! -L "$src" ] || fail "Add a src directory beside $manifest."
     frame "$src/$entry.ty"

@@ -17,21 +17,11 @@ esac
 case "$dest" in /*) ;; *) dest=$PWD/$dest ;; esac
 mkdir "$dest"
 cd "$(dirname "$0")/.."
+./bin/tachyon tools/workloads.ty --production -o "$dest/generator"
 generate() {
-    awk -v n="$1" -v delta="$2" -v ty="$3.ty" -v rt="$3.rt" '
-        BEGIN {
-            print "#![dialect(Rust)]" >rt
-            print "fn base(n) { n + " delta " }" >ty
-            print "fn base(n: i64) -> i64 { n + " delta " }" >rt
-            for(i=0;i<n;i++) {
-                prev=(i ? "step"(i-1) : "base")
-                printf "fn step%d(n) { %s(n) + %d }\n",i,prev,i+1 >ty
-                printf "fn step%d(n: i64) -> i64 { %s(n) + %d }\n",i,prev,i+1 >rt
-            }
-            printf "fn main() { step%d(0) }\n",n-1 >ty
-            printf "fn main() { println!(\"{}\", step%d(0)); }\n",n-1 >rt
-        }
-    '
+    for format in ty rt; do
+        printf '%s\n%d\n%d\n' "$format" "$1" "$2" | "$dest/generator" >"$3.$format"
+    done
 }
 for n in 8 512; do
     for delta in 1 2; do
@@ -42,7 +32,7 @@ for n in 8 512; do
         cmp "$file.out" "$dest/control"
     done
 done
-rm "$dest/control"
+rm "$dest/control" "$dest/generator"
 if [ -z "$driver" ]; then echo 'Tachyon controls passed. No other compiler was timed.'; exit 0; fi
 set --
 . ./tools/bench-common
@@ -79,7 +69,7 @@ for n in 8 512; do
                 "$dir/app" >"$dir/actual"
                 cmp "$dest/$n-$delta.out" "$dir/actual"
                 cat "$work/samples" >>"$work/$n-$mode-$phase"
-                awk -v p="$mode,$n,$i,$phase," '{print p $1 "," $2}' "$work/samples" >>"$dest/raw.csv"
+                sed "s/^/$mode,$n,$i,$phase,/; s/ /,/" "$work/samples" >>"$dest/raw.csv"
                 rm "$dir/app"
             done
             rm -rf "$dir"

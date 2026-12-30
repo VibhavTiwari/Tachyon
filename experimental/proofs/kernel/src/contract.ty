@@ -1,0 +1,350 @@
+module contract
+
+fn maximum() { 9223372036854775807 }
+
+fn read_small(path: String, count: Int) -> Result[List[String], String] {
+    let file = open_file(path)?
+    var lines: List[String] = []
+    var bytes = 0
+    while true {
+        match read_line(file) {
+            Ok(line) => {
+                bytes = bytes + textlen(line) + 1
+                if bytes > 8193 or lines.len() >= count { return Err("Too many bytes or lines.") }
+                for i in 0 until textlen(line) {
+                    let c = textbyte(line, i)
+                    if c != 9 and (c < 32 or c > 126) { return Err("Use plain ASCII text.") }
+                }
+                lines = lines.push(line)
+            }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    if lines.len() != count { return Err(f"Expected {count} lines.") }
+    Ok(lines)
+}
+
+fn lowercase(c: Int) { c >= 97 and c <= 122 }
+fn digit(c: Int) { c >= 48 and c <= 57 }
+
+fn identifier(s: String) -> Bool {
+    if textlen(s) > 31 or not lowercase(textbyte(s, 0)) { return false }
+    for i in 1 until textlen(s) {
+        let c = textbyte(s, i)
+        if not lowercase(c) and not digit(c) and c != 95 { return false }
+    }
+    true
+}
+
+// Decimal constants are nonnegative. Check the next digit before multiplying.
+fn decimal(s: String, message: String) -> Result[Int, String] {
+    let n = textlen(s)
+    if n == 0 or n > 19 or (n > 1 and textbyte(s, 0) == 48) { return Err(message) }
+    var value = 0
+    for i in 0 until n {
+        let c = textbyte(s, i)
+        if not digit(c) { return Err(message) }
+        let d = c - 48
+        if value > (maximum() - d) / 10 { return Err(message) }
+        value = value * 10 + d
+    }
+    Ok(value)
+}
+
+fn offset(words: List[String], i: Int, message: String) -> Result[Int, String] {
+    if words.len() <= i or words.at(i) != "n" { return Err(message) }
+    if words.len() == i + 1 { return Ok(0) }
+    if words.len() != i + 3 { return Err(message) }
+    let c = decimal(words.at(i + 2), message)?
+    if words.at(i + 1) == "+" { return Ok(c) }
+    if words.at(i + 1) == "-" { return Ok(0 - c) }
+    Err(message)
+}
+
+fn parse_slice(lines: List[String], path: String) -> Result[Contract, String] {
+    let header = lines.at(0).trim()
+    let head = header.split("(").at(0).split(" ")
+    let suffix = "(xs: List[Int], n: Int) -> Slice[Int] {"
+    if head.len() != 2 or not identifier(head.at(1)) or header != join_text(["fn ", head.at(1), suffix]) {
+        return Err(concat(path, ":1: expected fn name(xs: List[Int], n: Int) -> Slice[Int] {"))
+    }
+    let name = head.at(1)
+    let requires = lines.at(1).trim()
+    let pre = requires.split(" ")
+    let bad_pre = concat(path, ":2: use requires n >= K and n <= xs.len() or the strict < bound.")
+    if pre.len() != 8 { return Err(bad_pre) }
+    let low = decimal(pre.at(3), bad_pre)?
+    var d = 0
+    if pre.at(6) == "<" { d = 1 } else if pre.at(6) != "<=" { return Err(bad_pre) }
+    let bound = pre.at(6)
+    if requires != f"requires n >= {low} and n {bound} xs.len()" { return Err(bad_pre) }
+    if low > maximum() - d { return Err(concat(path, ":2: no input can satisfy these assumptions.")) }
+
+    let ensures = lines.at(2).trim()
+    let post = ensures.split(" ")
+    let bad_post = concat(path, ":3: expected ensures result.len() == n with an optional constant offset.")
+    if post.len() < 4 or post.at(0) != "ensures" or post.at(1) != "result.len()" or post.at(2) != "==" {
+        return Err(bad_post)
+    }
+    let expected = offset(post, 3, bad_post)?
+
+    let body = lines.at(3).trim()
+    let n = textlen(body)
+    let bad_body = concat(path, ":4: use xs.slice(A, n) with an optional constant offset on n.")
+    if n < 14 or text_slice(body, 0, 9) != "xs.slice(" or textbyte(body, n - 1) != 41 {
+        return Err(bad_body)
+    }
+    let args = text_slice(body, 9, n - 1).split(", ")
+    if args.len() != 2 { return Err(bad_body) }
+    let start = decimal(args.at(0), bad_body)?
+    let delta = offset(args.at(1).split(" "), 0, bad_body)?
+    if lines.at(4).trim() != "}" { return Err(concat(path, ":5: close the function with }.")) }
+    Ok(Contract(name: name, minimum: low, strict: d, start: start, delta: delta,
+        expected: expected, pre: text_slice(requires, 9, textlen(requires)),
+        post: text_slice(ensures, 8, textlen(ensures)), body: body))
+}
+
+fn rule(p: Contract) -> String {
+    if p.body == f"xs.slice({p.start}, n + 0)" { return "add-zero" }
+    "unchanged"
+}
+
+// Generator. Since n >= 0 and literal offsets are >= -MAX there is no low
+// overflow. At the high end the only headroom is the strictness bit.
+fn generate(p: Contract, digest: String) -> Result[String, String] {
+    let m = maximum()
+    let hi = m - p.strict
+    let lo = p.minimum
+    if p.delta > p.strict or p.expected > p.strict {
+        print(f"arithmetic refuted (n={hi} length={m})")
+        print("bounds unknown")
+        print("postcondition unknown")
+        return Err("An offset overflows Int.")
+    }
+    print("arithmetic proved")
+    let first = f"n={lo} length={lo + p.strict}"
+    let stop = lo + p.delta
+    if p.start > stop {
+        print(f"bounds refuted ({first})")
+        print("postcondition unknown")
+        return Err("The first permitted slice ends before it starts.")
+    }
+    print("bounds proved")
+    if p.delta - p.start != p.expected {
+        print(f"postcondition refuted ({first})")
+        return Err("The promised length differs from the slice length.")
+    }
+    print("postcondition proved")
+    let arithmetic = f"arithmetic {stop} {hi + p.delta} {lo + p.expected} {hi + p.expected}\n"
+    let bounds = f"bounds {p.start} {stop - p.start} {p.strict - p.delta}\n"
+    let post = f"postcondition {p.delta - p.start}\nrewrite {rule(p)}\n"
+    Ok(join_text([f"slice-proof-v1 {digest}\n", arithmetic, bounds, post]))
+}
+
+// Independent replay. Reconstruct every line by evaluating the three
+// vertices. Reject an overflowing sum *before* evaluating it. The launcher
+// compares the resulting bytes with the submitted certificate, including LF.
+fn vertices(p: Contract, digest: String) -> Result[String, String] {
+    let m = maximum()
+    let counts = [p.minimum, p.minimum, m - p.strict]
+    let sizes = [p.minimum + p.strict, m, m]
+    var ends: List[Int] = []
+    var lengths: List[Int] = []
+    for i in 0 until 3 {
+        let n = counts.at(i)
+        let length = sizes.at(i)
+        if p.delta > m - n or p.expected > m - n { return Err("Unproved arithmetic.") }
+        let stop = n + p.delta
+        let promised = n + p.expected
+        if p.start > stop or stop > length { return Err("Unproved slice bounds.") }
+        if promised != stop - p.start { return Err("Incorrect result length.") }
+        ends = ends.push(stop)
+        lengths = lengths.push(promised)
+    }
+    var rewrite = "unchanged"
+    if p.body == f"xs.slice({p.start}, n + 0)" {
+        if p.delta != 0 { return Err("Invalid identity rewrite.") }
+        rewrite = "add-zero"
+    }
+    let line2 = f"arithmetic {ends.at(0)} {ends.at(2)} {lengths.at(0)} {lengths.at(2)}"
+    let line3 = f"bounds {p.start} {lengths.at(0)} {m - ends.at(2)}"
+    let line4 = f"postcondition {lengths.at(0) - p.minimum}"
+    Ok([concat("slice-proof-v1 ", digest), line2, line3, line4, concat("rewrite ", rewrite), ""].join("\n"))
+}
+
+pub fn certificate(action: String, path: String, digest: String, out: String, label: String) -> Result[String, String] {
+    if textlen(digest) != 64 { return Err("Invalid source digest.") }
+    for i in 0 until 64 {
+        let c = textbyte(digest, i)
+        if not digit(c) and (c < 97 or c > 102) { return Err("Invalid source digest.") }
+    }
+    let p = parse_slice(read_small(path, 5)?, label)?
+    var content = ""
+    if action == "prove" { content = generate(p, digest)? }
+    else { content = vertices(p, digest)? }
+    let bytes = write_file(out, content)?
+    Ok("")
+}
+
+// A file label enters a string literal in generated code. Permit a small set
+// of ASCII filename characters. A path must never supply a quote or escape.
+fn filename(path: String) -> String {
+    let parts = path.split("/")
+    let name = parts.at(parts.len() - 1)
+    var pieces: List[String] = []
+    for i in 0 until textlen(name) {
+        let c = textbyte(name, i)
+        if lowercase(c) or (c >= 65 and c <= 90) or digit(c) or c == 46 or c == 95 or c == 45 {
+            pieces = pieces.push(text_slice(name, i, i + 1))
+        } else { pieces = pieces.push("_") }
+    }
+    join_text(pieces)
+}
+
+fn signed(s: String) -> Bool {
+    if s == "-9223372036854775808" { return true }
+    var start = 0
+    if textbyte(s, 0) == 45 { start = 1 }
+    match decimal(text_slice(s, start, textlen(s)), "") {
+        Ok(_) => true
+        Err(_) => false
+    }
+}
+
+fn valid_call(lines: List[String], name: String) -> Bool {
+    if lines.at(0) != "fn main() {" or lines.at(2) != "}" { return false }
+    let call = lines.at(1).trim()
+    if textbyte(lines.at(1), textlen(lines.at(1)) - 1) != 41 { return false }
+    let prefix = concat(name, "([")
+    let n = textlen(call)
+    if n <= textlen(prefix) or text_slice(call, 0, textlen(prefix)) != prefix { return false }
+    let params = text_slice(call, textlen(prefix), n - 1).split("], ")
+    if params.len() != 2 or not signed(params.at(1)) { return false }
+    let items = params.at(0).split(",")
+    if items.len() > 256 { return false }
+    for i in 0 until items.len() {
+        let item = items.at(i)
+        var start = 0
+        if i > 0 {
+            while textbyte(item, start) == 32 { start = start + 1 }
+        }
+        if not signed(text_slice(item, start, textlen(item))) { return false }
+    }
+    true
+}
+
+pub fn translate(path: String, caller: String, source_label: String, caller_label: String,
+                 mode: String, out: String) -> Result[String, String] {
+    let p = parse_slice(read_small(path, 5)?, source_label)?
+    let lines = read_small(caller, 3)?
+    if not valid_call(lines, p.name) {
+        return Err(concat(caller_label, ":2: use a single call with 1 to 256 integers and a count."))
+    }
+    let site = filename(caller_label)
+    let definition = filename(source_label)
+    var body = p.body
+    var result = ""
+    if mode == "rewrite" {
+        // A caller bypassing the launcher cannot force an unchecked change.
+        let verified = vertices(p, "")?
+        if rule(p) == "add-zero" {
+            body = f"xs.slice({p.start}, n)"
+            result = "Applied checked add-zero rewrite."
+        }
+    } else if mode != "plain" { return Err("Unknown contract build mode.") }
+    let source = [
+        concat(f"fn {p.name}", "(xs: List[Int], n: Int) -> Slice[Int] {"),
+        concat(f"    if not ({p.pre})", " {"),
+        f"        print(\"{site}:2: {p.name} requires {p.pre}\")",
+        "        quit(1)",
+        "    }",
+        f"    let result = {body}",
+        concat(f"    if not ({p.post})", " {"),
+        f"        print(\"{definition}:4: {p.name} returned a slice that fails {p.post}\")",
+        "        quit(1)",
+        "    }",
+        "    result",
+        "}",
+        "fn main() {",
+        concat("    let answer = ", lines.at(1).trim()),
+        "    print(answer.len())",
+        "    for i in 0 until answer.len() { print(answer.at(i)) }",
+        "    quit(0)",
+        "}",
+        ""
+    ]
+    let bytes = write_file(out, source.join("\n"))?
+    Ok(result)
+}
+
+test "literal and caller boundaries" {
+    assert signed("-9223372036854775808")
+    assert signed("9223372036854775807")
+    assert not signed("9223372036854775808")
+    assert not signed("-9223372036854775809")
+    assert not signed("01")
+    assert not signed("1 + 1")
+    assert filename("d/a\".ty") == "a_.ty"
+    let header = "fn main() {"
+    assert valid_call([header, "  f([-1, 0, 4], 0)", "}"], "f")
+    for call in ["f([], 0)", "f([1], 1) quit(0)", "f([1], 1, 1)", "f([0,,1], 0)", "f([1], -)", "g([1], 1)"] {
+        assert not valid_call([header, call, "}"], "f")
+    }
+}
+
+test "vertex replay rejects arithmetic overflow and impossible slices" {
+    let p = Contract(name: "f", minimum: 0, strict: 0, start: 0, delta: 0,
+                     expected: 0, pre: "", post: "", body: "xs.slice(0, n + 0)")
+    let cases = [Contract(..p, delta: 1), Contract(..p, expected: 1), Contract(..p, start: 1),
+        Contract(..p, delta: -1), Contract(..p, expected: -1), Contract(..p, minimum: 1, delta: -1)]
+    for item in cases {
+        match vertices(item, "") {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+    let hi = maximum()
+    let valid = [p, Contract(..p, strict: 1, delta: 1, expected: 1, body: "xs.slice(0, n + 1)"),
+        Contract(..p, minimum: hi, delta: 0 - hi, expected: 0 - hi, body: ""),
+        Contract(..p, minimum: hi, start: hi, expected: 0 - hi, body: "")]
+    for item in valid {
+        match vertices(item, "") {
+            Ok(_) => { assert true }
+            Err(_) => { assert false }
+        }
+    }
+}
+
+test "vertex decision agrees with 1960 small slice contracts" {
+    // Enumerate concrete inputs independently of the range solver. Add
+    // the high Int endpoint explicitly so positive offsets can overflow.
+    for low in 0 to 3 {
+        for strict in 0 to 1 {
+            let high = maximum() - strict
+            for start in 0 to 4 {
+                for delta in -3 to 3 {
+                    for expected in -3 to 3 {
+                        let p = Contract(name: "f", minimum: low, strict: strict, start: start,
+                            delta: delta, expected: expected, pre: "", post: "", body: "")
+                        var valid = true
+                        if delta > 0 and high > maximum() - delta { valid = false }
+                        if expected > 0 and high > maximum() - expected { valid = false }
+                        for n in low to 6 {
+                            for size in n + strict to 7 {
+                                let stop = n + delta
+                                if stop < start or stop > size or stop - start != n + expected { valid = false }
+                            }
+                        }
+                        match vertices(p, "test") {
+                            Ok(_) => { assert valid }
+                            Err(_) => { assert not valid }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

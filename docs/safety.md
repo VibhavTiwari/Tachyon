@@ -14,7 +14,7 @@ Tachyon uses compiler-generated cleanup and owner counts for shared storage. The
 
 ## Moves and borrows
 
-A [move](syntax.md#move-a-value-or-borrow-it) transfers a name in its declaring block. A read-only alias can coexist with other readers. An [exclusive alias](syntax.md#edit-a-buffer-exclusively) requires a mutable owner and prevents access through the original name. Borrows end with the lexical block and cannot be stored, captured or returned. Earlier copies keep their own valid storage through copy-on-write. These checks cover explicit moves and borrows. Ordinary assignments still share owned values.
+A [move](syntax.md#move-a-value-or-borrow-it) transfers a name in its declaring block. A read-only alias can coexist with other readers. An [exclusive alias](syntax.md#edit-a-buffer-exclusively) requires a mutable owner and prevents access through the original name while active. A used borrow can end after its [last completed statement](ownership.md) in its declaring block. Borrows cannot be stored, captured or returned. Earlier copies keep their own valid storage through copy-on-write. The compiler can transfer cleanup directly when an ordinary declaration is the owner's last use.
 
 [Local closures](syntax.md#remember-a-value-in-a-closure) snapshot their captured values. They cannot escape, capture themselves or capture another closure. Collections and record updates preserve immutable sharing. A record or enum must have at least one finite construction. For example, a node can use `Option[Node]` for its next link. An unconditional `Node` field would require an infinite chain. A cancellation is an explicit early return at the call site. Immediate process termination with `quit` or a fatal runtime trap does not unwind the stack.
 

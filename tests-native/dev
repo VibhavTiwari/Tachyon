@@ -190,53 +190,21 @@ grep -Fxq 'fn main() { [4, 8, 15].at(1) }' err
 echo 'byte 0 1000000' >invalid.spec
 reject edges invalid.spec
 
-# The optional editor server uses only Perl core modules. Clients send
-# complete document updates and receive edits without a disk mutation.
-if command -v perl >/dev/null && perl -MJSON::PP -e 1 >/dev/null 2>&1; then
-    "$ty" new editor >/dev/null
-    cp clean editor/src/prices.ty
-    cp editor/src/main.ty before
-    cd editor
-    perl -MJSON::PP -MCwd=abs_path -e '
-        my $uri="file://".abs_path("src/main.ty");
-        my $p={textDocument=>{uri=>$uri},position=>{line=>1,character=>13},newName=>"twice"};
-        my $id=0;
-        sub frame {
-            my ($method,$params)=@_;
-            my $msg={jsonrpc=>"2.0",method=>$method,params=>$params};
-            $msg->{id}=++$id unless $method=~/did|exit/;
-            my $json=encode_json($msg);
-            print "Content-Length: ",length($json),"\r\n\r\n",$json;
-        }
-        frame("initialize",{});
-        frame("textDocument/didOpen",{textDocument=>{uri=>$uri,text=>"from prices import double\nfn main() { double(7) } // double\n"}});
-        for(qw(completion hover definition rename)){frame("textDocument/$_",$p)}
-        frame("textDocument/didChange",{textDocument=>{uri=>$uri},contentChanges=>[{text=>"from prices import double\nfn main() { let x: Int = false; double(x) }\n"}]});
-        frame("shutdown",{}); frame("exit",{});
-    ' >messages
-    "$ty" lsp . <messages >reply
-    perl -MJSON::PP -e '
-        while(<>){
-            /^Content-Length: (\d+)\r\n/ or die "Bad response frame.\n";
-            my $size=$1;
-            scalar <>;
-            read(ARGV,my $body,$size)==$size or die "Incomplete frame.\n";
-            my $msg=decode_json($body);
-            if($msg->{method}){
-                my $d=$msg->{params}{diagnostics}[0];
-                $diagnostic++ if $d && $d->{message}=~/Int/ && $msg->{params}{uri}=~/main\.ty$/;
-            }else{$result{$msg->{id}}=$msg->{result}}
-        }
-        die "Missing completion.\n" unless grep {$_->{label} eq "double"} @{$result{2}};
-        die "Missing hover.\n" unless $result{3}{contents}{value}=~/x: inferred/;
-        die "Wrong definition.\n" unless $result{4}{uri}=~/prices\.ty$/ && $result{4}{range}{start}{line}==3;
-        my $edits=$result{5}{changes};
-        die "Bad rename.\n" unless keys(%$edits)==2 && (sort map {scalar @$_} values %$edits)[1]==2;
-        die "Missing diagnostic.\n" unless $diagnostic==1;
-    ' reply
-    cmp src/main.ty ../before
-    cd ..
-else
-    echo "Skipping optional editor tests. Install Perl with JSON::PP." >&2
-fi
+# A native client sends unsaved text, checks replies and verifies that
+# the server never applies its rename or overwrites the project.
+"$ty" new editor >/dev/null
+cp clean editor/src/prices.ty
+cp editor/src/main.ty before
+"$ty" "$root/tests-native/editor.ty" --production -o client
+./client "$(cd -P editor/src && pwd)/main.ty" >messages
+"$ty" lsp editor <messages >reply
+./client <reply
+cmp editor/src/main.ty before
+printf 'Content-Length: 1\r\nContent-Length: 1\r\n\r\na' | reject lsp editor
+grep -q 'Duplicate Content-Length' err
+printf 'Content-Length: 16777217\r\n\r\n' | reject lsp editor
+grep -q 'Invalid message size' err
+printf 'Content-Length: 4\r\n\r\n{}' | reject lsp editor
+grep -q 'Incomplete message' err
+printf 'Content-Length: 3\r\n\r\n{?}' | reject lsp editor
 echo "Developer commands, package integrity, observer and adapter checks passed."

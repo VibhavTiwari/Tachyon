@@ -1,0 +1,60 @@
+module main
+from logic import replay
+from contract import certificate
+from contract import translate
+from notation import canonical
+from notation import instruction
+
+// Never run user-supplied code while deciding a claim. These are all the
+// terms in this fragment. Source, caller and digest come from one snapshot.
+type Contract {
+    name: String, minimum: Int, strict: Int, start: Int,
+    delta: Int, expected: Int, pre: String, post: String, body: String
+}
+fn verify() -> Result[String, String] {
+    let cmd = arg(0)?
+    if cmd == "prove" or cmd == "check" { return certificate(cmd, arg(1)?, arg(2)?, arg(3)?, arg(4)?) }
+    if cmd == "translate" { return translate(arg(1)?, arg(2)?, arg(3)?, arg(4)?, arg(5)?, arg(6)?) }
+    if cmd != "theorem" { return Err("Expecting a theorem or contract.") }
+    let goal = arg(1)?
+    let expression = canonical(goal)
+    if expression == "" { return Err("Check the statement syntax.") }
+    var total = 0
+    let source = open_file(arg(2)?)?
+    var lines: List[String] = []
+    while true {
+        match read_line(source) {
+            Ok(line) => {
+                total = total + textlen(line) + 1
+                if total > 8193 or lines.len() == 512 or textlen(line) > 530 { return Err("This proof is too large.") }
+                lines = lines.push(instruction(line))
+            }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    let n = replay(expression, lines)
+    if n == -1 { return Err("Check the statement's syntax.") }
+    if n > lines.len() { return Err("Expected one proof of the requested statement with no open assumptions.") }
+    if n > 0 { return Err(f"Check proof step {n}.") }
+    Ok(concat("Verified ", goal))
+}
+
+fn main() {
+    match verify() {
+        Ok(message) => { if message != "" { print(message) } }
+        Err(message) => {
+            let s = concat(message, "\n")
+            workspace(1024)
+            for i in 0 until textlen(s) {
+                setbyte(i % 8192, textbyte(s, i))
+                if i % 8192 == 8191 { warn(0, 8192) }
+            }
+            warn(0, textlen(s) % 8192)
+            quit(1)
+        }
+    }
+    quit(0)
+}

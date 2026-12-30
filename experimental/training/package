@@ -4,6 +4,12 @@ umask 077
 here=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
 ty=$here/../../bin/tachyon
 [ "$#" = 1 ] || { echo 'Supply a new directory.' >&2; exit 2; }
+# Assemble the checker from one shared checksum implementation.
+if [ "$1" = --policy ]; then
+    sed -n '/^fn image_be32(/,/^fn image_segment(/{ /^fn image_segment(/!p; }' "$here/../../compiler/image.ty"
+    cat "$here/batch.ty"
+    exit 0
+fi
 case "$1" in /*) dest=$1 ;; *) dest=$PWD/$1 ;; esac
 mkdir "$dest"
 cp -R "$here/learn" "$here/app" "$dest/"

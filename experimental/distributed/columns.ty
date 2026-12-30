@@ -1,0 +1,147 @@
+// Validate and partition a TYC1 stream, then validate complete worker
+// replies before publishing a single result. Each process reuses one block.
+const LIMIT = 65536
+const REPLY = 513
+
+fn exact(start,bytes) {
+    var done = 0
+    while done < bytes {
+        let n = readin(start+done,bytes-done)
+        if n <= 0 { quit(1) }
+        done = done+n
+    }
+}
+
+fn end_input() {
+    if readin(0,1) != 0 { quit(1) }
+    0
+}
+
+fn decimal(text: String) {
+    if textlen(text) == 0 or textlen(text) > 10 { quit(1) }
+    var n = 0
+    for i in 0 until textlen(text) {
+        let digit = textbyte(text,i)-48
+        if digit < 0 or digit > 9 { quit(1) }
+        n = n*10+digit
+    }
+    if n > 1000000000 { quit(1) }
+    n
+}
+
+fn lookup() {
+    // Reserve the first 256 words for the key-to-group map.
+    var stop = 2048
+    while stop < 6145 {
+        let n = readin(stop,6145-stop)
+        if n < 0 { quit(1) }
+        if n == 0 { break }
+        stop = stop+n
+    }
+    let header = "key,group\n"
+    if stop > 6144 or stop < 2048+textlen(header) { quit(1) }
+    for i in 0 until textlen(header) {
+        if octet(2048+i) != textbyte(header,i) { quit(1) }
+    }
+    for i in 0 until 256 { poke(i,-1) }
+    var p = 2048 + textlen(header)
+    while p < stop {
+        var key = 0
+        for field in 0 to 1 {
+            var value = 0
+            let start = p
+            while p < stop and octet(p) >= 48 and octet(p) <= 57 {
+                if p-start >= 3 { quit(1) }
+                value = value*10 + (octet(p)-48)
+                p = p+1
+            }
+            if p == start or value > 255 { quit(1) }
+            if field == 0 {
+                if p == stop or octet(p) != 44 or mem(value) != -1 { quit(1) }
+                key = value
+            } else {
+                if p < stop and octet(p) != 10 { quit(1) }
+                poke(key,value)
+            }
+            p = p+1
+        }
+    }
+    send(0,2048)
+}
+
+fn partition(jobs, index, path: String) -> Result[Int, String] {
+    if (jobs != 1 and jobs != 3) or index >= jobs { quit(1) }
+    exact(0,4)
+    let header = "TYC1"
+    for i in 0 until 4 {
+        if octet(i) != textbyte(header,i) { quit(1) }
+    }
+    var blocks = 0
+    var total = 0
+    var rows = 0
+    while true {
+        exact(0,8)
+        let count = mem(0)
+        if count == 0 { break }
+        if count < 0 or count > LIMIT or total+count > 1000000000 { quit(1) }
+        exact(8,count*16)
+        if blocks % jobs == index {
+            send(0,8+count*16)
+            rows = rows+count
+        }
+        total = total+count
+        blocks = blocks+1
+    }
+    end_input()
+    poke(0,0)
+    send(0,8)
+    write_file(path,f"{rows}")
+}
+
+fn merge(jobs) -> Result[Int, String] {
+    if jobs != 1 and jobs != 3 { quit(1) }
+    var total = 0
+    for i in 0 until jobs {
+        let rows = decimal(arg(i+2)?)
+        total = total+rows
+        if total > 1000000000 { quit(1) }
+        exact(0,REPLY*8)
+        if mem(512) != rows { quit(1) }
+        var remaining = rows
+        for group in 0 until 256 {
+            let count = mem(group)
+            let amount = mem(group+256)
+            if count < 0 or count > remaining { quit(1) }
+            if amount < -1000000*count or amount > 1000000*count { quit(1) }
+            remaining = remaining-count
+            poke(REPLY+group,mem(REPLY+group)+count)
+            poke(REPLY+256+group,mem(REPLY+256+group)+amount)
+        }
+    }
+    end_input()
+    print("group,count,total")
+    for group in 0 until 256 {
+        let count = mem(REPLY+group)
+        if count != 0 {
+            let amount = mem(REPLY+256+group)
+            print(f"{group},{count},{amount}")
+        }
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int, String] {
+    let command = arg(0)?
+    if command == "lookup" { workspace(769); Ok(lookup()) }
+    else if command == "partition" {
+        workspace(1+LIMIT*2)
+        partition(decimal(arg(1)?),decimal(arg(2)?),arg(3)?)
+    } else if command == "merge" {
+        workspace(REPLY+512)
+        merge(decimal(arg(1)?))
+    } else { Err("command") }
+}
+
+fn main() {
+    match run() { Ok(_) => quit(0), Err(_) => quit(1) }
+}

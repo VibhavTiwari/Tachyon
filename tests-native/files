@@ -14,7 +14,7 @@ cd "$dir"
 
 # Run the guide's program exactly as printed, including argument forwarding
 # through the launcher and its process status on failure.
-awk '/^```tachyon$/ {show=1; next} /^```$/ {show=0} show' "$root/docs/files.md" >count.ty
+sed -n '/^```tachyon$/,/^```$/ { /^```/d; p; }' "$root/docs/files.md" >count.ty
 printf 'first\n\nlast' >'my notes.txt'
 printf '3\n' >count.expected
 

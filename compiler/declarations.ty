@@ -9,7 +9,7 @@ fn binding(id) {
 fn bindname(id, t, mut) {
     if t >= 15 { require_runtime(28) }
     if binding(id) != 0 { namederror(id, "already has a value here. Choose another name.") }
-    let b = alloc(8)
+    let b = alloc(9)
     let slot = freshslot()
     poke(b, mem(4))
     poke(b+1, id)
@@ -48,7 +48,7 @@ fn signature() {
         poke(position,name())
         var t = 1
         if accept(58) { t = readtype() }
-        else if mem(f+44) == 0 { poke(f+48,bor(mem(f+48),shl(1,n))) }
+        else { poke(f+48,bor(mem(f+48),shl(1,n))) }
         if t == 0 { fail("An input needs a value. Choose a type other than Unit.") }
         poke(position+1, t)
         n = n+1

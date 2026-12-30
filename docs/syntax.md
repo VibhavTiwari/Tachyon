@@ -2620,6 +2620,19 @@ false
 
 ## Type inference
 
+### Say what a function returns
+
+```tachyon
+fn square(x: Int) -> Int { x * x }
+fn main() { square(5) }
+```
+
+```text
+25
+```
+
+Read `-> Int` as “returns an integer”. The `x: Int` on the left checks what goes in. The `-> Int` on the right checks what comes out. The final expression supplies the answer. An explicit `return` can finish a function early.
+
 ### Use one function for several types
 
 ```tachyon
@@ -2642,6 +2655,50 @@ true
 ```
 
 The compiler works out each input and result before the program runs. It builds one version for each combination it needs. Calling `square("hello")` fails because text cannot be multiplied. A variable still has one fixed type throughout its life.
+
+### Infer a type from another input
+
+```tachyon
+fn count[T](sample: T, items: List[T], label) {
+    print(label)
+    items.len()
+}
+
+fn empty[T]() -> List[T] { [] }
+
+fn main() {
+    let names: List[String] = empty()
+    print(count("Asha", [], "Names"))
+    count(true, [false, true], 7)
+}
+```
+
+```text
+Names
+0
+7
+2
+```
+
+The first call supplies a name, so `[]` holds strings. The second supplies a Boolean, so every item must be a Boolean. The label can change type independently. In `empty()`, the type of `names` tells the compiler what the empty list will hold. With no such clue use `empty[String]()`.
+
+### Infer a recursive result
+
+```tachyon
+fn even(n) {
+    if n == 0 { true } else { odd(n - 1) }
+}
+fn odd(n) {
+    if n == 0 { false } else { even(n - 1) }
+}
+fn main() { even(8) }
+```
+
+```text
+true
+```
+
+An earlier branch supplies the Boolean result for the recursive call. These two functions expect a nonnegative input. When a recursive call has no usable clue, specify the result with `->`.
 
 ### Infer fields and callback inputs
 
@@ -2692,11 +2749,11 @@ two
 hello
 ```
 
-A call can infer the type from its inputs. Write it explicitly when there is no input to infer it from. Record constructors infer type arguments from the supplied fields. Write them explicitly for a type parameter absent from the fields. A definition can use several type parameters, as in `type Entry[K, V] { key: K, value: V }`. The compiler checks each concrete version before it emits machine code. It checks unused generic bodies with their type parameters left abstract. Generic enums and type constraints are outside this version.
+A call can infer the type from its inputs. Write it explicitly when neither inputs nor the expected result fix it. Record constructors infer type arguments from the supplied fields. Write them explicitly for a type parameter absent from the fields. A definition can use several type parameters, as in `type Entry[K, V] { key: K, value: V }`. The compiler checks each concrete version before it emits machine code. It checks unused generic bodies with their type parameters left abstract. Generic enums and type constraints are outside this version.
 
 ### Move a value or borrow it
 
-A move gives the same storage a new name. Using the old name after the move is an error. A borrow lets you inspect an existing value until the end of the current block. Passing a local list to a `read` parameter leaves its owner count alone.
+A move gives the same storage a new name. Using the old name after the move is an error. A borrow lets you inspect an existing value while its owner stays alive. Passing a local list to a `read` parameter leaves its owner count alone.
 
 ```tachyon
 fn total(read values: List[Int]) { values.sum() }
@@ -2720,6 +2777,26 @@ fn main() {
 Use `move` in the same block that declared the owner. You can move a function input in the outermost block of the function. The compiler rejects a move when the value still has a borrow.
 
 You can pass a borrowed value to another `read` parameter, read a field, or call a supported method such as `len()`, `sum()`, `at()`, `first()`, `last()` or `contains()`. A borrowed name cannot be stored, returned or captured. Bind a temporary input to a name before passing it by reference. Calculate later inputs first if evaluating them could change the owner.
+
+### Finish reading before writing
+
+```tachyon
+fn main() {
+    var values = [1, 2]
+    let view = borrow(values)
+    print(view.sum())
+    let writer = exclusive(values)
+    writer = writer.update(0, 7)
+    values.sum()
+}
+```
+
+```text
+3
+9
+```
+
+The last read finishes before the edit. Trying to use `view` again after the edit fails at compile time. A used borrow can end between statements in its own block. An unused view keeps its lock to the end of the block. See [ownership and last use](ownership.md) for the exact limits.
 
 ### Edit a buffer exclusively
 
@@ -2918,6 +2995,19 @@ The program learns from a small table and tests the weights on rows it did not t
 
 ## Experimental contracts and services
 
+### Replace a running handler
+
+Run `./bin/tachyon run experimental/actors --production`. The example sends values to an actor, a small worker with its own state and inbox. `upgrade(total, 2)?` puts a change in the queue. Earlier messages finish on version 1. Later messages run on version 2 if the state converts safely. `rollback(total)?` switches back while keeping accepted updates. Both handlers ship in this binary. See [native actors](actors.md) for the imports, limits and recovery rules.
+
+### Check a mathematical statement
+
+```sh
+./bin/tachyon theorem '0 + n = n' experimental/proofs/zero-left.proof
+./bin/tachyon theorem '(A -> B) -> (B -> C) -> A -> C' experimental/proofs/compose.proof
+```
+
+The first proof covers every natural number by induction. The second says that if A implies B and B implies C, then A implies C. Here the arrow inside a logical statement means “implies”. The [checker](proofs.md) rejects missing steps and unclosed assumptions. This arithmetic is about natural numbers. Machine integers have bounds.
+
 ### Check a slice
 
 The `.tyc` experiment accepts a single function with two promises. `requires` describes what the caller must supply. `ensures` describes what the function must return. Use the dedicated commands below for this subset. Ordinary `.ty` source uses the core grammar.
@@ -2959,6 +3049,6 @@ Three workers join rows to a group by key and add the matching amounts. Each gro
 
 - [Upgrade a counter](live.md) while it serves requests. Request IDs let a client retry an update safely within the documented history.
 - [Train a tiny transformer](training.md), resume from a checkpoint and try a versioned prediction endpoint.
-- [Compare CPU and accelerator results](accelerators.md). An explicit CPU fallback lets you see which device ran the job.
+- [Check the CPU matrix and training results](accelerators.md). A device request fails unless you explicitly allow CPU fallback.
 
 These tools have separate commands and dependencies. None changes the syntax of an ordinary function.

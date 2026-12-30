@@ -39,19 +39,28 @@ fn main() {
 }
 TY
 for n in 0 1 17 127 512; do
-    awk -v n="$n" 'BEGIN {
-        for(i=0;i<n;i++) {
-            print i*5
-            print (i%3==0 ? -77777 : (i%2==0 ? 7-i : i*5))
-            print (i%3==0 ? "false" : "true")
-            if(i%3!=0) keys[count++]=i*(2*n+1)
-        }
-        print count+0
-        print count+0
-        for(i=0;i<count;i++) print keys[i]
-        for(i=n-1;i>=0 && i>=n-10;i--) sum+=i*5
-        print sum+0
-    }' >"$work/want"
+    {
+        i=0
+        count=0
+        sum=0
+        : >"$work/keys"
+        while [ "$i" -lt "$n" ]; do
+            echo "$((i*5))"
+            if [ $((i%3)) = 0 ]; then
+                printf '%s\n' -77777 false
+            else
+                if [ $((i%2)) = 0 ]; then echo "$((7-i))"; else echo "$((i*5))"; fi
+                echo true
+                echo "$((i*(2*n+1)))" >>"$work/keys"
+                count=$((count+1))
+            fi
+            if [ "$i" -ge "$((n-10))" ]; then sum=$((sum+i*5)); fi
+            i=$((i+1))
+        done
+        printf '%s\n' "$count" "$count"
+        cat "$work/keys"
+        echo "$sum"
+    } >"$work/want"
     for mode in --dev --production; do
         printf '%s\n' "$n" | ./bin/tachyon run "$work/check.ty" "$mode" >"$work/have"
         cmp "$work/want" "$work/have"

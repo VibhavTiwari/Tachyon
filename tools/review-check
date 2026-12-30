@@ -5,12 +5,6 @@ export LC_ALL=C
 [ "$#" = 2 ] || exit 2
 case "$1" in ''|*[!a-f0-9]*) exit 2 ;; esac
 [ "${#1}" = 40 ] || exit 2
-awk -F '\t' -v hash="$1" '
-function bad() { failure=1; exit 1 }
-NF!=4 || $2!=hash || $4!~/[^[:space:]]/ || $4=="none" || seen[$1]++ {bad()}
-$1=="memory-safety" || $1=="wrong-code" {if ($3!="0") bad(); next}
-$1=="soak" {if ($3!~/^[1-9][0-9]*$/ || $3+0<86400) bad(); next}
-$1~/^(macos-arm64|linux-x86_64|api|upgrade|rollback|support|F07)$/ && $3=="passed" {next}
-{bad()}
-END {if (failure || NR!=10) exit 1}
-' <"$2" || { echo "Missing, duplicate or stale review. Resolve all outstanding safety and code generation defects." >&2; exit 1; }
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+"$root/bin/tachyon" run "$root/tools/evidence.ty" --production -- review "$1" "$2" >/dev/null ||
+    { echo "Missing, duplicate or stale review. Resolve all outstanding safety and code generation defects." >&2; exit 1; }

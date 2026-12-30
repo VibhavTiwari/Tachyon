@@ -1,0 +1,55 @@
+// case mixed-specialization pass one\n2\ntrue\n
+fn second[T](a: T, b) { b }
+fn main() {
+    print(second(8, "one"))
+    print(8.second(2))
+    second[Int](8, true)
+}
+
+// case mixed-specialization-wrong-result reject
+fn hidden[T](a: T, b) -> T { b }
+fn main() { print(hidden(1, 2)); hidden(1, true) }
+
+// case mixed-specialization-no-value reject
+fn keep[T](a: T, b) { a }
+fn main() { keep(1, print(1)) }
+
+// case generic-list-context pass 0\n0\n
+fn size[T](v: T, xs: List[T]) { xs.len() }
+fn main() {
+    print(size("word", []))
+    true.size([])
+}
+
+// case generic-result-context pass 0\n
+fn empty[T]() -> List[T] { [] }
+fn main() { let names: List[String] = empty(); names.len() }
+
+// case generic-record-context pass 0\n
+type Entries[T] { example: T, rest: List[T] }
+fn main() { Entries(example: "word", rest: []).rest.len() }
+
+// case generic-multi-context pass 0\n
+fn keys[K,V](key: K, v: V, xs: Map[K,V]) { xs.len() }
+fn main() { keys("one", true, {}) }
+
+// case generic-result-ambiguous reject
+fn empty[T]() -> List[T] { [] }
+fn main() { empty().len() }
+
+// case generic-repeated-numeric-conflict reject
+fn equal[T](a:T,b:T) { a == b }
+fn main() { equal(2, 3.5) }
+
+// case inferred-recursion pass true\nfalse\n
+fn even(n) { if n == 0 { true } else { odd(n - 1) } }
+fn odd(n) { if n == 0 { false } else { even(n - 1) } }
+fn main() { print(even(10)); odd(8) }
+
+// case inferred-recursion-conflict reject
+fn f(n) { if n == 0 { true } else { f(n-1) + 1 } }
+fn main() { f(2) }
+
+// case inferred-recursive-list pass item\n
+fn descend(n) { if n == 0 { ["item"] } else { descend(n - 1) } }
+fn main() { descend(4).first() }

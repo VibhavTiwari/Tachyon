@@ -3,10 +3,12 @@
 ## Compilation
 
 1. The [project loader](../compiler/modules.ty) starts at the entry module. The [lexer](../compiler/lex.ty) splits each imported source into tokens once per build. An import cycle reports the complete path. The compiler reads [declarations](../compiler/declarations.ty) before parsing bodies, so a function can call another function defined later.
-2. The [parser](../compiler/parser.ty) and [type checker](../compiler/types.ty) check every function, including unused ones. An error in an unused function still stops the build.
+2. The [parser](../compiler/parser.ty) and [type checker](../compiler/types.ty) check every function, including unused ones. An error in an unused function still stops the build. A [generic call](../compiler/generic.ty) is specialized using its type arguments and the exact types of any remaining unannotated parameters. The type checker indexes structural types and compares candidate types in full before reusing a descriptor.
 3. In production mode, [Vulcan](../compiler/vulcan.ty) propagates constants, simplifies arithmetic and removes branches with known outcomes. It follows the remaining calls from `main` to decide which functions to emit.
 4. The compiler selects runtime groups for the functions it emits. Programs that use line input share a string ownership strategy across the source file. When all input calls disappear and remaining strings are static, Vulcan can use literal addresses directly and omit the dynamic string runtime.
 5. The [backend](../compiler/lower.ty) emits a fixed set of ARM64 instruction forms. The [linker](../compiler/link.ty) retains [calls and data addresses](../compiler/machine.ty) as symbolic operations until each backend resolves them. For [x86-64](../compiler/x86.ty) and [RISC-V](../compiler/rv.ty), a [second pass](../compiler/translate.ty) converts the forms to native instructions and relocates the references before writing the executable. No translation runs when the program starts.
+
+A direct last use can pass ownership to the next slot, caller or callee. The [ownership pass](../compiler/ownership.ty) cancels a tentative transfer when it sees another use. Shared data remains subject to [deterministic cleanup](ownership.md).
 
 The [bootstrap guide](../bootstrap/README.md) explains how to rebuild the compiler itself.
 

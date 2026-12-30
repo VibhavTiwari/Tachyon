@@ -68,15 +68,19 @@ fn generic_fill(t) -> Int {
 }
 
 fn generic_record(base,args) -> Int {
-    var t = mem(10)
+    let bucket = type_bucket(31,base,args)
+    var entry = mem(bucket)
+    var t = mem(entry)
     while t != 0 {
         if kind(t) == 31 and mem(t+6) == base and type_same_tuple(mem(t+7),args) { break }
-        t = mem(t+3)
+        entry = mem(entry+1)
+        t = mem(entry)
     }
     if t == 0 {
         t = type_descriptor(31,0,0,mem(base+4))
         poke(t+6,base)
         poke(t+7,args)
+        type_index(bucket,t)
     }
     generic_fill(t)
 }
@@ -156,22 +160,69 @@ fn generic_add(f) {
     resolve(f)
 }
 
+// Supply a context for an empty literal or variant only after every
+// formal in its shape is bound. Never construct a type containing a hole.
+fn generic_known(t,args) -> Bool {
+    let k = kind(t)
+    var known = true
+    if k == 33 {
+        let arg = generic_parameter(args,mem(t+4))
+        known = arg != 0 and typ(arg) != 0
+    } else if k >= 20 and k <= 29 {
+        known = generic_known(mem(t+1),args)
+        if k == 26 or k == 29 { known = known and generic_known(mem(t+2),args) }
+    } else if k == 30 or (k == 31 and mem(t+6) != 0) {
+        var part = if k == 30 { mem(t+1) } else { mem(t+7) }
+        while known and part != 0 {
+            known = generic_known(typ(part),args)
+            part = mem(part+5)
+        }
+    }
+    known
+}
+
+fn generic_context(formal,args) {
+    if not generic_known(formal,args) { -1 }
+    else {
+        let t = generic_substitute(formal,args)
+        // Do not insert a numeric conversion for a repeated type variable.
+        if numeric(t) or kind(t) == 27 { -1 } else { t }
+    }
+}
+
+fn generic_bind(base,args,i,t) {
+    if inferred_input(base,i) {
+        if t <= 0 { fail("This input needs a value. A statement like print has no result.") }
+    } else { generic_match(paramtype(base,i),t,args) }
+    0
+}
+
 fn generic_specialize(base,args,values,at) -> Int {
     let point = mem(3)
     poke(3,at)
     if countargs(values) != mem(base+3) { wrongarity(base,countargs(values)) }
     var value = values
     for i in 0 until mem(base+3) {
-        generic_match(paramtype(base,i),typ(value),args)
+        generic_bind(base,args,i,typ(value))
         value = mem(value+5)
     }
+    poke(3,point)
+    generic_target(base,args,values,at)
+}
+
+fn generic_target(base,args,values,at) -> Int {
+    let point = mem(3)
+    poke(3,at)
     var p = args
     while p != 0 {
         if typ(p) == 0 { namederror(mem(p+1),"needs a type. Supply it in square brackets at the call.") }
         p = mem(p+5)
     }
     var f = mem(base+45)
-    while f != 0 and not type_same_tuple(mem(f+47),args) { f = mem(f+46) }
+    while f != 0 {
+        if type_same_tuple(mem(f+47),args) and infer_inputs(base,f,values,false) { break }
+        f = mem(f+46)
+    }
     if f == 0 {
         if mem(148) >= 64 { fail("This call keeps creating new generic types. Reuse a fixed type.") }
         let id = module_private(mem(base+8))
@@ -189,6 +240,7 @@ fn generic_specialize(base,args,values,at) -> Int {
             poke(position,paramname(base,i))
             poke(position+1,generic_substitute(paramtype(base,i),args))
         }
+        infer_inputs(base,f,values,true)
         poke(148,mem(148)+1)
         generic_add(f)
         poke(148,mem(148)-1)
@@ -197,21 +249,33 @@ fn generic_specialize(base,args,values,at) -> Int {
     f
 }
 
-fn generic_call(base,receiver,at) -> Int {
+fn generic_call(base,receiver,at,hint) -> Int {
     let args = generic_arguments(mem(base+44),token() == 91)
     expect(40)
     var head = receiver
     var tail = head
     var count = if receiver == 0 {0} else {1}
+    if count > 0 and mem(base+3) > 0 { generic_bind(base,args,0,typ(receiver)) }
     while token() != 41 {
-        let arg = call_argument(base,count,-1)
+        let context = if count < mem(base+3) and not inferred_input(base,count) {
+            generic_context(paramtype(base,count),args)
+        } else { -1 }
+        let arg = call_argument(base,count,context)
+        if count < mem(base+3) { generic_bind(base,args,count,typ(arg)) }
         count = count+1
         if head == 0 { head = arg } else { linknodes(tail,arg) }
         tail = arg
         if not accept(44) { break }
     }
     expect(41)
-    let f = generic_specialize(base,args,head,at)
+    if count != mem(base+3) { poke(3,at); wrongarity(base,count) }
+    // Result-only variables can be fixed by a complete expected type.
+    // A subsequent field access or operator consumes the result first.
+    let result = mem(base+4)
+    if hint > 0 and result > 0 and not generic_known(result,args) and expression_end() {
+        generic_match(result,hint,args)
+    }
+    let f = generic_target(base,args,head,at)
     checked_call(f,head)
 }
 

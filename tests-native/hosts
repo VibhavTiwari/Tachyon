@@ -15,7 +15,28 @@ for target in linux-x86_64 linux-arm64 windows-x86_64 linux-riscv64 android-arm6
     ./tools/target-kit "$target" "$dest"
     (cd "$dest" && "$root/tools/digest" -c SHA256SUMS >/dev/null)
     case "$target" in
-        windows-x86_64) seed=seed.exe ;;
+        windows-x86_64)
+            seed=seed.exe
+            [ -f "$dest/verify-host.cmd" ]
+            ./bin/tachyon tools/verify-windows.ty --target windows-x86_64 --production -o "$work/verify.exe"
+            cmp "$dest/verify-host.exe" "$work/verify.exe"
+            # Exercise the same checker on this host with actual kit hashes.
+            ./bin/tachyon tools/verify-windows.ty --production -o "$work/verify"
+            {
+                cat "$dest/SHA256SUMS" "$dest/target"
+                cut -c1-64 "$dest/SHA256SUMS" | tr 'a-f' 'A-F' | sed "s/\$/$(printf '\r')/"
+            } >"$work/valid"
+            "$work/verify" <"$work/valid"
+            for edit in '1d' '1s/^/g/' '2s/bounds/other/' '16s/windows/linux/' '17d' '17s/^./Z/' '17y/0123456789ABCDEF/123456789ABCDEF0/' '$d'; do
+                sed "$edit" "$work/valid" >"$work/bad"
+                if "$work/verify" <"$work/bad" >/dev/null; then
+                    echo "Invalid Windows kit passed verification." >&2
+                    exit 1
+                fi
+            done
+            { cat "$work/valid"; echo extra; } >"$work/bad"
+            if "$work/verify" <"$work/bad" >/dev/null; then exit 1; fi
+            ;;
         linux-arm64|linux-x86_64) seed=seed ;;
         *) continue ;;
     esac

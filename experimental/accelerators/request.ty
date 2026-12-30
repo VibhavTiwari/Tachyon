@@ -1,0 +1,150 @@
+// Parse a bounded matrix request. Nothing is sent downstream until shape,
+// keys and every cell have been validated. Storage uses exact thousandths.
+fn peek() { if mem(1) >= mem(2) { -1 } else { octet(mem(1)) } }
+fn consume() { poke(1,mem(1)+1) }
+fn take(c) -> Bool {
+    let yes = peek() == c
+    if yes { consume() }
+    yes
+}
+fn skip() {
+    while peek() == 32 or peek() == 9 or peek() == 10 or peek() == 13 { consume() }
+    0
+}
+fn require(c) { skip(); if not take(c) { quit(1) }; 0 }
+fn digit() -> Bool { peek() >= 48 and peek() <= 57 }
+
+fn cell() {
+    skip()
+    let negative = take(45)
+    if not digit() { quit(1) }
+    var v = 0
+    var places = 3
+    if not take(48) {
+        while digit() {
+            if v > 10000000000000000 { quit(1) }
+            v = v * 10 + peek() - 48
+            consume()
+        }
+    }
+    if take(46) {
+        if not digit() { quit(1) }
+        while digit() {
+            if v > 10000000000000000 or places < -32 { quit(1) }
+            v = v * 10 + peek() - 48
+            places = places - 1
+            consume()
+        }
+    }
+    if take(69) or take(101) {
+        let down = take(45)
+        if not down { take(43) }
+        if not digit() { quit(1) }
+        var exp = 0
+        while digit() {
+            exp = exp * 10 + peek() - 48
+            if exp > 32 { quit(1) }
+            consume()
+        }
+        places = if down { places - exp } else { places + exp }
+    }
+    while places < 0 {
+        if v % 10 != 0 { quit(1) }
+        v = v / 10
+        places = places + 1
+    }
+    while places > 0 {
+        if v > 100000 { quit(1) }
+        v = v * 10
+        places = places - 1
+    }
+    if v > 1000000 { quit(1) }
+    if negative { -v } else { v }
+}
+
+fn dim() {
+    let n = cell()
+    if n < 1000 or n > 64000 or n % 1000 != 0 { quit(1) }
+    n / 1000
+}
+
+fn array() {
+    require(91)
+    var a: List[Int] = []
+    while true {
+        if a.len() >= 4096 { quit(1) }
+        a = a.push(cell())
+        skip()
+        if take(93) { break }
+        require(44)
+    }
+    a
+}
+
+fn key() {
+    require(34)
+    let start = mem(1)
+    while peek() >= 97 and peek() <= 122 { consume() }
+    let n = mem(1) - start
+    if not take(34) { quit(1) }
+    let names = ["rows","inner","cols","a","b"]
+    for i in 0 until names.len() {
+        let s = names.at(i)
+        if n != textlen(s) { continue }
+        var match_key = true
+        for j in 0 until n { if octet(start+j) != textbyte(s,j) { match_key = false } }
+        if match_key { return i }
+    }
+    quit(1)
+    0
+}
+
+fn request(op: String) {
+    workspace(16392)
+    var end = 32
+    while true {
+        let n = readin(end,131105-end)
+        if n == 0 { break }
+        if n < 0 or end+n > 131104 { quit(1) }
+        end = end+n
+    }
+    poke(1,32)
+    poke(2,end)
+    require(123)
+    var seen = 0
+    var rows = 0
+    var inner = 0
+    var cols = 0
+    var a: List[Int] = []
+    var b: List[Int] = []
+    while true {
+        let k = key()
+        let flag = shl(1,k)
+        if band(seen,flag) != 0 { quit(1) }
+        seen = bor(seen,flag)
+        require(58)
+        if k == 0 { rows = dim() }
+        else if k == 1 { inner = dim() }
+        else if k == 2 { cols = dim() }
+        else if k == 3 { a = array() }
+        else { b = array() }
+        skip()
+        if take(125) { break }
+        require(44)
+    }
+    skip()
+    if peek() != -1 or a.len() != rows*inner { quit(1) }
+    if op == "matmul" {
+        if seen != 31 or b.len() != inner*cols { quit(1) }
+    } else if seen != 11 or (op != "relu" and op != "transpose") { quit(1) }
+    print(op)
+    print(rows)
+    print(inner)
+    for v in a { print(v) }
+    if op == "matmul" { print(cols); for v in b { print(v) } }
+    quit(0)
+}
+
+fn main() {
+    match arg(0) { Ok(op) => request(op), Err(problem) => quit(1) }
+}

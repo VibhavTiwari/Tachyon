@@ -110,19 +110,24 @@ fn cg_owner(slot) {
 
 // Generate cleanup without changing the compiler's lexical state. Early
 // exits need cleanup but subsequent code can also be reached by other paths.
-fn cg_release(stop, preserve) {
+fn cg_release_except(stop, preserve, moved) {
     var cell = mem(103)
+    if cell != stop and mem(cell) == moved { cell = mem(cell+1) }
     if cell != stop {
         if preserve != 0 { cg_move(24, 0) }
         while cell != stop {
-            cg_load(0, 31, mem(cell))
-            cg_call_native(rt("rt_drop"))
+            if mem(cell) != moved {
+                cg_load(0, 31, mem(cell))
+                cg_call_native(rt("rt_drop"))
+            }
             cell = mem(cell + 1)
         }
         if preserve != 0 { cg_move(0, 24) }
     }
     0
 }
+
+fn cg_release(stop, preserve) { cg_release_except(stop,preserve,-1) }
 
 fn cg_close(stop) {
     cg_release(stop, 1)
@@ -352,12 +357,13 @@ fn cg_update(slot, flag, target, borrowed: Bool) {
     if borrowed { done } else { cg_end(done); 0 }
 }
 
-fn cg_call(n, free, tail, update) {
+fn cg_call(n, free, tail, update, stop) {
     let native = mem(n) == 13
     let target = if native { native_target(mem(n + 1)) } else { mem(n + 1) }
     let again = not native and tail != 0 and target == mem(101) and mem(target+43) == 0
-    let marker = mem(103)
     let first = mem(n + 2)
+    let taken = if stop != -1 and not native and mem(target+43) == 0 { cg_take_inputs(first,stop) } else { 0 }
+    let marker = mem(103)
     var arg = first
     var count = 0
     var staged = 0
@@ -382,7 +388,8 @@ fn cg_call(n, free, tail, update) {
     arg = first
     var i = 0
     while i < staged {
-        cg_expr(arg, free + i, 0)
+        if taken != 0 and band(taken,shl(1,i)) != 0 { cg_direct(arg,0) }
+        else { cg_expr(arg, free + i, 0) }
         if transfer and i + 1 == count {
             cg_save(0, i)
         } else if staged != 1 or again or cg_owned(arg) {
@@ -532,7 +539,7 @@ fn cg_bind(slot, rhs, replacing, free) {
     }
     var skip = 0
     if reuse {
-        skip = cg_call(rhs, free, 0, slot)
+        skip = cg_call(rhs, free, 0, slot, -1)
     } else {
         cg_expr(rhs, free, 0)
     }
@@ -558,14 +565,19 @@ fn cg_discard(n, free) {
 }
 
 fn cg_block(n, free, tail) {
-    let marker = mem(103)
+    // The outermost block owns the function inputs as well as its locals.
+    let marker = if n == mem(mem(101)+1) { 0 } else { mem(103) }
     let unit = mem(n + 6) == 0
     var child = mem(n + 1)
     while child != 0 {
         let next = mem(child + 5)
         if next == 0 and not unit {
-            cg_expr(child, free, tail)
-        } else {
+            if mem(child) == 2 and cg_owned(child) and cg_take(marker,child) {
+                cg_direct(child,0)
+            } else if mem(child) == 12 {
+                cg_call(child,free,tail,-1,marker)
+            } else { cg_expr(child, free, tail) }
+        } else if mem(child) != 3 or mem(child+4) < 2 or not cg_transfer_decl(child,marker) {
             cg_discard(child, free)
         }
         child = next
@@ -793,8 +805,8 @@ fn cg_each(n, free) {
 // The outgoing value is an independent owner in x0. Release all the
 // other live owners, including call arguments and unfinished containers.
 // The lexical stack must still describe the fall-through path.
-fn cg_return() {
-    cg_release(0, 1)
+fn cg_return(moved) {
+    cg_release_except(0, 1, moved)
     let item = alloc(2)
     poke(item, emit(0))
     poke(item + 1, mem(108))
@@ -810,7 +822,7 @@ fn cg_propagate(n, free) {
     cg_load(10, 9, 0)
     cg_compare(10, 31)
     let success = emit(0)
-    cg_return()
+    cg_return(-1)
     cg_when(success, pos(), 0)
     cg_move(25, 0)
     cg_load(0, 9, 1)
@@ -861,7 +873,7 @@ fn cg_expr(n, free, tail) -> Int {
         cg_immediate(9, 1)
         emit(3405775136) // sub x0, x9, x0
     } else if op == 12 or op == 13 {
-        cg_call(n, free, tail, -1)
+        cg_call(n, free, tail, -1, -1)
     } else if op == 14 {
         addr(a)
     } else if op == 15 {
@@ -875,8 +887,14 @@ fn cg_expr(n, free, tail) -> Int {
         if accumulate >= 0 { cg_reduce(n, accumulate, free) }
         else { cg_each(n, free) }
     } else if op == 23 {
-        cg_expr(a, free, 1)
-        if mem(105) != 0 { r_ret() } else { cg_return() }
+        if mem(a) == 2 and cg_owned(a) and cg_owner_link(0,mem(a+1)) != 0 {
+            // Skip the returned slot on this path only.
+            cg_direct(a,0)
+            cg_return(mem(a+1))
+        } else {
+            cg_expr(a, free, 1)
+            if mem(105) != 0 { r_ret() } else { cg_return(-1) }
+        }
     } else if op == 24 {
         cg_propagate(n, free)
     } else if n == 0 {

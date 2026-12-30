@@ -48,12 +48,16 @@ for length in 1 "$((n-1))" "$((n+8))"; do
 done
 
 # A large frame must retain all its slots, including right-hand operands.
-awk 'BEGIN {
-    print "fn main() {"
-    for(i=0;i<1400;i++) print "    var v"i" = "i
-    print "    v1399 + v511 + v1"
-    print "}"
-}' >"$work/frame.ty"
+{
+    echo 'fn main() {'
+    i=0
+    while [ "$i" -lt 1400 ]; do
+        printf '    var v%d = %d\n' "$i" "$i"
+        i=$((i+1))
+    done
+    echo '    v1399 + v511 + v1'
+    echo '}'
+} >"$work/frame.ty"
 printf '%s\n' 'fn deep(n) { if n == 0 { 0 } else { deep(n - 1) + 1 } }' \
     'fn main() { deep(20000) }' >"$work/depth.ty"
 for flag in --dev --production; do

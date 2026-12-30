@@ -1,0 +1,64 @@
+// Windows provides standard streams in both compiler modes. The launcher
+// feeds the unmodified manifest, the target marker, and independent SHA-256
+// readings of a fixed inventory. No path is ever taken from the manifest.
+fn expected(at: Int, s: String) -> Bool {
+    for i in 0 until textlen(s) {
+        if octet(at + i) != textbyte(s, i) { return false }
+    }
+    true
+}
+
+fn hex(c: Int) -> Bool {
+    (c >= 48 and c <= 57) or (c >= 97 and c <= 102)
+}
+
+fn verify(size: Int) -> Bool {
+    let files = [
+        "bounds-dev.exe", "bounds-production.exe", "bounds.ty", "compiler.input",
+        "error", "expected", "sample.input", "seed.exe", "smoke-dev.exe",
+        "smoke-production.exe", "smoke.ty", "stdin", "target",
+        "verify-host.cmd", "verify-host.exe"
+    ]
+    var pos = 0
+    var offsets: List[Int] = []
+    for name in files {
+        offsets = offsets.push(pos)
+        for i in 0 until 64 {
+            if not hex(octet(pos + i)) { return false }
+        }
+        let suffix = f"  {name}\n"
+        if not expected(pos + 64, suffix) { return false }
+        pos = pos + 64 + textlen(suffix)
+    }
+    let target = "windows-x86_64\n"
+    if not expected(pos, target) { return false }
+    pos = pos + textlen(target)
+    for at in offsets {
+        for i in 0 until 64 {
+            var c = octet(pos + i)
+            if c >= 65 and c <= 70 { c = c + 32 }
+            if c != octet(at + i) { return false }
+        }
+        pos = pos + 64
+        if octet(pos) == 13 { pos = pos + 1 }
+        if octet(pos) != 10 { return false }
+        pos = pos + 1
+    }
+    pos == size
+}
+
+fn main() {
+    let limit = workspace(512)
+    var n = 0
+    while n < limit {
+        let count = readin(n, limit - n)
+        if count == 0 { break }
+        n = n + count
+    }
+    if n == limit or not verify(n) {
+        print("Check the target, kit files and SHA256SUMS. Verification failed.")
+        quit(1)
+    }
+    print("Verified all Windows kit files.")
+    quit(0)
+}

@@ -1,0 +1,222 @@
+// Build native fixtures in the fresh output directory chosen by prepare.
+// Expected output stays escaped until the launcher writes arbitrary bytes.
+fn lines(path: String) -> Result[List[String], String] {
+    let file = open_file(path)?
+    var rows: List[String] = []
+    while true {
+        match read_line(file) {
+            Ok(row) => { rows = rows.push(row) }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(f"{path} {problem}")
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn identifier(s: String) -> Bool {
+    if textlen(s) == 0 { return false }
+    for i in 0 until textlen(s) {
+        let c = textbyte(s, i)
+        let letter = (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+        if not letter and (c < 48 or c > 57) and c != 45 and c != 95 { return false }
+    }
+    true
+}
+
+fn begins(s: String, prefix: String) -> Bool {
+    if textlen(s) < textlen(prefix) { return false }
+    for i in 0 until textlen(prefix) {
+        if textbyte(s, i) != textbyte(prefix, i) { return false }
+    }
+    true
+}
+
+fn read_traps(path: String) -> Result[Map[String, String], String] {
+    var traps: Map[String, String] = {}
+    for row in lines(path)? {
+        let parts = row.split("\t")
+        if parts.len() != 2 or not identifier(parts.at(0)) or traps.contains(parts.at(0)) {
+            return Err(f"Invalid trap in {path}")
+        }
+        traps = traps.put(parts.at(0), concat(parts.at(1), "\n"))
+    }
+    Ok(traps)
+}
+
+// File writes from Tachyon are durable atomic replacements. Temporary
+// fixtures need neither sync nor replacement. Batch them into a stream
+// of counted lines, preserving indentation, backslashes and empty lines.
+fn spool(path: String, body: String) -> Int {
+    let rows = body.split("\n")
+    let count = rows.len() - 1
+    print(f"{path}\t{count}")
+    if count > 0 { print(rows.pop().join("\n")) }
+    count
+}
+
+fn emit(id: String, source: String, input: String, errors: String) -> Result[Int, String] {
+    if source == "" { return Err(f"Missing source for {id}") }
+    if input != "" { spool(concat(id, ".in"), input) }
+    if errors != "" { spool(concat(id, ".err"), errors) }
+    Ok(spool(concat(id, ".ty"), source))
+}
+
+fn cases(path: String, traps: Map[String, String]) -> Result[List[String], String] {
+    let file = lines(path)?
+    var expected: List[String] = []
+    var id = ""
+    var status = ""
+    var source = ""
+    var input_text = ""
+    var errors = ""
+    for i in 0 to file.len() {
+        let row = file.get_or(i, "")
+        let location = f"{path}:{i + 1}"
+        if i == file.len() or begins(row, "// case ") {
+            if id != "" { emit(id, source, input_text, errors)? }
+            if i == file.len() { break }
+            let parts = row.split(" ")
+            if parts.len() < 4 or not identifier(parts.at(2)) { return Err(f"{location} Invalid case name.") }
+            id = parts.at(2)
+            status = parts.at(3)
+            if status != "pass" and status != "reject" and not traps.contains(status) {
+                return Err(f"{location} Unknown outcome {status}.")
+            }
+            source = ""
+            input_text = ""
+            errors = traps.get_or(status, "")
+            var output = ""
+            if parts.len() > 4 {
+                let start = 10 + textlen(id) + textlen(status)
+                output = text_slice(row, start, textlen(row))
+            }
+            expected = expected.push(f"{id}\t{status}\t{output}")
+        } else if id == "" {
+            if row.trim() != "" { return Err(f"{location} Expected a case header.") }
+        } else if begins(row, "// stdin ") {
+            if status == "reject" { return Err(f"{location} Unexpected input.") }
+            input_text = join_text([input_text, text_slice(row, 9, textlen(row)), "\n"])
+        } else if begins(row, "// stderr ") {
+            if status != "pass" { return Err(f"{location} Unexpected diagnostic.") }
+            errors = join_text([errors, text_slice(row, 10, textlen(row)), "\n"])
+        } else {
+            source = join_text([source, row, "\n"])
+        }
+    }
+    Ok(expected)
+}
+
+// Each executable example has a Tachyon block, optional input and an output.
+fn guide(path: String) -> Result[List[String], String] {
+    var entries: List[String] = []
+    var section = ""
+    var titled = false
+    var id = ""
+    var block: List[String] = []
+    var number = 0
+    for line in lines(path)? {
+        number = number + 1
+        let error = f"Check the guide example near line {number}."
+        if begins(line, "### ") {
+            if section != "" { return Err(error) }
+            titled = true
+        } else if line == "```tachyon" {
+            if section != "" or not titled { return Err(error) }
+            let n = entries.len() + 1
+            id = f"guide-{n}"
+            if n < 100 { id = f"guide-0{n}" }
+            if n < 10 { id = f"guide-00{n}" }
+            section = ".ty"
+        } else if line == "**Input**" and section == "between" {
+            section = "input"
+        } else if line == "```text" and section == "input" {
+            section = ".in"
+        } else if line == "```text" and section == "between" {
+            section = ".out"
+        } else if line == "```" and section != "" {
+            if section == "between" or section == "input" { return Err(error) }
+            spool(concat(id, section), join_text(block))
+            block = []
+            if section == ".out" {
+                entries = entries.push(concat(id, "\tpass"))
+                section = ""
+                titled = false
+            } else { section = "between" }
+        } else if section == ".ty" or section == ".in" or section == ".out" {
+            block = block.push(concat(line, "\n"))
+        }
+    }
+    if section != "" or entries.len() < 113 { return Err("Missing or incomplete guide examples.") }
+    Ok(entries)
+}
+
+fn copies(piece: String, count: Int) -> String {
+    var block = piece
+    var result = ""
+    var n = count
+    while n > 0 {
+        if n % 2 == 1 { result = concat(result, block) }
+        n = n / 2
+        if n > 0 { block = concat(block, block) }
+    }
+    result
+}
+
+fn boundaries() -> Result[List[String], String] {
+    write_file("long-integer.ty", join_text(["fn main() { ", copies("9", 5000), " }\n"]))?
+    write_file("leading-zeroes.ty", join_text(["fn main() { ", copies("0", 5000), "3 + 4 }\n"]))?
+    write_file("long-block.ty", join_text(["fn main() { var x = 0\n", copies("x = x + 1\n", 600), "x }\n"]))?
+    var parts = ["fn main() { [0"]
+    for i in 1 to 4096 { parts = parts.push(f",{i}") }
+    write_file("wide-list.ty", join_text(parts.push("].at(4096) }\n")))?
+    write_file("input-grow.in", concat(copies("a", 16384), "\nlast\n"))?
+    Ok(["invalid-utf8-literal\treject", "invalid-utf8-comment\treject", "long-integer\treject",
+        "leading-zeroes\tpass\t7\\n", "long-block\tpass\t600\\n", "wide-list\tpass\t4096\\n"])
+}
+
+fn generate() -> Result[Int, String] {
+    let root = arg(0)?
+    let manifest = guide(concat(root, "/docs/syntax.md"))?
+    let traps = read_traps(concat(root, "/tests-native/traps.tsv"))?
+    var expected: List[String] = []
+    var i = 1
+    while true {
+        match arg(i) {
+            Ok(path) => {
+                for row in cases(path, traps)? { expected = expected.push(row) }
+            }
+            Err(problem) => {
+                if problem == "argument" { break }
+                return Err(problem)
+            }
+        }
+        i = i + 1
+    }
+    for row in boundaries()? { expected = expected.push(row) }
+    for row in lines(concat(root, "/tests-native/examples.tsv"))? {
+        let parts = row.split("\t")
+        if parts.len() != 2 or not identifier(parts.at(0)) { return Err("Invalid example.") }
+        expected = expected.push(f"example-{parts.at(0)}\tpass\t{parts.at(1)}")
+    }
+    var seen: Set[String] = set()
+    for row in manifest { seen = seen.insert(row.split("\t").at(0)) }
+    for row in expected {
+        let id = row.split("\t").at(0)
+        if seen.contains(id) { return Err(f"Duplicate case {id}") }
+        seen = seen.insert(id)
+    }
+    write_file("manifest.tsv", manifest.push("").join("\n"))?
+    write_file("expected.tsv", expected.push("").join("\n"))
+}
+
+fn main() {
+    match generate() {
+        Ok(_) => quit(0)
+        Err(message) => {
+            print(message)
+            quit(1)
+        }
+    }
+}

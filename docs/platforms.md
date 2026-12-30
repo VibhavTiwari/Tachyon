@@ -30,8 +30,10 @@ Copy each kit to a private, executable directory on its destination. Compare `SH
 | System | Command |
 | --- | --- |
 | Linux | `./verify-host` |
-| Windows PowerShell | `.\verify-host.ps1` |
+| Windows Command Prompt | `.\verify-host.cmd` |
 | Android device shell | `sh ./verify-host` in an executable test directory such as a private subdirectory of `/data/local/tmp` |
+
+On Windows, compare the launcher and verifier hashes with the trusted manifest before starting the kit. The launcher uses Windows file redirection to preserve binary data. The native [checker](../tools/verify-windows.ty) requires the complete Windows inventory in order, the right target marker and a matching SHA-256 digest for every entry. The launcher allows five minutes per compiler or test process, checks exit codes and both output streams, and compares each rebuilt compiler before using it. Record the Windows page size separately. The Windows launcher still needs an end-to-end run on a physical Windows host.
 
 The Linux ARM64, Linux x86-64 and Windows kits include a cross-built compiler and the exact source inputs. The verifier compares the seed with two successive rebuilds, then compares a sample from the last compiler with the original production program. Record the revision, model, OS, page size, printed hashes and exit status. Omit serial numbers, credentials and signing material.
 

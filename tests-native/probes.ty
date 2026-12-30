@@ -1,0 +1,104 @@
+// Make a private instrumented compiler. Refuse to run if a site moved,
+// vanished or appears twice. The installed compiler contains no counters.
+fn emit() -> Result[Int,String] {
+    let source = open_file(arg(0)?)?
+    var active = false
+    var hits: Map[String,Int] = {}
+    let labels = [
+        "fn builtin(id, args, hint, at) {",
+        "fn runtime_frame_size",
+        "    r_add_imm(27, 31, 0)",
+        "    r_label(\"rt_alloc\")",
+        "    r_label(\"rt_retain\")",
+        "    r_label(\"rt_alloc_ready\")",
+        "    r_label(\"rt_free\")",
+        "    r_label(\"rt_allocator_end\")",
+    ]
+    while true {
+        match read_line(source) {
+            Ok(row) => {
+                var key = row
+                if textlen(row) >= 21 and text_slice(row,0,21) == labels.at(1) {
+                    key = labels.at(1)
+                    print(concat("fn original_size", text_slice(row,21,textlen(row))))
+                } else {
+                    if active and row == "}" { print("    }"); active = false }
+                    print(row)
+                }
+                if key == labels.at(0) {
+                    active = true
+                    print("    if isname(id, \"live_blocks\") {")
+                    print("        seq_check(args,0)")
+                    print("        require_runtime(28)")
+                    print("        native(\"rt_live_blocks\",0,1,0)")
+                    print("    } else if isname(id, \"retains\") {")
+                    print("        require_runtime(28)")
+                    print("        native(\"rt_retains\",0,1,0)")
+                    print("    } else if isname(id, \"allocations\") {")
+                    print("        require_runtime(28)")
+                    print("        native(\"rt_allocations\",0,1,0)")
+                    print("    } else if isname(id, \"requested\") {")
+                    print("        require_runtime(28)")
+                    print("        native(\"rt_requested\",0,1,0)")
+                    print("    } else {")
+                } else if key == labels.at(2) {
+                    print("    r_str(31,27,original_size())")
+                    print("    r_str(31,27,original_size()+8)")
+                    print("    r_str(31,27,original_size()+16)")
+                    print("    r_str(31,27,original_size()+24)")
+                } else if key == labels.at(3) {
+                    print("    r_ldr(16,27,original_size()+24)")
+                    print("    r_add(16,16,0)")
+                    print("    r_str(16,27,original_size()+24)")
+                } else if key == labels.at(4) {
+                    print("    r_ldr(16,27,original_size()+8)")
+                    print("    r_add_imm(16,16,1)")
+                    print("    r_str(16,27,original_size()+8)")
+                } else if key == labels.at(5) {
+                    print("    r_ldr(16,27,original_size()+16)")
+                    print("    r_add_imm(16,16,1)")
+                    print("    r_str(16,27,original_size()+16)")
+                    print("    r_ldr(16,27,original_size())")
+                    print("    r_add_imm(16,16,1)")
+                    print("    r_str(16,27,original_size())")
+                } else if key == labels.at(6) {
+                    print("    r_ldr(16,27,original_size())")
+                    print("    r_cmp(16,31)")
+                    print("    r_b_cond(0,\"err_free\")")
+                    print("    r_sub_imm(16,16,1)")
+                    print("    r_str(16,27,original_size())")
+                } else if key == labels.at(7) {
+                    print("    r_label(\"rt_retains\")")
+                    print("    r_ldr(0,27,original_size()+8)")
+                    print("    r_ret()")
+                    print("    r_label(\"rt_allocations\")")
+                    print("    r_ldr(0,27,original_size()+16)")
+                    print("    r_ret()")
+                    print("    r_label(\"rt_requested\")")
+                    print("    r_ldr(0,27,original_size()+24)")
+                    print("    r_ret()")
+                    print("    r_label(\"rt_live_blocks\")")
+                    print("    r_ldr(0,27,original_size())")
+                    print("    r_ret()")
+                } else if key != labels.at(1) { continue }
+                if hits.contains(key) { return Err("duplicate probe") }
+                hits = hits.put(key,1)
+            }
+            Err(problem) => {
+                if problem != "eof" { return Err(problem) }
+                break
+            }
+        }
+    }
+    if active or hits.len() != labels.len() { return Err("missing probe") }
+    print("fn runtime_frame_size() { original_size() + 32 }")
+    Ok(0)
+}
+
+fn main() {
+    match arg(0) {
+        Ok(path) => { match emit() { Ok(code) => quit(code), Err(problem) => quit(1) } }
+        Err(problem) => { for i in 0 to 20000 { print(f"word {i}") } }
+    }
+    quit(0)
+}

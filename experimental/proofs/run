@@ -1,0 +1,147 @@
+#!/bin/sh
+# The host supplies private input snapshots, a deadline and exclusive
+# publication. All parsing, proof rules and translation live in Tachyon.
+set -eu
+umask 077
+export LC_ALL=C
+root=$(CDPATH= cd -P "$(dirname "$0")/../.." && pwd)
+fail() { echo "$*" >&2; exit 1; }
+cmd=$1
+shift
+base=${TMPDIR:-/tmp}
+mode=
+proof=
+out=
+case "$cmd" in
+    theorem|proof-check) [ "$#" = 2 ] || fail "Use tachyon $cmd CLAIM PROOF." ;;
+    prove)
+        [ "$#" = 2 ] || [ "$#" = 3 ] || fail "Use tachyon prove SOURCE NEW_PROOF [TIMEOUT_MS]."
+        ms=${3-1000}
+        case "$ms" in ''|*[!0-9]*|0?*|???????*) fail "Use 0 to 999999 milliseconds." ;; esac
+        [ -n "$2" ] && [ ! -e "$2" ] && [ ! -L "$2" ] || fail "Choose a new proof path."
+        case "$2" in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
+        base=${out%/*}
+        ;;
+    contracts)
+        [ "$#" -ge 4 ] || fail "Use tachyon contracts SOURCE CALLER [--proof PROOF] -o OUTPUT."
+        source=$1
+        caller=$2
+        shift 2
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --production|--dev) [ -z "$mode" ] || fail "Choose one build mode."; mode=$1 ;;
+                --proof|-o)
+                    [ "$#" -ge 2 ] && [ -n "$2" ] || fail "Give $1 a file."
+                    if [ "$1" = -o ]; then out=$2; else proof=$2; fi
+                    shift ;;
+                *) fail "Unknown option $1." ;;
+            esac
+            shift
+        done
+        [ -n "$out" ] || fail "Give -o an output file."
+        for input in "$source" "$caller" "$proof"; do
+            [ ! "$out" -ef "$input" ] || fail "Choose an output that preserves the input files."
+        done
+        set -- "$source"
+        ;;
+    *) fail "Unknown proof command." ;;
+esac
+tmp=$(mktemp -d "$base/.tachyon-proof.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+snapshot() {
+    [ -f "$1" ] || fail "Use a regular file for $1."
+    head -c 8193 <"$1" >"$tmp/$2"
+    [ "$(wc -c <"$tmp/$2")" -le 8192 ] || fail "$1 exceeds 8192 bytes."
+    tr -d '\000' <"$tmp/$2" >"$tmp/text"
+    cmp -s "$tmp/$2" "$tmp/text" || fail "Remove the NUL byte from $1."
+}
+unknown() {
+    printf '%s unknown\n' arithmetic bounds postcondition
+    exit 2
+}
+timed_prove() {
+    # Linux coreutils supervises the child directly. On macOS the system
+    # shell can bound a stream read and reap the exact checker process.
+    if command -v timeout >/dev/null 2>&1; then
+        timeout -k 1 "$seconds" "$@"
+    elif [ -x /bin/zsh ]; then
+        /bin/zsh -fc '
+            zmodload zsh/datetime || exit 125
+            zmodload zsh/system || exit 125
+            float deadline=$(( EPOCHREALTIME + $1 ))
+            shift
+            coproc "$@"
+            worker=$!
+            cancel() {
+                kill -KILL "$worker" 2>/dev/null || :
+                wait "$worker" 2>/dev/null || :
+            }
+            trap "cancel; exit 125" HUP INT TERM
+            exec {fd}<&p || { cancel; exit 125; }
+            while true; do
+                float remaining=$(( deadline - EPOCHREALTIME ))
+                (( remaining > 0 )) || break
+                sysread -i "$fd" -t "$remaining" -s 4096 data
+                rc=$?
+                (( EPOCHREALTIME < deadline )) || break
+                if (( rc == 5 )); then
+                    wait "$worker"
+                    exit $?
+                fi
+                if (( rc == 4 )); then break; fi
+                if (( rc != 0 )); then cancel; exit 125; fi
+                print -rn -- "$data"
+            done
+            cancel
+            exit 124
+        ' zsh "$seconds" "$@"
+    else
+        echo "A system timer is required to generate a proof." >&2
+        return 125
+    fi
+}
+verify() {
+    snapshot "$1" supplied
+    "$tmp/kernel" check "$tmp/source" "$digest" "$tmp/expected" "$2"
+    cmp -s "$tmp/expected" "$tmp/supplied" || fail "Proof and source disagree. Check for edits, assumptions or missing steps."
+    echo "Verified $2"
+}
+
+"$root/bin/tachyon" "$root/experimental/proofs/kernel" --production -o "$tmp/kernel"
+if [ "$cmd" = theorem ]; then
+    snapshot "$2" theorem
+    "$tmp/kernel" theorem "$1" "$tmp/theorem"
+    exit 0
+fi
+snapshot "$1" source
+digest=$(cd "$tmp" && "$root/tools/digest" source)
+digest=${digest%% *}
+case "$cmd" in
+    proof-check) verify "$2" "$1" ;;
+    prove)
+        [ "$ms" != 0 ] || unknown
+        seconds=$(printf '%d.%03d' "$((ms / 1000))" "$((ms % 1000))")
+        status=0
+        timed_prove "$tmp/kernel" prove "$tmp/source" "$digest" "$tmp/proof" "$1" >"$tmp/result" || status=$?
+        case "$status" in 124|137) unknown ;; esac
+        if [ "$status" != 0 ]; then cat "$tmp/result"; exit "$status"; fi
+        [ -s "$tmp/proof" ] || fail "The solver did not finish a proof."
+        # Even a successful timer exit cannot authorize an empty, partial
+        # or forged certificate. Replay before publishing the new file.
+        "$tmp/kernel" check "$tmp/source" "$digest" "$tmp/expected" "$1"
+        cmp -s "$tmp/proof" "$tmp/expected" || fail "The generated proof did not replay."
+        ln "$tmp/proof" "$out"
+        cat "$tmp/result"
+        ;;
+    contracts)
+        snapshot "$caller" caller
+        rule=plain
+        if [ -n "$proof" ]; then
+            verify "$proof" "$1"
+            if [ "$mode" = --production ]; then rule=rewrite; fi
+        fi
+        "$tmp/kernel" translate "$tmp/source" "$tmp/caller" "$1" "$caller" "$rule" "$tmp/main.ty"
+        "$root/bin/tachyon" "$tmp/main.ty" "${mode:---dev}" -o "$out"
+        ;;
+esac

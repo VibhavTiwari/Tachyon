@@ -1,0 +1,184 @@
+// case ownership-last-read-reuse pass 3\n9\n
+fn total(read values: List[Int]) { values.sum() }
+fn main() {
+    var values = [1, 2]
+    let view = borrow(values)
+    print(total(view))
+    values = [4, 5]
+    values.sum()
+}
+
+// case ownership-shared-to-writer-to-owner pass 6\n10\n10\n
+fn main() {
+    var values = bytes([1, 2, 3])
+    let a = borrow(values)
+    let b = borrow(values)
+    print(a.first() + b.last() + 2)
+    let writer = exclusive(values)
+    writer = writer.update(0, 5)
+    print(writer.sum())
+    let next = move(values)
+    next.sum()
+}
+
+// case ownership-writer-to-reader pass 9\n
+fn main() {
+    var values = [1, 2]
+    let writer = exclusive(values)
+    writer = writer.update(0, 7)
+    let reader = borrow(values)
+    reader.sum()
+}
+
+// case ownership-earlier-reader-after-replacement reject
+fn main() {
+    var values = [1, 2]
+    let view = borrow(values)
+    print(view.sum())
+    values = [7]
+    view.sum()
+}
+
+// case ownership-earlier-writer-after-move reject
+fn main() {
+    var values = [1]
+    let writer = exclusive(values)
+    writer = writer.update(0, 3)
+    let after = move(values)
+    writer.sum() + after.sum()
+}
+
+// case ownership-still-active-in-loop reject
+fn main() {
+    var values = [1]
+    let view = borrow(values)
+    for n in 1 to 3 {
+        print(view.sum())
+        values = [n]
+    }
+    values.sum()
+}
+
+// case ownership-write-in-same-expression reject
+fn main() {
+    var values = [1]
+    let writer = exclusive(values)
+    writer = writer.update(0, 3)
+    writer.sum() + values.sum()
+}
+
+// case ownership-loop-local-reader pass 30\n
+fn main() {
+    var total = 0
+    for i in 1 to 5 {
+        var xs = [i]
+        let view = borrow(xs)
+        let n = view.sum()
+        xs = [n + i]
+        total = total + xs.sum()
+    }
+    total
+}
+
+// case ownership-copied-owner-through-live-view pass 6\n7\n
+fn main() {
+    let a = [1, 2, 3]
+    let view = borrow(a)
+    var b = a
+    b = b.update(0, 2)
+    print(view.sum())
+    b.sum()
+}
+
+// case ownership-copied-owner-through-later-capture pass 12\n7\n
+fn main() {
+    let a = [1, 2, 3]
+    var b = a
+    let f = fn(n) { a.sum() + n }
+    b = b.update(0, 2)
+    print(f(6))
+    b.sum()
+}
+
+// case ownership-snapshot-forwarded-twice pass 23\n23\n
+fn forward(xs: List[Int]) { xs }
+fn main() {
+    var a = [11, 12]
+    let f = fn() { let b = a; forward(b) }
+    a = [90]
+    print(f().sum())
+    f().sum()
+}
+
+// case ownership-repeat-input-and-other-drops pass 14\n
+fn two(a: List[Int], b: List[Int]) { a.sum() + b.sum() }
+fn call(a: List[Int]) {
+    let unused = [0]
+    let b = a
+    two(b, b)
+}
+fn main() { call([3, 4]) }
+
+// case ownership-outer-survives-branch pass 12\n9\n
+fn choose(a: List[Int], yes: Bool) {
+    let b = [1, 5]
+    if yes { return a }
+    b
+}
+fn main() {
+    let a = [1, 2]
+    let b = if a.len() == 2 { let c = a; c } else { [9] }
+    print(choose([12], true).sum())
+    choose([12], false).sum() + b.sum()
+}
+
+// case ownership-iteration-element-not-transferred pass 12\n
+fn first(rows: List[List[Int]]) -> List[Int] {
+    for row in rows { return row }
+    [0]
+}
+fn main() {
+    let data = [[4, 2], [5]]
+    let value = first(data)
+    value.sum() + data.first().sum()
+}
+
+// case ownership-tail-forward-many pass 10\n
+fn loop(xs: List[Int], n) -> List[Int] {
+    if n == 0 { return xs }
+    let next = n - 1
+    loop(xs,next)
+}
+fn main() { loop([4,6],100000).sum() }
+
+// case ownership-tail-call-retains-earlier-value pass 10\n
+fn sum(a: List[Int], n) { a.first() + n }
+fn combine() {
+    var a = [3]
+    sum(a, if true { a = [7]; a.first() } else { 0 })
+}
+fn main() { combine() }
+
+// case ownership-captured-read-param-rejected reject
+fn take(read values: List[Int]) { let f = fn() { values }; f() }
+fn main() { let values = [1]; take(values).sum() }
+
+// case ownership-return-writer-rejected reject
+fn wrong() {
+    var xs = [1]
+    let edit = exclusive(xs)
+    edit = edit.update(0, 3)
+    return edit
+}
+fn main() { wrong().sum() }
+
+// case ownership-borrow-retained-field pass 9\n
+type Box { xs: List[Int] }
+fn get(read b: Box) { b.xs }
+fn main() {
+    var b = Box(xs: [4, 5])
+    let view = borrow(b)
+    let result = get(view)
+    b = Box(xs: [1])
+    result.sum()
+}

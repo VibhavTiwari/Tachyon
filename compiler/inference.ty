@@ -82,3 +82,20 @@ fn resolve_all() {
     }
     0
 }
+
+// Only the last part of the expression inherits its enclosing result.
+// This excludes a field, a subscript, an operator and error propagation.
+fn expression_end() -> Bool {
+    let k = token()
+    k == 125 or k == 41 or k == 93 or k == 44 or k == 59 or
+        (newline() and k != 46 and precedence(k) == 0)
+}
+
+fn infer_recursive_result(f,hint) {
+    if hint > 0 and mem(f+6) == 1 and mem(f+4) == -1 and expression_end() {
+        // Numeric contexts can insert a cast around an Int result. They
+        // are not evidence for the type of the recursive call itself.
+        if not numeric(hint) and kind(hint) != 27 { poke(f+4,hint) }
+    }
+    0
+}

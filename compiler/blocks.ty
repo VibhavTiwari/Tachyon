@@ -68,7 +68,9 @@ fn blk_declare(mut) {
             let rhs = blk_value(id, hint)
             if typ(rhs) == 0 { fail("This step has no result to store. Use it on its own line.") }
             let slot = bindname(id, typ(rhs), mut)
-            ir(3, slot, rhs, 0, mut, 0)
+            let node = ir(3, slot, rhs, 0, mut, 0)
+            if mem(rhs) == 2 and mem(rhs+7) != 0 { ownership_candidate(node,mem(rhs+7)) }
+            node
         }
     }
 }
@@ -219,12 +221,14 @@ fn blk_statement(hint) {
 fn parseblock(hint) -> Int {
     expect(123)
     poke(150,mem(150)+1)
+    let statement = mem(154)
     let env = mem(4)
     var head = 0
     var tail = 0
     var final_token = mem(3)
     while token() != 125 {
         final_token = mem(3)
+        poke(154,final_token)
         let start = token()
         if start == 0 or start == 41 or start == 93 or start == 304 or start == 300 {
             fail("Add a closing '}' for this block.")
@@ -250,6 +254,7 @@ fn parseblock(hint) -> Int {
     expect(125)
     poke(4, env)
     poke(150,mem(150)-1)
+    poke(154,statement)
     let block = blockof(head, if hint == -2 { 0 } else { typ(tail) })
     poke(block + 7, final_token)
     if mem(tail + 8) != 0 { poke(block + 8, 1) }

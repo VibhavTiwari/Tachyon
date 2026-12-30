@@ -1,18 +1,34 @@
 // A lexical alias shares the owner's slot. Only that slot participates
 // in cleanup. Binding +5 is 0 for ordinary owners, 1 for shared readers,
-// 2 for writers, 3 for moved names and 4 for local closures. +6 points
+// 2 for writers, 3 for moved names, 4 for local closures and 5 for
+// views that have ended. +6 points
 // to an alias's owner or closure descriptor. +7 is the declaration scope.
+// +8 is a pending transfer for an owner, or a view's last use cursor.
 fn readparam(f,i) -> Bool { band(mem(f+43),shl(1,i)) != 0 }
 
 fn access(entry,write: Bool) {
     let mode = mem(entry+5)
     if mode == 3 { namederror(mem(entry+1),"has moved. Use the new owner instead.") }
     if mode == 4 { fail("Call this closure here or pass it to a collection operation.") }
+    if mode == 5 { namederror(mem(entry+1),"has ended. Borrow the current value again before using it.") }
     if mode == 1 and write { fail("This view is read-only. Change the owner after the view's block ends.") }
+    if mode == 0 {
+        if mem(entry+8) != 0 { ownership_reuse(entry) }
+    } else if mem(entry+6) != 0 {
+        let owner = mem(entry+6)
+        if mem(owner+8) != 0 { ownership_reuse(owner) }
+        poke(entry+8,mem(3))
+    }
     var b = mem(4)
     while b != entry and b != 0 {
         if mem(b+6) == entry and (mem(b+5) == 2 or (write and mem(b+5) == 1)) {
-            namederror(mem(entry+1),"is borrowed here. Finish the borrow's block before using it this way.")
+            // Word 154 is the start token of this statement. A view used
+            // in a completed statement can end here. Do not expire a
+            // borrow inside a nested branch, a loop or the same expression.
+            if mem(b+7) != mem(150) or mem(b+8) == 0 or mem(b+8) > mem(154) {
+                namederror(mem(entry+1),"is borrowed here. Finish using the view in a separate step first.")
+            }
+            poke(b+5,5)
         }
         b = mem(b)
     }
@@ -38,7 +54,9 @@ fn named_local(entry) {
             }
         }
     }
-    local(mem(entry+4),mem(entry+2))
+    let n = local(mem(entry+4),mem(entry+2))
+    if mode == 0 and managed(mem(entry+2)) { poke(n+7,entry) }
+    n
 }
 
 fn is_loan() -> Bool {

@@ -1,0 +1,40 @@
+// case inline-order pass 5\n16\n7\ntrue\n
+fn show(x) { print(x); x }
+fn price(x) { x * 3 + 1 }
+fn under(x) { 8 > x }
+fn main() { print(price(show(5))); under(show(7)) }
+
+// case inline-effects pass 3\n9\n4\n5\ntrue\n
+fn show(x) { print(x); x }
+fn square(x) { x*x }
+fn lt(x,y) { x < y }
+fn main() { print(square(show(3))); lt(show(4), show(5)) }
+
+// case inline-keeps-trap overflow 2\n
+fn show(x) { print(x); x }
+fn too_big(x) { (x + 9223372036854775807) * 0 }
+fn main() { too_big(show(2)) }
+
+// case inline-zero-keeps-trap divzero
+fn zero(x) { x*0 }
+fn main() { zero(1/0) }
+
+// case folded-boundary pass -9223372036854775808\n9223372036854775807\n0\n-9223372036854775808\n
+fn main() {
+    print(-4611686018427387904 * 2)
+    print(9223372036854775806 + 1)
+    print(-9223372036854775808 % -1)
+    -9223372036854775807 - 1
+}
+
+// case folded-false-arm pass 42\n
+fn main() { if true { 42 } else { -9223372036854775808 * -1 } }
+
+// case folded-negate overflow
+fn main() { -9223372036854775808 * -1 }
+
+// case folded-product overflow
+fn main() { -3037000500 * -3037000500 }
+
+// case folded-difference overflow
+fn main() { 0 - -9223372036854775808 }

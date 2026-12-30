@@ -1,92 +1,189 @@
-#!/usr/bin/env perl
-use strict;
-use warnings;
-use FindBin;
-use lib $FindBin::Bin;
-use Batch;
-use IPC::Open3;
-use Fcntl qw(:flock);
-use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
-sub timestamp { clock_gettime(CLOCK_MONOTONIC) }
+#!/bin/zsh -f
+# The host owns descriptors, child processes, the advisory lock and the clock.
+# batch.ty validates all input packets and publishes complete checkpoints.
+emulate -LR zsh
+setopt errexit nounset pipefail extendedglob
+umask 077
+export LC_ALL=C
+zmodload zsh/system
+zmodload zsh/datetime
+zmodload zsh/zselect
+fail() { print -ru2 -- "$*"; exit 1; }
+(( $# == 4 || $# == 5 )) || fail 'Usage: drive BINARY RUN_DIR WORKERS STEP [KILL_AT_STEP]'
+bin=$1 dir=$2 workers=$3 target=$4 drop=${5:-0}
+[[ $bin == */* && -f $bin && -x $bin && -d $dir && ! -L $dir && $workers == [1-6] &&
+   $target == [0-9]## && $#target -le 5 && $drop == [0-9]## && $#drop -le 5 ]] || fail 'Check the binary, run directory, worker count and step numbers.'
+[[ ! -L $dir/lock && ( ! -e $dir/lock || -f $dir/lock ) ]] || fail 'Invalid training lock.'
+: >>"$dir/lock"
+integer lockfd
+zsystem flock -t 0 -f lockfd "$dir/lock" || fail 'Trainer already active'
+root=${0:A:h:h:h}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-training.XXXXXXXX")
+typeset -a children readers writers
+cleanup() {
+    local pid fd
+    for pid in "$children[@]"; do
+        if (( pid > 0 )); then
+            kill -KILL "$pid" 2>/dev/null || :
+            wait "$pid" 2>/dev/null || :
+        fi
+    done
+    for fd in "$readers[@]"; do exec {fd}<&-; done
+    for fd in "$writers[@]"; do exec {fd}>&-; done
+    children=() readers=() writers=()
+}
+integer policy=0
+finish() {
+    cleanup
+    if (( policy > 0 )); then
+        kill -KILL "$policy" 2>/dev/null || :
+        wait "$policy" 2>/dev/null || :
+    fi
+    rm -rf "$tmp"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+trap '' PIPE
+batch=$tmp/batch
+"$root/experimental/training/package" --policy >"$tmp/batch.ty"
+"$root/bin/tachyon" "$tmp/batch.ty" --production -o "$batch"
+digest=(sha256sum)
+if ! command -v sha256sum >/dev/null; then digest=(shasum -a 256); fi
+id=$("${digest[@]}" <"$bin")
+id=${id%% *}
+checkpoint=$dir/checkpoint
+coproc "$batch" train "$id" "$workers" "$checkpoint"
+policy=$!
+exec {response}<&p {request}>&p
+load() {
+    [[ -f $checkpoint && ! -L $checkpoint ]] || fail 'Expected regular checkpoint'
+    head -c 1024 <"$checkpoint" >"$tmp/snapshot"
+    local size=$(wc -c <"$tmp/snapshot")
+    (( size < 1024 )) || fail 'Checkpoint too large'
+    local loaded
+    loaded=$("$batch" load "$id" "$((size))" <"$tmp/snapshot") || fail "Bad checkpoint digest or incompatible checkpoint"
+    step=${loaded%%$'\n'*}
+    weights=${loaded#*$'\n'}$'\n'
+}
+save() {
+    print -rnu "$request" -- $'save\n'"$step"$'\n'"$weights"
+    receive "$response" 1 && [[ $REPLY == $'saved\n' ]] || fail "Checkpoint validation or write failed"
+}
 
-umask 0077;
-my ($bin,$dir,$workers,$target,$drop) = @ARGV;
-die "Usage: drive BINARY RUN_DIR WORKERS STEP [KILL_AT_STEP]\n" unless
-    (@ARGV==4 || @ARGV==5) && $bin =~ m{/} && -x $bin && -d $dir && !-l $dir &&
-    $workers =~ /^[1-6]$/ && $target =~ /^[0-9]{1,5}$/ && (!defined $drop || $drop =~ /^[0-9]{1,5}$/);
-open my $lock, '>>', "$dir/lock" or die "$!\n";
-flock $lock, LOCK_EX | LOCK_NB or die "Trainer already active\n";
-my $id = Batch::identity($bin);
-my $path = "$dir/checkpoint";
-my ($step,$w);
-if (-e $path || -l $path) {
-    ($step,$w) = Batch::load($path,$id);
-} else {
-    $step = 0;
-    $w = Batch::invoke($bin, "0\n");
-    Batch::commit($dir,$id,0,$w);
+# Keep every gradient worker alive until its complete reply arrives. One
+# deadline covers the whole batch. No partial gradient can enter a retry.
+float deadline
+spawn() {
+    local reader writer
+    coproc "$bin" --worker
+    children+=($!)
+    exec {reader}<&p {writer}>&p || return 1
+    readers+=($reader)
+    writers+=($writer)
+    print -rnu "$writer" -- "$1"
 }
-die "Checkpoint is newer than requested step\n" if $step > $target;
-my $initial = $step;
-my $elapsed = timestamp();
-my $peak = 0;
-my $retries = 0;
-my @active;
-sub cleanup {
-    for my $p (@active) {
-        next unless $p->[0];
-        kill 9, $p->[0];
-        waitpid($p->[0],0);
-        $p->[0]=0;
-    }
+receive() {
+    local fd=$1 chunk
+    local -i rc
+    REPLY=''
+    while true; do
+        local -F 6 remaining=$(( deadline - EPOCHREALTIME ))
+        (( remaining > 0 )) || return 1
+        rc=0
+        sysread -i "$fd" -s 512 -t "$remaining" chunk || rc=$?
+        if (( rc == 5 )); then (( $2 == 0 )); return; fi
+        (( rc == 0 )) || return 1
+        REPLY+=$chunk
+        (( $#REPLY <= 2048 )) || return 1
+        if (( $2 > 0 )) && [[ $REPLY == *$'\n' ]]; then
+            local -a rows=("${(@f)REPLY}")
+            if (( $#rows >= $2 + 1 )); then (( $#rows == $2 + 1 )); return; fi
+        fi
+    done
 }
-END { cleanup() }
-$SIG{PIPE}='IGNORE';
-$SIG{INT}=$SIG{TERM}=$SIG{ALRM}=sub { die "Training interrupted\n" };
-while ($step < $target) {
-    alarm 15;
-    @active = ();
-    for my $rank (0..$workers-1) {
-        my $pid = open3(my $in, my $out, '>&STDERR', $bin, '--worker');
-        push @active, [$pid, $in, $out];
-        print $in "1\n$w$rank\n$workers\n" or die "Worker input failed\n";
-    }
-    if (defined($drop) && $step+1 == $drop) {
-        kill 9, $active[-1][0] or die "Failed to inject loss\n";
-        undef $drop;
-    }
-    my ($parts,$rss,$failed) = ('',0,0);
-    for my $p (@active) {
-        my ($pid,$in,$out) = @$p;
-        for (1..14) {
-            my $item = <$out>;
-            if (!defined $item) { $failed=1; last }
-            die "Malformed gradient\n" unless $item =~ /^-?[0-9]{1,19}\n$/;
-            $parts .= $item;
-        }
-        last if $failed;
-        if (open my $sm, '<', "/proc/$pid/smaps_rollup") {
-            while (<$sm>) { $rss += $1 if /^Rss:\s+(\d+)/ }
-        }
-    }
-    $peak = $rss if $rss > $peak;
-    for my $p (@active) {
-        my ($pid,$in,$out) = @$p;
-        print $in "7\n";
-        close $in;
-        if (waitpid($pid,0)!=$pid || $? != 0) { $failed=1 }
-        $p->[0]=0;
-    }
-    if ($failed) {
-        die "Retry budget exhausted\n" if ++$retries > 1;
-        ($step,$w)=Batch::load($path,$id);
-        next;
-    }
-    $w = Batch::invoke($bin, "2\n$w$workers\n$parts");
-    $step++;
-    Batch::commit($dir,$id,$step,$w);
-    alarm 0;
+reap() {
+    # A closed output pipe alone does not establish process termination.
+    local -i spins=0
+    while kill -0 "$children[$1]" 2>/dev/null; do
+        (( EPOCHREALTIME < deadline )) || return 1
+        if (( ++spins > 16 )); then zselect -t 1 || :; fi
+    done
+    local -i rc=0
+    wait "$children[$1]" 2>/dev/null || rc=$?
+    children[$1]=0
+    return "$rc"
 }
-printf STDERR "workers=%d trained=%d retries=%d seconds=%.4f worker_rss_kib=%s\n",
-    $workers,$step-$initial,$retries,timestamp()-$elapsed,$peak || "unavailable";
-print Batch::invoke($bin, "3\n$w");
+invoke() {
+    spawn "$1" && receive "$readers[1]" 0 && reap 1 || fail 'Model call failed'
+    local -a lines=("${(@f)REPLY}")
+    local -i expected=12
+    if [[ $1 == 3* ]]; then expected=10; fi
+    [[ $REPLY == *$'\n' ]] && (( $#lines == expected + 1 )) || fail "Malformed worker reply"
+    cleanup
+}
+integer peak=0 retries=0 step=0
+weights=''
+gradients() {
+    local -i i rss=0
+    local key amount rest
+    for (( i=0; i<workers; i++ )); do
+        spawn $'1\n'"$weights$i"$'\n'"$workers"$'\n' || return 1
+    done
+    if (( drop == step + 1 )); then
+        kill -KILL "$children[-1]" || fail 'Failed to inject loss'
+        drop=0
+    fi
+    parts=''
+    for (( i=1; i<=workers; i++ )); do
+        receive "$readers[$i]" 14 || return 1
+        parts+=$REPLY
+        if [[ -r /proc/$children[$i]/smaps_rollup ]]; then
+            while read -r key amount rest; do
+                if [[ $key == Rss: && $amount == [0-9]## ]]; then rss=$((rss + amount)); break; fi
+            done <"/proc/$children[$i]/smaps_rollup" || :
+        fi
+    done
+    if (( rss > peak )); then peak=$rss; fi
+    for (( i=1; i<=workers; i++ )); do
+        print -ru "$writers[$i]" -- 7 || return 1
+        receive "$readers[$i]" 0 && [[ -z $REPLY ]] && reap "$i" || return 1
+    done
+    return 0
+}
+
+if [[ -e $checkpoint || -L $checkpoint ]]; then
+    load
+else
+    deadline=$(( EPOCHREALTIME + 15 ))
+    invoke $'0\n'
+    weights=$REPLY
+    save
+fi
+(( step <= target )) || fail 'Checkpoint is newer than requested step'
+integer initial=$step
+float started=$EPOCHREALTIME
+while (( step < target )); do
+    deadline=$(( EPOCHREALTIME + 15 ))
+    if ! gradients; then
+        cleanup
+        (( ++retries == 1 )) || fail 'Retry budget exhausted'
+        load
+        continue
+    fi
+    cleanup
+    print -rnu "$request" -- $'reduce\n'"$weights$parts"
+    receive "$response" "$((14 + 14*workers))" || fail "Malformed gradient"
+    invoke "$REPLY"
+    weights=$REPLY
+    (( ++step ))
+    save
+done
+rss_report=$peak
+if (( ! peak )); then rss_report=unavailable; fi
+print -ru "$request" -- stop
+wait "$policy"
+policy=0
+printf 'workers=%d trained=%d retries=%d seconds=%.4f worker_rss_kib=%s\n' "$workers" "$((step-initial))" "$retries" "$((EPOCHREALTIME-started))" "$rss_report" >&2
+deadline=$(( EPOCHREALTIME + 15 ))
+invoke $'3\n'"$weights"
+print -rn -- "$REPLY"

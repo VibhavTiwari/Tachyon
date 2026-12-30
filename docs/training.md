@@ -1,6 +1,6 @@
 # Train and serve a tiny transformer
 
-This two-token experiment tests attention, reproducibility and recovery. The model, numerical gradients, update and prediction are native Tachyon. A Perl coordinator starts CPU workers and manages checkpoints. A separate Perl process exposes the native scorer over loopback HTTP. The experiment requires the core Perl modules for sockets, file handling, timing and SHA-256.
+This two-token experiment tests attention, reproducibility and recovery. Tachyon implements the model, gradients, updates, prediction, [packet checks and promotion rules](../experimental/training/batch.ty). A zsh host launcher supplies process pipes, locking and deadlines. The remaining loopback HTTP adapter uses Perl for sockets and child processes. The checker uses the compiler’s existing SHA-256 implementation. The packaging command assembles that source with the training rules before compilation.
 
 ## Build and train
 
@@ -69,13 +69,13 @@ This single-request-at-a-time service binds to loopback. It offers no user authe
 
 ## Measurements and limits
 
-Run `./experimental/training/test` for development and production. Both modes trained from validation error 0.49220955 to 0.02698737 after 20 steps. Resuming at step 12 and killing a worker at step 14 produced the same final checkpoint as uninterrupted training in that mode. All nine predictions and validation loss were identical across both modes and worker counts. The test also rejects a damaged checkpoint, builds with the registry offline and probes a live endpoint with valid, inaccurate and over-budget versions.
+Run `./experimental/training/test` for development and production. Both modes trained from validation error 0.49220955 to 0.02698737 after 20 steps. Resuming at step 12 and killing a worker at step 14 produced the same final checkpoint as uninterrupted training in that mode. All nine predictions and validation loss were identical across both modes and worker counts. The test also rejects a damaged checkpoint, out-of-range weights with a valid digest, symlinks, mismatched worker binaries and concurrent writers, builds with the registry offline and probes a live endpoint with valid, inaccurate and over-budget versions.
 
-Nine paired 20-step production runs on shared Linux x86-64 alternated the order of one and two workers. Each run used a new directory. Timings include worker launches, gradient collection, reduction and checkpoint writes.
+Nine paired 20-step production runs on shared Linux x86-64 alternated the order of one and two workers. Each run used a new directory. The native checker stays alive for the training run and closes before the final report. Timings include worker launches, gradient collection, reduction and checkpoint writes. They exclude checker compilation, initial setup and the final report.
 
 | CPU workers | Median | Range | Largest sampled worker RSS sum |
 | ---: | ---: | ---: | ---: |
-| 1 | 130.1 ms | 91.3–335.5 ms | 72 KiB |
-| 2 | 139.8 ms | 125.6–179.7 ms | 144 KiB |
+| 1 | 94.5 ms | 82.1–138.7 ms | 72 KiB |
+| 2 | 108.4 ms | 102.2–177.2 ms | 144 KiB |
 
 Two workers had a slower median for this tiny batch. The Linux sampler reads worker resident memory while each process waits for acknowledgement. It excludes the coordinator and reducer, may count shared pages twice and can miss transient peaks. Timing and memory on other systems will vary. These runs used processes on one CPU host. Multi-device training, accelerator memory use and network scaling remain unverified.

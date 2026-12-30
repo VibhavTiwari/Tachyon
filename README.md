@@ -85,6 +85,7 @@ The new project includes a test and a program that prints `9`. The [developer gu
 
 The [syntax guide](docs/syntax.md) pairs each program with its expected output.
 
+- [Native actors and live upgrades](docs/actors.md), [proof checking](docs/proofs.md) and [last-use ownership](docs/ownership.md)
 - [Type inference](docs/syntax.md#type-inference), [storage and tensor views](docs/numeric.md)
 - [Variables and printing](docs/syntax.md#the-basics) and [reading input](docs/syntax.md#read-standard-input)
 - [Modules and tests](docs/syntax.md#projects-and-tests), [early returns and errors](docs/syntax.md#handle-bad-input-and-return-early) and [file operations](docs/files.md)
@@ -95,16 +96,18 @@ The [syntax guide](docs/syntax.md) pairs each program with its expected output.
 
 ## Experiments
 
-Try [parallel workers](docs/tasks.md) and [a small CPU model](docs/data.md) from the checkout. The optional task adapter and editor server use Perl. The compiler and the model run as Tachyon binaries.
+Try [parallel workers](docs/tasks.md) and [a small CPU model](docs/data.md) from the checkout. The optional process-pool adapter uses Perl. The compiler and the model run as Tachyon binaries.
 
 ```sh
 ./bin/tachyon tasks experimental/tasks/example experimental/tasks/square.ty
 ./bin/tachyon run experimental/data -- group experimental/data/countries.csv <experimental/data/transactions.csv
 ```
 
-The [experimental guide](docs/syntax.md#experimental-contracts-and-services) also covers checked slice contracts, live upgrades, columnar data, transformer training and accelerator experiments. The host adapters use Perl. GPU dispatch additionally requires Node and a compatible WebGPU provider.
+The [experimental guide](docs/syntax.md#experimental-contracts-and-services) also covers checked slice contracts, live upgrades, columnar data, transformer training and accelerator experiments. The process and recovery adapters use Perl. Accelerator tests currently exercise the CPU implementation.
 
 ## Development
+
+The [implementation audit](docs/audit.md) records what passed, where timings changed and which platform and safety claims still need evidence.
 
 Run `./bin/tachyon test` to rebuild the compiler and run the [local tests](tests-native/README.md). On an Apple Silicon Mac, run `./tools/setup-mac` once per clone to test commits automatically before pushing.
 

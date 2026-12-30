@@ -1,0 +1,621 @@
+// Text processing shared by developer commands. Inputs are read as UTF-8.
+// An error stops publication of the caller's staged files.
+fn space(c: Int) -> Bool { c == 32 or c == 9 }
+fn digit(c: Int) -> Bool { c >= 48 and c <= 57 }
+fn letter(c: Int) -> Bool { c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) }
+
+fn skip(line: String, start: Int) -> Int {
+    var i = start
+    while space(textbyte(line, i)) { i = i + 1 }
+    i
+}
+
+fn starts(line: String, start: Int, token: String) -> Bool {
+    if start + textlen(token) > textlen(line) { return false }
+    for i in 0 until textlen(token) {
+        if textbyte(line, start + i) != textbyte(token, i) { return false }
+    }
+    true
+}
+
+fn has(line: String, token: String) -> Bool {
+    if textlen(token) == 0 { return true }
+    for i in 0 until textlen(line) {
+        if textbyte(line, i) == textbyte(token, 0) and starts(line, i, token) { return true }
+    }
+    false
+}
+
+fn identifier(name: String) -> Bool {
+    if not letter(textbyte(name, 0)) { return false }
+    for i in 1 until textlen(name) {
+        let c = textbyte(name, i)
+        if not letter(c) and not digit(c) { return false }
+    }
+    true
+}
+
+fn digits(text: String, start: Int) -> Bool {
+    if start >= textlen(text) { return false }
+    for i in start until textlen(text) {
+        if not digit(textbyte(text, i)) { return false }
+    }
+    true
+}
+
+fn natural(text: String) -> Bool {
+    digits(text, 0) and (textlen(text) == 1 or textbyte(text, 0) != 48)
+}
+
+fn fields(line: String) -> List[String] {
+    var tokens: List[String] = []
+    var i = skip(line, 0)
+    while i < textlen(line) {
+        let start = i
+        while i < textlen(line) and not space(textbyte(line, i)) { i = i + 1 }
+        tokens = tokens.push(text_slice(line, start, i))
+        i = skip(line, i)
+    }
+    tokens
+}
+
+fn pinned(version: String) -> Bool {
+    let parts = version.split(".")
+    if parts.len() != 3 { return false }
+    for item in parts {
+        if not natural(item) { return false }
+    }
+    true
+}
+
+fn digest(text: String) -> Bool {
+    if textlen(text) != 64 { return false }
+    for i in 0 until 64 {
+        let c = textbyte(text, i)
+        if not digit(c) and (c < 97 or c > 102) { return false }
+    }
+    true
+}
+
+// The caller consumes this normalized file only after all rows pass.
+fn dependencies(file: File, path: String, locked: Bool) -> Result[Int, String] {
+    var names: Set[String] = set()
+    var number = 0
+    while true {
+        match read_line(file) {
+            Err(reason) => {
+                if reason == "eof" { break }
+                return Err(reason)
+            }
+            Ok(line) => {
+                number = number + 1
+                if not locked and (line.trim() == "" or starts(line.trim(), 0, "#")) { continue }
+                let parts = fields(line)
+                let count = if locked { 3 } else { 2 }
+                let invalid = parts.len() != count or not identifier(parts.at(0)) or not pinned(parts.at(1)) or names.contains(parts.at(0))
+                if locked {
+                    if invalid or not digest(parts.at(2)) { return Err("Invalid Tachyon.lock. Run resolve again.") }
+                } else {
+                    if invalid { return Err(f"Use one exact version per dependency. Check line {number} of {path}.") }
+                }
+                print(parts.join(" "))
+                names = names.insert(parts.at(0))
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn format_source(file: File) -> Result[Int, String] {
+    var depth = 0
+    var number = 0
+    var padding = "    "
+    while true {
+        match read_line(file) {
+            Err(reason) => {
+                if reason == "eof" { break }
+                return Err(reason)
+            }
+            Ok(line) => {
+                number = number + 1
+                var quoted = false
+                var comment = false
+                let first = skip(line, 0)
+                let old = if textbyte(line, first) == 125 { depth - 1 } else { depth }
+                var i = first
+                var end = textlen(line)
+                while i < end {
+                    let c = textbyte(line, i)
+                    i = i + 1
+                    if quoted and c == 92 { i = i + 1; continue }
+                    if c == 34 { quoted = not quoted; continue }
+                    if quoted { continue }
+                    if c == 47 and textbyte(line, i) == 47 { comment = true; break }
+                    if c == 123 { depth = depth + 1 }
+                    if c == 125 {
+                        depth = depth - 1
+                        if depth < 0 { return Err(f"Line {number}: Extra closing brace.") }
+                    }
+                }
+                if quoted { return Err(f"Line {number}: Close the string before formatting.") }
+                if not comment {
+                    while end > first and space(textbyte(line, end - 1)) { end = end - 1 }
+                }
+                if first == end { print(""); continue }
+                while textlen(padding) < old * 4 { padding = concat(padding, padding) }
+                print(concat(text_slice(padding, 0, old * 4), text_slice(line, first, end)))
+            }
+        }
+    }
+    if depth != 0 { return Err(f"Line {number}: Add the missing closing brace.") }
+    Ok(0)
+}
+
+fn width(name: String) -> Int {
+    if name == "i8" or name == "u8" { return 1 }
+    if name == "i16" or name == "u16" { return 2 }
+    if name == "i32" or name == "u32" or name == "f32" { return 4 }
+    if name == "i64" or name == "u64" or name == "f64" { return 8 }
+    0
+}
+
+fn small(text: String) -> Int {
+    if textlen(text) > 5 or not natural(text) { return -1 }
+    var n = 0
+    for i in 0 until textlen(text) { n = n * 10 + textbyte(text, i) - 48 }
+    n
+}
+
+// Validate each field offset and the complete record before returning sizes.
+fn abi(file: File) -> Result[Int, String] {
+    var number = 0
+    var stage = 0
+    var size = 0
+    var request = 0
+    var align = 0
+    var offset = 0
+    var widest = 0
+    var names: Set[String] = set()
+    let incomplete = "Fields must fill the record at its natural alignment."
+    while true {
+        match read_line(file) {
+            Err(reason) => {
+                if reason == "eof" { break }
+                return Err(reason)
+            }
+            Ok(line) => {
+                number = number + 1
+                let prefix = f"ABI line {number}: "
+                if number == 1 {
+                    if line != "tachyon-v1 little" { return Err(concat(prefix, "Use tachyon-v1 little.")) }
+                    continue
+                }
+                let row = fields(line)
+                let label = if row.len() == 0 { "" } else { row.at(0) }
+                if label == "input" or label == "output" {
+                    if (label == "input" and stage != 0) or (label == "output" and stage != 1) {
+                        return Err(concat(prefix, "Describe the input before the output."))
+                    }
+                    if stage == 1 and (offset != size or widest != align or size % align != 0) {
+                        return Err(concat(prefix, incomplete))
+                    }
+                    request = size
+                    size = if row.len() == 3 { small(row.at(1)) } else { 0 }
+                    align = if row.len() == 3 { small(row.at(2)) } else { 0 }
+                    if size < 1 or size > 65536 or (align != 1 and align != 2 and align != 4 and align != 8) {
+                        return Err(concat(prefix, "Use a size from 1 to 65536 and an alignment of 1, 2, 4 or 8."))
+                    }
+                    stage = stage + 1
+                    names = set()
+                    offset = 0
+                    widest = 0
+                    continue
+                }
+                if stage == 0 or row.len() != 4 or label != "field" or not identifier(row.at(1)) or names.contains(row.at(1)) {
+                    return Err(concat(prefix, "Give each field a unique name."))
+                }
+                let name = row.at(1)
+                names = names.insert(name)
+                let bytes = width(row.at(2))
+                if bytes == 0 { return Err(concat(prefix, "Choose a fixed-width integer or float. References cannot cross this boundary.")) }
+                if small(row.at(3)) != offset or offset % bytes != 0 or offset + bytes > size {
+                    return Err(f"{prefix}Check the offset, alignment and size of {name}.")
+                }
+                if bytes > widest { widest = bytes }
+                offset = offset + bytes
+            }
+        }
+    }
+    if stage != 2 { return Err(f"ABI line {number}: Include both input and output.") }
+    if offset != size or widest != align or size % align != 0 { return Err(f"ABI line {number}: {incomplete}") }
+    print(f"{request} {size}")
+    Ok(0)
+}
+
+fn public_name(line: String, first: Int) -> Int {
+    if not starts(line, first, "pub") or not space(textbyte(line, first + 3)) { return -1 }
+    let keyword = skip(line, first + 3)
+    if not starts(line, keyword, "fn") or not space(textbyte(line, keyword + 2)) { return -1 }
+    skip(line, keyword + 2)
+}
+
+// Compile exported examples as an external caller. Keep private names hidden.
+fn document(file: File, unit: String, required: Bool, path: String) -> Result[Int, String] {
+    var imports: List[String] = []
+    var calls: List[String] = []
+    var comments: List[String] = []
+    var examples: List[String] = []
+    var number = 0
+    while true {
+        match read_line(file) {
+            Err(reason) => {
+                if reason == "eof" { break }
+                return Err(reason)
+            }
+            Ok(line) => {
+                number = number + 1
+                let first = skip(line, 0)
+                let end = textlen(line)
+                if first == end { continue }
+                if starts(line, first, "///") {
+                    var i = first + 3
+                    if space(textbyte(line, i)) { i = i + 1 }
+                    if starts(line, i, "example") and space(textbyte(line, i + 7)) {
+                        examples = examples.push(text_slice(line, skip(line, i + 7), end))
+                    } else {
+                        comments = comments.push(concat(text_slice(line, i, end), " "))
+                    }
+                    continue
+                }
+                let pos = public_name(line, first)
+                if pos < 0 {
+                    if comments.len() != 0 or examples.len() != 0 {
+                        return Err(f"{unit}.ty:{number}: Place /// examples directly above a pub fn.")
+                    }
+                    continue
+                }
+                var i = pos
+                while letter(textbyte(line, i)) or digit(textbyte(line, i)) { i = i + 1 }
+                let name = text_slice(line, pos, i)
+                if not identifier(name) { return Err(f"{unit}.ty:{number}: Give this function a name.") }
+                while i < end and textbyte(line, i) != 123 { i = i + 1 }
+                if i < end {
+                    while i > pos and space(textbyte(line, i - 1)) { i = i - 1 }
+                }
+                let signature = text_slice(line, pos, i)
+                if not has(signature, ")") {
+                    return Err(f"{unit}.ty:{number}: Keep the public signature on one line for documentation.")
+                }
+                imports = imports.push(f"from {unit} import {name}\n")
+                print(f"{unit}.{signature}  {join_text(comments)}")
+                for example in examples {
+                    if not starts(example, 0, name) or textbyte(example, skip(example, textlen(name))) != 40 {
+                        return Err(f"{unit}.ty:{number}: Start this example with {name}(...).")
+                    }
+                    let id = calls.len() + 1
+                    calls = calls.push(f"fn docExample{id}() {{ {example} }}\n")
+                    print(concat("    ", example))
+                }
+                comments = []
+                examples = []
+            }
+        }
+    }
+    if comments.len() != 0 or examples.len() != 0 { return Err(f"{unit}.ty:{number}: An example has no public function.") }
+    if imports.len() == 0 and required { return Err(f"{unit}.ty:{number}: A library module needs a public function.") }
+    if imports.len() > 0 { calls = calls.push("fn main() { 0 }\n") }
+    write_file(path, concat(join_text(imports), join_text(calls)), file)
+}
+
+fn filter_lines(file: File, explain: Bool, query: String) -> Result[Int, String] {
+    var show = false
+    while true {
+        match read_line(file) {
+            Err(reason) => {
+                if reason == "eof" { break }
+                return Err(reason)
+            }
+            Ok(line) => {
+                if explain {
+                    if has(line, "This needs Int.") { print("Try a whole number such as 1 here. Use 0 for zero.") }
+                    if has(line, "This needs Bool.") { print("Use true or false here, or write a comparison such as value > 0.") }
+                    if has(line, "This needs String.") { print("Give this step text such as \"hello\".") }
+                    if has(line, "isn't defined here") and not has(line, "Did you mean") {
+                        print("For example, give count a value with let count = 0 before using it.")
+                    }
+                } else {
+                    if not starts(line, 0, "    ") { show = has(line.lower(), query) }
+                    if show { print(line) }
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
+// The observer is a separate compiler build. Each edit must match exactly
+// once so a changed compiler cannot silently lose or duplicate a probe.
+fn probe_point(line: String) -> Int {
+    if starts(line, 0, "fn runtime_frame_size()") { return 1 }
+    if starts(line, 0, "fn blk_declare(mut)") { return 2 }
+    if textbyte(line, 0) == 32 and text_slice(line, skip(line, 0), textlen(line)) == "let node = ir(3, slot, rhs, 0, mut, 0)" { return 3 }
+    if starts(line, 0, "    var leaf = ") { return 4 }
+    if starts(line, 0, "    let frame = (mem(100)") { return 5 }
+    if line == "    runtime_print_1()" { return 6 }
+    if line == "    r_add_imm(27, 31, 0)" { return 7 }
+    if line == "    r_label(\"rt_alloc_ready\")" { return 8 }
+    if line == "    r_label(\"rt_terminate\")" { return 9 }
+    if line == "    poke(108, 0)" { return 10 }
+    if line == "        cg_release(0, 0)" { return 11 }
+    if line == "        cg_bind(a, b, c, free)" { return 12 }
+    0
+}
+
+fn instrument() -> Result[Int, String] {
+    let mismatch = "The observer no longer matches the compiler. Update the probe points before continuing."
+    var used: Set[Int] = set()
+    var index = 1
+    while true {
+        match arg(index) {
+            Err(reason) => {
+                if reason == "argument" { break }
+                return Err(reason)
+            }
+            Ok(path) => {
+                let file = open_file(path)?
+                while true {
+                    match read_line(file) {
+                        Err(reason) => {
+                            if reason == "eof" { break }
+                            return Err(reason)
+                        }
+                        Ok(line) => {
+                            let point = probe_point(line)
+                            if point == 0 { print(line); continue }
+                            if used.contains(point) { return Err(mismatch) }
+                            used = used.insert(point)
+                            if point == 1 {
+                                print(concat("fn probe_base()", text_slice(line, textlen("fn runtime_frame_size()"), textlen(line))))
+                                continue
+                            }
+                            if point == 3 {
+                                print("            let node = probe_decl(ir(3, slot, rhs, 0, mut, 0),id,probe_position)")
+                                continue
+                            }
+                            if point == 5 { print("    probe_leave()") }
+                            if point == 6 { print("    probe_printer()") }
+                            print(line)
+                            if point == 2 { print("    let probe_position = mem(mem(3)+2)") }
+                            if point == 4 { print("    if probe_mode() != 1 { leaf = false }") }
+                            if point == 7 { print("    probe_start()") }
+                            if point == 8 { print("    probe_count()") }
+                            if point == 9 { print("    probe_total()") }
+                            if point == 10 { print("    probe_enter(self)") }
+                            if point == 11 { print("        probe_leave()") }
+                            if point == 12 { print("        probe_local(n,a,typ(b))") }
+                        }
+                    }
+                }
+            }
+        }
+        index = index + 1
+    }
+    if used.len() != 12 { return Err(mismatch) }
+    Ok(0)
+}
+
+fn events(file: File, command: String, name: String, prefix: String, point: String) -> Result[Int, String] {
+    var symbols: Map[String, String] = {}
+    var boolean = false
+    while true {
+        match read_line(file) {
+            Err(reason) => {
+                if reason == "eof" { break }
+                return Err(reason)
+            }
+            Ok(line) => {
+                let row = fields(line)
+                if row.len() >= 4 and row.at(0) == "@fn" {
+                    let location = f"{row.at(2)} in {prefix}{row.at(3)}"
+                    symbols = symbols.put(row.at(1), location)
+                }
+                if row.len() >= 2 and row.at(0) == "@active" { boolean = row.at(1) == "Bool" }
+            }
+        }
+    }
+    var stack: List[String] = []
+    var seen = false
+    while true {
+        match read_input() {
+            Err(reason) => {
+                if reason == "eof" { break }
+                return Err(reason)
+            }
+            Ok(line) => {
+                let first = if textbyte(line, 1) == 45 { 2 } else { 1 }
+                if textbyte(line, 0) != 64 or not digits(line, first) { print(line); continue }
+                let value = text_slice(line, 1, textlen(line))
+                if command == "profile" { print(f"Heap allocations: {value}") }
+                else if command == "debug" {
+                    print(f"Stopped at {point}")
+                    if boolean { let flag = value != "0"; print(f"{name} = {flag}") }
+                    else { print(f"{name} = {value}") }
+                } else if value == "0" {
+                    if stack.len() > 0 { stack = stack.pop() }
+                } else {
+                    let location = symbols.get_or(value, "")
+                    if location == "" { print(line); continue }
+                    stack = stack.push(location)
+                }
+                seen = true
+            }
+        }
+    }
+    if command == "trace" and stack.len() > 0 {
+        print("Active calls, innermost first")
+        var depth = stack.len()
+        while depth > 0 and depth > stack.len() - 32 {
+            depth = depth - 1
+            print(concat("  ", stack.at(depth)))
+        }
+        if depth > 0 { print(f"  {depth} earlier calls") }
+    }
+    if not seen and command == "debug" { return Err("The breakpoint was never reached.") }
+    Ok(0)
+}
+
+// Bound the range before generating any source. The optional fourth column
+// is a literal expectation and never becomes part of the program.
+fn edge_input(text: String) -> Int {
+    let negative = textbyte(text, 0) == 45
+    let first = if negative { 1 } else { 0 }
+    if not digits(text, first) { return 10001 }
+    var value = 0
+    for i in first until textlen(text) {
+        value = value * 10 + textbyte(text, i) - 48
+        if value > 10000 { return 10001 }
+    }
+    if negative { -value } else { value }
+}
+
+fn edge_case(rule: String, n: Int, expected: String) -> Bool {
+    var expression = ""
+    var want = ""
+    if rule == "index" {
+        expression = f"[4, 8, 15].at({n})"
+        want = if n == 0 { "4" } else if n == 1 { "8" } else if n == 2 { "15" } else { "bounds" }
+    } else if rule == "slice" {
+        expression = f"[4, 8, 15][0 until {n}].sum()"
+        want = if n == 0 { "0" } else if n == 1 { "4" } else if n == 2 { "12" } else if n == 3 { "27" } else { "bounds" }
+    } else if rule == "byte" {
+        expression = f"bytes([{n}]).sum()"
+        want = if n < 0 or n > 255 { "byte" } else { text_int(n) }
+    } else if rule == "quotient" or rule == "remainder" {
+        // Use subtraction as a separate oracle for division and remainder.
+        expression = if rule == "quotient" { f"-137 / {n}" } else { f"-137 % {n}" }
+        want = "divzero"
+        if n != 0 {
+            let divisor = if n < 0 { -n } else { n }
+            var total = 137
+            var count = 0
+            while total >= divisor {
+                total = total - divisor
+                count = count + 1
+            }
+            if rule == "remainder" { want = text_int(-total) }
+            else { want = text_int(if n < 0 { count } else { -count }) }
+        }
+    } else if rule == "overflow" and n >= 0 {
+        expression = f"9223372036854775807 + {n} - 9223372036854775807"
+        want = if n == 0 { "0" } else { "overflow" }
+    } else if rule == "short" {
+        expression = f"if {n} == 0 or 1 / {n} == 1 {{ 10 }} else {{ 20 }}"
+        want = if n == 0 or n == 1 { "10" } else { "20" }
+    } else if rule == "unicode" and n >= 0 and n <= 2 {
+        expression = f"textbyte(\"éa\", {n})"
+        want = if n == 0 { "195" } else if n == 1 { "169" } else { "97" }
+    } else { return false }
+    if expected != "" { want = expected }
+    print(f"{rule}\t{n}\t{want}\t{expression}")
+    true
+}
+
+fn edges(file: File) -> Result[Int, String] {
+    var number = 0
+    var count = 0
+    while true {
+        match read_line(file) {
+            Err(reason) => {
+                if reason == "eof" { break }
+                return Err(reason)
+            }
+            Ok(line) => {
+                number = number + 1
+                let first = skip(line, 0)
+                if first == textlen(line) or textbyte(line, first) == 35 { continue }
+                let invalid = f"Invalid edge specification at line {number}."
+                let row = fields(line)
+                if row.len() < 3 or row.len() > 4 { return Err(invalid) }
+                let lo = edge_input(row.at(1))
+                let hi = edge_input(row.at(2))
+                if lo > hi or hi > 10000 or count + hi - lo + 1 > 512 { return Err(invalid) }
+                var expected = ""
+                if row.len() == 4 {
+                    expected = row.at(3)
+                    let pos = if textbyte(expected, 0) == 45 { 1 } else { 0 }
+                    if lo != hi or not digits(expected, pos) { return Err(invalid) }
+                }
+                for n in lo to hi {
+                    if not edge_case(row.at(0), n, expected) { return Err(invalid) }
+                    count = count + 1
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int, String] {
+    let command = arg(0)?
+    if command == "instrument" { return instrument() }
+    let path = arg(1)?
+    if command == "version" {
+        if not pinned(path) { quit(1) }
+        return Ok(0)
+    }
+    let file = open_file(path)?
+    if command == "fmt" { return format_source(file) }
+    if command == "edges" { return edges(file) }
+    if command == "abi" { return abi(file) }
+    if command == "doc" { return document(file, arg(2)?, arg(3)? == "1", arg(4)?) }
+    if command == "search" { return filter_lines(file, false, arg(2)?.lower()) }
+    if command == "explain" { return filter_lines(file, true, "") }
+    if command == "deps" or command == "lock" { return dependencies(file, path, command == "lock") }
+    if command == "events" { return events(file, arg(2)?, arg(3)?, arg(4)?, arg(5)?) }
+    Err("Unknown developer tool.")
+}
+
+fn main() {
+    match run() {
+        Ok(_) => quit(0)
+        Err(message) => {
+            let size = textlen(message)
+            workspace(size / 8 + 1)
+            for i in 0 until size { setbyte(i, textbyte(message, i)) }
+            setbyte(size, 10)
+            warn(0, size + 1)
+            quit(1)
+        }
+    }
+}
+
+test "canonical names, versions and digests" {
+    assert identifier("Price_2")
+    assert not identifier("2Price")
+    assert not identifier("../price")
+    assert pinned("1.0.10")
+    assert not pinned("1.01.0")
+    assert not pinned("1.0.0\n")
+    assert not pinned("-1.0.0")
+    assert digest("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    assert not digest("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeZ")
+}
+
+test "ABI and generator boundaries" {
+    assert small("65536") == 65536
+    assert small("01") == -1
+    assert small("18446744073709551616") == -1
+    assert width("f32") == 4
+    assert width("ptr") == 0
+    assert edge_input("-10000") == -10000
+    assert edge_input("-10001") > 10000
+    assert edge_input("9223372036854775808") > 10000
+    assert edge_input("0; quit(1)") > 10000
+}
+
+test "public signatures and exact compiler probes" {
+    assert public_name("pub fn amount(x)", 0) == 7
+    assert public_name("pub fnx amount(x)", 0) == -1
+    assert probe_point("    poke(108, 0)") == 10
+    assert probe_point("    poke(108, 0) // changed") == 0
+}

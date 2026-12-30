@@ -1,0 +1,40 @@
+// TYC1 contains signed little-endian words after its four-byte header.
+// Build one block, then reuse it regardless of the number of blocks.
+const ROWS = 65536
+
+fn blocks() {
+    let text = match arg(0) { Ok(value) => value, Err(_) => "" }
+    let size = textlen(text)
+    if size < 1 or size > 5 or textbyte(text,0) == 48 { quit(1) }
+    var n = 0
+    for i in 0 until size {
+        let digit = textbyte(text,i) - 48
+        if digit < 0 or digit > 9 { quit(1) }
+        n = n*10 + digit
+    }
+    if n > 10000 { quit(1) }
+    n
+}
+
+fn main() {
+    let count = blocks()
+    workspace(1 + ROWS*2)
+    let header = "TYC1"
+    for i in 0 until 4 { setbyte(i,textbyte(header,i)) }
+    send(0,4)
+    poke(0,ROWS)
+    for i in 1 to ROWS step 4 {
+        poke(i,1)
+        poke(i+1,2)
+        poke(i+2,3)
+        poke(i+3,9)
+        poke(i+ROWS,7)
+        poke(i+ROWS+1,-2)
+        poke(i+ROWS+2,11)
+        poke(i+ROWS+3,500)
+    }
+    for i in 0 until count { send(0,8+ROWS*16) }
+    poke(0,0)
+    send(0,8)
+    quit(0)
+}

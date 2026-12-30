@@ -1,0 +1,35 @@
+// Produce matching inputs for the clean build and edit benchmarks.
+// A worker benchmark keeps each helper as a separate lowering unit.
+fn workers(count) {
+    print("module arithmetic")
+    for i in 1 to count { print(f"fn step{i}(n) {{ var x = n; x + {i} }}") }
+    print("pub fn calculate(n) {")
+    print("    var sum = 0")
+    for i in 1 to count { print(f"    sum = sum + step{i}(n)") }
+    print("    sum")
+    print("}")
+}
+
+fn chain(count, delta, reference: Bool) {
+    let signature = if reference { "(n: i64) -> i64" } else { "(n)" }
+    if reference { print("#![dialect(Rust)]") }
+    print(f"fn base{signature} {{ n + {delta} }}")
+    var prev = "base"
+    for i in 0 until count {
+        let n = i + 1
+        print(f"fn step{i}{signature} {{ {prev}(n) + {n} }}")
+        prev = f"step{i}"
+    }
+    if reference { print(f"fn main() {{ println!(\"{{}}\", {prev}(0)); }}") }
+    else { print(f"fn main() {{ {prev}(0) }}") }
+}
+
+fn main() {
+    let mode = input()
+    let count = input[Int]()
+    if count < 1 or count > 16384 { quit(1) }
+    if mode == "workers" { workers(count) }
+    else if mode == "ty" or mode == "rt" { chain(count,input[Int](),mode == "rt") }
+    else { quit(1) }
+    quit(0)
+}

@@ -10,7 +10,7 @@ case "$#:${1-}" in
     *) echo "Usage: tools/test-x86 [--check]" >&2; exit 2 ;;
 esac
 [ "$(uname -s):$(uname -m)" = Linux:x86_64 ] || fail "Run this test on x86-64 Linux."
-for program in awk cmp mktemp od tr; do
+for program in cmp mktemp od tr; do
     command -v "$program" >/dev/null || fail "Missing $program."
 done
 if [ "${1-}" = --check ]; then exit 0; fi

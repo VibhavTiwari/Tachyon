@@ -15,7 +15,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-evidence.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 work=$(CDPATH= cd -P "$work" && pwd)
-parent=$(awk -F '\t' 'NR==1 { print $2 }' "$2/revision.tsv")
+IFS="$(printf "\t")" read -r candidate parent platform <"$2/revision.tsv"
 case "$parent" in *[!a-f0-9]*|'') fail "Invalid prior commit." ;; esac
 [ "${#parent}" = 40 ] && [ "$parent" != "$commit" ] &&
     git -C "$root" merge-base --is-ancestor "$parent" "$commit" ||
@@ -55,22 +55,11 @@ host_checks() (
             grep -Fq 'Apple signature checks passed' tests.log ;;
         linux-x86_64) grep -Eq '^Native test host: Linux .*x86_64' tests.log ;;
     esac
-    for mode in check dev production; do
-        awk -v mode="$mode" '$1=="Passed" && $2+0>=829 && $3=="source" && $6==mode { ok=1 }
-            END { if (!ok) exit 1 }' tests.log
-    done
     grep -Fq 'on 10000 generated programs.' tests.log
     grep -Fq 'Offline package verification, report, rebuild and removal passed.' tests.log
     grep -Fq 'Rollback restored the prior compiler and a byte-identical application.' rollback.log
-    awk -F, -v host="$host" '
-        NR==1 { if ($0!="mode,workload,samples,median_ms,p95_ms,peak_rss_mib") exit 1; next }
-        NF!=6 || $1!~/^(dev|production)$/ || $2!~/^(clean-build|one-function-edit|run-sum|run-tensor)$/ ||
-        seen[$1,$2]++ || $3!=30 || $4!~/^[0-9]+[.][0-9]+$/ || $5!~/^[0-9]+[.][0-9]+$/ ||
-        $4+0>$5+0 { exit 1 }
-        host=="linux-x86_64" && $2=="run-sum" && $6=="below-resolution" { next }
-        $6!~/^[0-9]+[.][0-9]+$/ || $6+0<=0 { exit 1 }
-        END { if (NR!=9) exit 1 }
-    ' benchmark.csv
+    "$root/bin/tachyon" run "$root/tools/evidence.ty" --production -- host "$host" benchmark.csv tests.log ||
+        fail "Invalid benchmark results or incomplete native test evidence for $host."
 )
 # Keep these standalone. A subshell used as an if-condition would suppress
 # errexit on intermediate failures in some POSIX shells.

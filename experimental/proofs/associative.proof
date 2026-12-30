@@ -1,0 +1,21 @@
+add-zero x + y
+add-zero y
+symm
+refl x + y
+rewrite t, x + y = x + t
+trans
+assume (x + y) + z = x + (y + z)
+add-succ x + y, z
+hyp (x + y) + z = x + (y + z)
+succ
+trans
+add-succ x, y + z
+symm
+trans
+add-succ y, z
+symm
+refl x + succ(y + z)
+rewrite t, x + succ(y + z) = x + t
+trans
+intro
+induct z, (x + y) + z = x + (y + z)

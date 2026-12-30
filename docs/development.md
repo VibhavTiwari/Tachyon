@@ -16,7 +16,7 @@ The example prints `9`. The formatter handles one source file or the files in a 
 
 ## Use an editor
 
-Configure an editor with a language server command of `/path/to/bin/tachyon lsp /path/to/project`. Communication uses standard input and output. Only the editor server requires Perl and the core JSON::PP module.
+Configure an editor with a language server command of `/path/to/bin/tachyon lsp /path/to/project`. Communication uses standard input and output. The launcher compiles the [Tachyon language server](../tools/dev-lsp.ty) into a private directory for each session. It snapshots project files and invokes the compiler for diagnostics. The server reads JSON messages of up to 16 MiB and accepts local source files directly inside the project's `src` directory.
 
 The server checks unsaved buffers in a temporary project. It publishes the first compiler error with its file and position. It supports full document updates, UTF-16 positions, function completion, signature and local type hints, definition lookup and rename edits across project imports. It preserves explicit aliases when renaming the underlying export. The editor applies the edits. Check the preview before saving.
 
@@ -107,7 +107,7 @@ The command checks both layouts, requires identical declarations and sends one c
 
 ## Generate regression cases
 
-`./bin/tachyon edges` checks both compiler modes against independent expected values for 56 boundary cases. The [case specification](../tools/dev-edges.spec) lists an operation and an inclusive input interval. A single-input regression may supply its own expected integer, such as `index 1 1 8`. Run a custom file with `./bin/tachyon edges path/to/file.spec`.
+`./bin/tachyon edges` checks both compiler modes against independent expected values for 56 boundary cases. The [case specification](../tools/dev-edges.txt) lists an operation and an inclusive input interval. A single-input regression may supply its own expected integer, such as `index 1 1 8`. Run a custom file with `./bin/tachyon edges path/to/file.spec`.
 
 The generator accepts a bounded set of operations. It never evaluates shell code from a spec. On a mismatch it tries removing the wrapper function and intermediate variable while retaining the same failing stage, output and diagnostic. The result is the smallest reproducer found by those simplifications. The generator runs locally without a model or a network service.
 

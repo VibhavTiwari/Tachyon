@@ -51,7 +51,8 @@ if [ -n "$code" ]; then
     cat "$dir/smoke.ty" >>"$dir/sample.input"
 fi
 if [ -n "$suffix" ]; then
-    cp tools/verify-host.ps1 "$dir/"
+    sed "s/$/$(printf '\r')/" tools/verify-host.cmd >"$dir/verify-host.cmd"
+    ./bin/tachyon tools/verify-windows.ty --target "$target" --production -o "$dir/verify-host.exe"
 else
     cp tools/verify-host "$dir/"
 fi

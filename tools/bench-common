@@ -24,6 +24,7 @@ trap 'exit 1' INT TERM HUP
 work=$(CDPATH= cd "$work" && pwd -P)
 export HOME=$work/home
 mkdir "$HOME"
+./bin/tachyon tools/timing.ty --production -o "$work/timing"
 echo "Timer: $timer. Files are warm. Timings include process launch." >&2
 
 # Read the OS high-water mark, never the compiler virtual workspace size.
@@ -34,29 +35,11 @@ sample() {
         gnu) /usr/bin/time -f 'sample %e %M' "$@" ;;
         zsh) zsh -fc 'TIMEFMT="sample %*E %M"; { time "$@" }' sh "$@" ;;
     esac >"$work/out" 2>"$work/time" || { cat "$work/time" >&2; exit 1; }
-    awk -v timer="$timer" '
-        $2 == "real" { seconds=$1 }
-        $2 == "maximum" && $3 == "resident" { memory=$1/1048576 }
-        $1 == "sample" { seconds=$2; memory=$3/(timer=="gnu" ? 1024 : 1) }
-        END {
-            if (seconds !~ /^[0-9]+([.][0-9]+)?$/ || length(memory)==0) exit 1
-            printf "%.3f %.3f\n", seconds*1000, memory
-        }
-    ' "$work/time" >>"$work/samples" || { cat "$work/time" >&2; fail "Cannot parse timer output."; }
+    "$work/timing" "$timer" <"$work/time" >>"$work/samples" ||
+        { cat "$work/time" >&2; fail "Cannot parse timer output."; }
 }
 summary() {
-    sort -n "$work/samples" >"$work/sorted"
-    # For 30 samples the median is the mean of 15 and 16. The 95th
-    # percentile by nearest rank is the 29th smallest sample.
-    awk -v mode="$mode" -v workload="$1" '
-        NR==15 || NR==16 { mid+=$1 }
-        NR==29 { p95=$1 }
-        $2>peak { peak=$2 }
-        END {
-            if (NR!=30) exit 1
-            printf "%s,%s,%d,%.2f,%.2f,%s\n", mode, workload, NR, mid/2, p95,
-                   (peak ? sprintf("%.2f", peak) : "below-resolution")
-        }
-    ' "$work/sorted"
+    "$work/timing" summary "$mode" "$1" <"$work/samples" ||
+        fail "Expected 30 complete timing samples."
     : >"$work/samples"
 }

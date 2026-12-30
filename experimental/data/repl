@@ -41,15 +41,9 @@ from dense import derivative_of_square
 type Dual { value: Float64, tangent: Float64 }
 fn model(x, y) {
 TY
-awk -F, 'NR==2 {
-    if (NF!=6) exit 1
-    printf "    let weights = ["
-    for(i=1;i<=6;i++) {
-        if ($i !~ /^-?[0-9]+$/) exit 1
-        printf "%sFloat64(%s) / 1000000.0", (i>1?", ":""), $i
-    }
-    print "]"
-}' "$app/model.tn" >>"$work/header"
+weights=$(sed -n '2p' "$app/model.tn")
+printf '%s\n' "$weights" | grep -Eq '^-?[0-9]+(,-?[0-9]+){5}$' || fail "Invalid model weights."
+printf '%s\n' "$weights" | sed -E 's/-?[0-9]+/Float64(&) \/ 1000000.0/g; s/,/, /g; s/^/    let weights = [/; s/$/]/' >>"$work/header"
 cat >>"$work/header" <<'TY'
     predict(weights, Float64(x), Float64(y))
 }

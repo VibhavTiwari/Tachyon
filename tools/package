@@ -23,7 +23,7 @@ root=$work/tachyon
 for directory in bin bootstrap compiler docs examples examples/mobile examples/report \
     examples/report/src tests-native tools experimental/data/src \
     experimental/tasks/example/src experimental/live experimental/accelerators \
-    experimental/proofs experimental/distributed experimental/training/app/src \
+    experimental/actors/src experimental/proofs/kernel/src experimental/distributed experimental/training/app/src \
     experimental/training/learn/src experimental/training/network/src; do
     [ -d "$directory" ] && [ ! -L "$directory" ] || fail "Expected a directory at $directory."
     mkdir -p "$root/$directory"
@@ -34,18 +34,18 @@ for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty \
     bootstrap/tachyon-arm64.sha256 bootstrap/tachyon-linux-x86_64.sha256 \
     compiler/*.ty docs/*.md examples/*.ty examples/report/Tachyon.toml \
     examples/report/orders.csv examples/report/expected.csv examples/report/src/*.ty \
-    tests-native/README.md tests-native/*.cases tests-native/internals.ty \
+    tests-native/README.md tests-native/*.cases tests-native/internals.ty tests-native/fixtures.ty tests-native/probes.ty tests-native/metrics.ty tests-native/editor.ty \
     tests-native/examples.tsv tests-native/traps.tsv tests-native/prepare tests-native/run \
     tests-native/differential tests-native/files tests-native/hooks tests-native/orders \
     tests-native/owners tests-native/package tests-native/projects tests-native/targets \
     tests-native/backend tests-native/collections tests-native/dev tests-native/hosts \
-    tools/dev tools/dev-abi.awk tools/dev-doc.awk tools/dev-edges tools/dev-edges.spec \
-    tools/dev-format.awk tools/dev-lsp tools/dev-observe tools/dev-observe.awk tools/dev-probes.ty \
+    tools/dev tools/dev-tools.ty tools/dev-edges tools/dev-edges.txt \
+    tools/dev-lsp tools/dev-lsp.ty tools/dev-observe tools/dev-probes.ty \
     examples/mobile/README.md examples/mobile/pass.ty examples/mobile/fail.ty examples/mobile/prepare \
     examples/mobile/check examples/mobile/build-android examples/mobile/AndroidManifest.xml \
     examples/mobile/Probe.java examples/mobile/Probe.swift examples/mobile/project.pbxproj \
-    tools/compare-builds tools/target-kit tools/verify-host tools/verify-host.ps1 tools/bench-common tools/bench-workers \
-    tools/bench tools/bench-mac tools/bootstrap tools/check-evidence tools/digest \
+    tools/compare-builds tools/target-kit tools/verify-host tools/verify-host.cmd tools/verify-windows.ty tools/bench-common tools/bench-workers \
+    tools/bench tools/timing.ty tools/workloads.ty tools/bench-mac tools/bootstrap tools/check-evidence tools/evidence.ty tools/digest \
     tools/incremental tools/package tools/pre-push tools/project tools/rehearse \
     tools/release-check tools/rollback tools/setup-mac tools/test-incremental \
     tools/stable-check tools/stable-manifest tools/soak-check tools/upgrade-check tools/review-check \
@@ -57,11 +57,14 @@ for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty \
     experimental/tasks/counter.ty experimental/tasks/drive experimental/tasks/example/Tachyon.toml \
     experimental/tasks/example/src/*.ty experimental/tasks/measure experimental/tasks/run \
     experimental/tasks/soak experimental/tasks/square.ty experimental/tasks/test \
-    experimental/proofs/Contract.pm experimental/proofs/call.ty experimental/proofs/prefix.tyc experimental/proofs/prefix.proof \
-    experimental/proofs/check experimental/proofs/contracts experimental/proofs/prove experimental/proofs/test \
-    experimental/distributed/aggregate experimental/distributed/generate experimental/distributed/keys.csv \
+    experimental/actors/Tachyon.toml experimental/actors/src/*.ty \
+    experimental/proofs/kernel/Tachyon.toml experimental/proofs/kernel/src/*.ty \
+    experimental/proofs/run experimental/proofs/call.ty experimental/proofs/prefix.tyc experimental/proofs/prefix.proof \
+    experimental/proofs/associative.proof experimental/proofs/compose.proof experimental/proofs/zero-left.proof \
+    experimental/proofs/test \
+    experimental/distributed/aggregate experimental/distributed/generate experimental/distributed/columns.ty experimental/distributed/generate.ty experimental/distributed/keys.csv \
     experimental/distributed/worker.ty experimental/distributed/test \
-    experimental/training/Batch.pm experimental/training/package experimental/training/drive \
+    experimental/training/batch.ty experimental/training/package experimental/training/drive \
     experimental/training/serve experimental/training/test experimental/training/app/Tachyon.toml \
     experimental/training/app/dependencies.txt experimental/training/app/src/main.ty \
     experimental/training/learn/dependencies.txt experimental/training/learn/src/learn.ty \
@@ -69,8 +72,7 @@ for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty \
     experimental/live/Live.pm experimental/live/Events.pm experimental/live/Cluster.pm \
     experimental/live/v1.ty experimental/live/v2.ty experimental/live/console \
     experimental/live/run experimental/live/check experimental/live/test \
-    experimental/accelerators/adapter.mjs experimental/accelerators/math.wgsl \
-    experimental/accelerators/cpu.ty experimental/accelerators/train.wgsl \
+    experimental/accelerators/request.ty experimental/accelerators/cpu.ty \
     experimental/accelerators/run experimental/accelerators/test \
     tools/test-linux tools/test-mac tools/test-x86; do
     [ -f "$file" ] && [ ! -L "$file" ] || fail "Expected a regular file at $file."

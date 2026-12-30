@@ -47,7 +47,7 @@ if [ "${1-}" = -- ]; then shift; elif [ "$#" -gt 0 ]; then fail "Use -- before a
 "$root/bin/tachyon" "$source" --check
 {
     printf '%s' "$prod"
-    awk -f "$root/tools/dev-observe.awk" "$root"/compiler/*.ty
+    "$work/tools" instrument "$root"/compiler/*.ty
     cat "$root/tools/dev-probes.ty"
     printf 'fn probe_mode() { %s }\nfn probe_at() { %s }\n' "$probe" "$line"
     printf 'fn probe_name() { "%s" }\nfn probe_module() { "%s" }\n' "$local_name" "$module"
@@ -75,39 +75,11 @@ if [ "$cmd" = debug ]; then
 fi
 chmod 700 "$work/app"
 # Send events over a pipe. stdout and stdin belong to the application.
-# Save its actual exit code separately so awk cannot mask a failure.
+# Save its actual exit code separately so output handling preserves failures.
 exec 3>&1
 {
     status=0
     "$work/app" "$@" 2>&1 >&3 3>&- || status=$?
     echo "$status" >"$work/status"
-} | PREFIX=$prefix LOCATION=${point-} awk -v command="$cmd" -v local_name="$local_name" '
-FILENAME!="-" {
-    if ($1=="@fn") symbols[$2]=$3 " in " ENVIRON["PREFIX"] $4
-    if ($1=="@active") kind=$2
-    next
-}
-/^@-?[0-9]+$/ {
-    value=substr($0,2)
-    if(command=="profile") print "Heap allocations: " value
-    else if(command=="debug") {
-        print "Stopped at " ENVIRON["LOCATION"]
-        print local_name " = " (kind=="Bool" ? (value==0 ? "false" : "true") : value)
-    } else if(value==0) { if(depth>0)depth-- }
-    else if(value in symbols) stack[++depth]=symbols[value]
-    else { print; next }
-    seen=1; next
-}
-{ print }
-END {
-    if(command=="trace" && depth) {
-        print "Active calls, innermost first"
-        for(i=depth;i>0 && i>depth-32;i--)print "  " stack[i]
-        if(i>0)print "  " i " earlier calls"
-    }
-    if(!seen && command=="debug") {
-        print "The breakpoint was never reached."
-        exit 1
-    }
-}' "$work/symbols" - >&2
+} | "$work/tools" events "$work/symbols" "$cmd" "$local_name" "$prefix" "${point-}" >&2
 exit "$(cat "$work/status")"

@@ -5,13 +5,9 @@ cd "$(dirname "$0")/.."
 
 # Two snapshots differ in one literal in one helper. Every helper is
 # reachable, including in an optimised build. Never use the user's cache.
+./bin/tachyon tools/workloads.ty --production -o "$work/generate"
 for n in 1 2; do
-    awk -v delta="$n" 'BEGIN {
-        print "fn base(n) { n + " delta " }"
-        for (i=0; i<512; i++)
-            printf "fn step%d(n) { %s(n) + %d }\n", i, (i ? "step" (i-1) : "base"), i+1
-        print "fn main() { step511(0) }"
-    }' >"$work/$n.ty"
+    printf 'ty\n512\n%d\n' "$n" | "$work/generate" >"$work/$n.ty"
 done
 cat >"$work/sum.ty" <<'PROGRAM'
 fn sum(n, total) {

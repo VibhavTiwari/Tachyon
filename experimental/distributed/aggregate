@@ -1,146 +1,153 @@
-#!/usr/bin/env perl
-use strict;
-use warnings;
-use Config;
-use File::Temp qw(tempdir);
-use POSIX qw(_exit);
-use Fcntl qw(:DEFAULT);
-use Time::HiRes qw(time sleep);
-$Config{ivsize}>=8 or die "Use a 64-bit Perl.\n";
-umask 0077;
-my ($app,$lookup,$input,@how)=@ARGV;
-my $fault=(@how && $how[-1] eq '--interrupt') ? pop @how : '';
-my $local=(@how==1 && $how[0]=~/^[13]$/);
-defined $input && ($local || @how==3) or die "Usage: aggregate WORKER KEYS.csv FILE.tycol 1|3|HOST1 HOST2 HOST3 [--interrupt]\n";
-my $jobs=$local?$how[0]:3;
-if (!$local) {
-    my %seen;
-    for my $h (@how) {
-        $h=~/\A[A-Za-z0-9][A-Za-z0-9.-]{0,127}\z/ && !$seen{$h}++ or die "Use three distinct SSH aliases.\n";
+#!/bin/sh
+# The host starts processes and keeps retry files private. A compiled
+# Tachyon helper validates the lookup, column stream and worker replies.
+set -eu
+umask 077
+export LC_ALL=C
+fail() { echo "$*" >&2; exit 1; }
+usage() { fail 'Usage: aggregate [--codec COLUMNS] WORKER KEYS.csv FILE.tycol 1|3|HOST1 HOST2 HOST3 [--interrupt]'; }
+codec=
+if [ "${1-}" = --codec ]; then [ "$#" -ge 3 ] || usage; codec=$2; shift 2; fi
+[ "$#" -ge 4 ] || usage
+app=$1
+keys=$2
+input=$3
+shift 3
+inject=no
+remote=no
+case "$#" in
+    1|2)
+        case "$1" in 1|3) jobs=$1 ;; *) usage ;; esac
+        if [ "$#" = 2 ]; then [ "$2" = --interrupt ] || usage; inject=yes; fi ;;
+    3)
+        jobs=3
+        remote=yes
+        for host in "$@"; do
+            case "$host" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9.-]*) usage ;; esac
+            [ "${#host}" -le 128 ] || usage
+        done
+        [ "$1" != "$2" ] && [ "$1" != "$3" ] && [ "$2" != "$3" ] || fail 'Use three distinct SSH aliases.' ;;
+    *) usage ;;
+esac
+[ -f "$keys" ] || fail 'Use a regular key file.'
+[ "$input" = - ] || [ -f "$input" ] || fail 'Use a regular column file or standard input.'
+dir=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-columns.XXXXXXXX")
+pending=
+cleanup() {
+    trap - EXIT HUP INT TERM
+    for child in $pending; do kill -TERM "$child" 2>/dev/null || :; done
+    for child in $pending; do wait "$child" 2>/dev/null || :; done
+    rm -rf "$dir"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+join_all() {
+    while [ -n "$pending" ]; do
+        next=${pending%% *}
+        wait "$next" || fail "$1"
+        case "$pending" in *' '*) pending=${pending#* } ;; *) pending= ;; esac
+    done
+}
+if [ -z "$codec" ]; then
+    here=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+    codec=$dir/columns
+    "$here/../../bin/tachyon" "$here/columns.ty" --production -o "$codec"
+fi
+"$codec" lookup <"$keys" >"$dir/groups" || fail 'Invalid or repeated key, or invalid lookup header.'
+if [ "$input" != - ]; then exec <"$input"; fi
+shards=0
+if [ "$jobs" = 3 ]; then shards='0 1 2'; fi
+for i in $shards; do cp "$dir/groups" "$dir/$i.in"; done
+if [ "$jobs" = 1 ]; then
+    "$codec" partition 1 0 "$dir/0.rows" >>"$dir/0.in" || fail 'Invalid column stream.'
+else
+    # A pipe per reader bounds memory independently of input length.
+    # Readers spill disjoint blocks. No second copy of the file is stored.
+    for i in $shards; do
+        mkfifo "$dir/$i.pipe"
+        "$codec" partition 3 "$i" "$dir/$i.rows" <"$dir/$i.pipe" >>"$dir/$i.in" &
+        pending="${pending:+$pending }$!"
+    done
+    exec 3<&0
+    tee "$dir/1.pipe" "$dir/2.pipe" <&3 >"$dir/0.pipe" &
+    pending="$pending $!"
+    exec 3<&-
+    join_all 'Invalid column stream or incomplete spill.'
+fi
+exec </dev/null
+
+# Each attempt runs in its own supervisor. Kill and reap the command on
+# cancellation. A separate watchdog enforces the wall-clock deadline.
+worker() {
+    trap - EXIT
+    index=$1
+    shift
+    host=$1
+    pid=
+    alarm=
+    stop_alarm() {
+        if [ -n "$alarm" ]; then
+            kill -TERM "$alarm" 2>/dev/null || :
+            wait "$alarm" 2>/dev/null || :
+            alarm=
+        fi
     }
-    !$fault or die "Interrupt injection is local only.\n";
-}
-my $dir=tempdir('tachyon-columns-XXXXXXXX',TMPDIR=>1,CLEANUP=>1);
-sub read_bytes {
-    my ($file,$size)=@_;
-    my $s='';
-    while (length($s)<$size) {
-        read($file,my $part,$size-length($s)) or die "Truncated input.\n";
-        $s.=$part;
+    cancel() {
+        trap - HUP INT TERM
+        stop_alarm
+        if [ -n "$pid" ]; then
+            kill -KILL "$pid" 2>/dev/null || :
+            wait "$pid" 2>/dev/null || :
+        fi
+        exit 1
     }
-    return $s;
+    trap cancel HUP INT TERM
+    mkfifo "$dir/$index.ready"
+    for attempt in 1 2; do
+        if [ "$remote" = yes ]; then
+            set -- ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 \
+                -o ForwardAgent=no -o ClearAllForwardings=yes "$host" tachyon-column-worker
+        else
+            set -- "$app"
+            if [ "$inject" = yes ] && [ "$index" = "$((jobs-1))" ] && [ "$attempt" = 1 ]; then
+                set -- "$app" --interrupt
+            fi
+        fi
+        "$@" <"$dir/$index.in" >"$dir/$index.out" &
+        pid=$!
+        (
+            sleep 120 &
+            timer=$!
+            trap 'kill -KILL "$timer" 2>/dev/null || :; wait "$timer" 2>/dev/null || :; exit 0' TERM
+            printf 'ready\n'
+            wait "$timer" || :
+            kill -KILL "$pid" 2>/dev/null || :
+            : >"$dir/$index.expired"
+        ) >"$dir/$index.ready" &
+        alarm=$!
+        # Even a worker that exits immediately must wait until the
+        # watchdog has installed its cancellation handler.
+        read -r ready <"$dir/$index.ready" || cancel
+        status=0
+        wait "$pid" || status=$?
+        pid=
+        stop_alarm
+        if [ "$status" = 0 ] && [ ! -e "$dir/$index.expired" ]; then return 0; fi
+        [ "$attempt" = 1 ] || fail "Shard $index failed twice."
+        rm -f "$dir/$index.expired"
+        echo "Retrying shard $index" >&2
+    done
 }
-sub end_of_file {
-    my ($f)=@_;
-    my $n=read($f,my $byte,1);
-    defined($n) && !$n or die "Trailing data or read failure.\n";
-}
-open my $keys,'<:raw',$lookup or die "Cannot open the lookup.\n";
--f $keys && -s $keys <= 4096 or die "Expected a small key,group CSV file.\n";
-my @groups=(-1)x256;
-my $heading=<$keys>;
-defined($heading) && $heading eq "key,group\n" or die "Missing key,group header.\n";
-while (<$keys>) {
-    /\A([0-9]{1,3}),([0-9]{1,3})\n?\z/ && $1<256 && $2<256 && $groups[$1]==-1 or die "Invalid or repeated key.\n";
-    $groups[$1]=$2;
-}
-close $keys or die "$!\n";
-my $src;
-if ($input eq '-') {
-    open $src,'<&',\*STDIN or die "$!\n";
-} else {
-    open $src,'<:raw',$input or die "Cannot open the column file.\n";
-    -f $src or die "Use a regular file.\n";
-}
-read_bytes($src,4) eq 'TYC1' or die "Expected a TYC1 column file.\n";
-my (@shards,@rows);
-for my $i (0..$jobs-1) {
-    open my $writer,'>:raw',"$dir/$i.in" or die "$!\n";
-    print $writer pack('q<*',@groups) or die "Spill failed.\n";
-    push @shards,$writer;
-    push @rows,0;
-}
-my ($blocks,$count)=(0,0);
-while (1) {
-    my $header=read_bytes($src,8);
-    my $n=unpack('q<',$header);
-    last unless $n;
-    $n>0 && $n<=65536 && $count+$n<=1_000_000_000 or die "Invalid block length.\n";
-    my $i=$blocks++ % $jobs;
-    my $payload=read_bytes($src,16*$n);
-    print {$shards[$i]} $header,$payload or die "Spill failed.\n";
-    $count+=$n;
-    $rows[$i]+=$n;
-}
-end_of_file($src);
-close $src or die "$!\n";
-for my $fh (@shards) {
-    print $fh pack('q<',0) or die "Spill failed.\n";
-    close $fh or die "Incomplete spill.\n";
-}
-# Workers only read immutable shards. No attempt contributes until its
-# full reply and exit status have passed validation.
-my (%pending,@attempts,@sums,@counts);
-my $owner=$$;
-END {
-    if ($owner && $$==$owner) {
-        kill 'KILL',keys %pending if keys %pending;
-        waitpid($_,0) for keys %pending;
-    }
-}
-$SIG{INT}=$SIG{TERM}=$SIG{HUP}=sub { die "Job cancelled.\n" };
-sub launch {
-    my ($i)=@_;
-    my $attempt=++$attempts[$i];
-    my $pid=fork();
-    defined $pid or die "Cannot start worker.\n";
-    if (!$pid) {
-        $SIG{INT}=$SIG{TERM}=$SIG{HUP}='DEFAULT';
-        open STDIN,'<:raw',"$dir/$i.in" or _exit(126);
-        open STDOUT,'>:raw',"$dir/$i.$attempt.out" or _exit(126);
-        if ($local && $fault && $i==$jobs-1 && $attempt==1) {
-            # A test-only worker exits during its first nonempty block.
-            exec {$app} $app,'--interrupt' or _exit(126);
-        }
-        if ($local) { exec {$app} $app or _exit(126) }
-        exec 'ssh','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
-            '-o','ConnectTimeout=5','-o','ForwardAgent=no','-o','ClearAllForwardings=yes',
-            $how[$i],'tachyon-column-worker' or _exit(126);
-    }
-    $pending{$pid}=[$i,$attempt,time()+120];
-}
-launch($_) for 0..$jobs-1;
-while (keys %pending) {
-    my $pid=waitpid(-1,POSIX::WNOHANG());
-    if ($pid==0) {
-        for my $child (keys %pending) {
-            if (time()>$pending{$child}[2]) { kill 'KILL',$child }
-        }
-        sleep 0.005;
-        next;
-    }
-    $pid>0 or die "Lost worker status.\n";
-    my $status=$?;
-    my ($i,$attempt)=@{delete $pending{$pid}};
-    if ($status!=0) {
-        $attempt==1 or die "Shard $i failed twice.\n";
-        warn "Retrying shard $i\n";
-        launch($i);
-        next;
-    }
-    open my $result,'<:raw',"$dir/$i.$attempt.out" or die "$!\n";
-    my @data=unpack('q<*',read_bytes($result,4104));
-    end_of_file($result);
-    close $result or die "$!\n";
-    $data[512]==$rows[$i] or die "Incomplete shard $i.\n";
-    my $matched=0;
-    for my $g (0..255) {
-        my ($n,$amount)=@data[$g,256+$g];
-        $n>=0 && $n<=$rows[$i]-$matched && abs($amount)<=$n*1000000 or die "Invalid total.\n";
-        $matched+=$n;
-        $counts[$g]+=$n;
-        $sums[$g]+=$amount;
-    }
-}
-print "group,count,total\n";
-for my $g (0..255) { print "$g,$counts[$g],$sums[$g]\n" if $counts[$g] }
+for i in $shards; do
+    worker "$i" "${1-}" &
+    pending="${pending:+$pending }$!"
+    if [ "$remote" = yes ]; then shift; fi
+done
+join_all 'Worker failed.'
+set -- merge "$jobs"
+for i in $shards; do
+    [ "$(wc -c <"$dir/$i.out")" -eq 4104 ] || fail "Invalid reply size from shard $i."
+    set -- "$@" "$(cat "$dir/$i.rows")"
+    cat "$dir/$i.out" >>"$dir/replies"
+done
+"$codec" "$@" <"$dir/replies" || fail 'Invalid totals or incomplete shard.'

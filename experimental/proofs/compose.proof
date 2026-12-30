@@ -1,0 +1,11 @@
+assume A -> B
+assume B -> C
+assume A
+hyp B -> C
+hyp A -> B
+hyp A
+apply
+apply
+intro
+intro
+intro

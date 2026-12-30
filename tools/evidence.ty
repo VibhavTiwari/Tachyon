@@ -1,0 +1,301 @@
+// Parse release records as data. Each gate binds a complete set of rows to
+// the requested revision. Empty strings and invalid records fail closed.
+fn records(path: String, count: Int) -> Result[List[String], String] {
+    let file = open_file(path)?
+    var rows: List[String] = []
+    while true {
+        match read_line(file) {
+            Ok(line) => {
+                if rows.len() >= count { return Err("Too many records.") }
+                for i in 0 until textlen(line) {
+                    let c = textbyte(line, i)
+                    if c < 32 and c != 9 { return Err("Unexpected control character.") }
+                }
+                rows = rows.push(line)
+            }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    if rows.len() != count { return Err("Missing records.") }
+    Ok(rows)
+}
+
+fn digits(s: String) -> Bool {
+    if textlen(s) == 0 { return false }
+    for i in 0 until textlen(s) {
+        let c = textbyte(s, i)
+        if c < 48 or c > 57 { return false }
+    }
+    true
+}
+
+// Compare nonnegative decimal numbers at their written precision without
+// floating-point rounding or converting an arbitrarily long input to Int.
+fn compare_digits(a: String, b: String, fractional: Bool) -> Int {
+    let na = textlen(a)
+    let nb = textlen(b)
+    var size = na
+    if nb > size { size = nb }
+    for i in 0 until size {
+        var x = i
+        var y = i
+        if not fractional {
+            x = i + na - size
+            y = i + nb - size
+        }
+        var u = 48
+        var v = 48
+        if x >= 0 and x < na { u = textbyte(a, x) }
+        if y >= 0 and y < nb { v = textbyte(b, y) }
+        if u != v { return u - v }
+    }
+    0
+}
+
+fn decimal_le(a: String, b: String) -> Bool {
+    let x = a.split(".")
+    let y = b.split(".")
+    if x.len() != 2 or y.len() != 2 { return false }
+    if not digits(x.at(0)) or not digits(x.at(1)) or not digits(y.at(0)) or not digits(y.at(1)) { return false }
+    let whole = compare_digits(x.at(0), y.at(0), false)
+    whole < 0 or (whole == 0 and compare_digits(x.at(1), y.at(1), true) <= 0)
+}
+
+fn identifier(s: String) -> Bool {
+    if textlen(s) == 0 { return false }
+    for i in 0 until textlen(s) {
+        let c = textbyte(s, i)
+        let letter = (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+        if not letter and (c < 48 or c > 57) and c != 95 and c != 45 { return false }
+    }
+    true
+}
+
+fn pilot(rows: List[String], commit: String) -> Bool {
+    if rows.at(0) != concat("revision\t", commit) { return false }
+    var names: Set[String] = set()
+    var issues: Map[String, Int] = {}
+    var most = 0
+    var passed = 0
+    for i in 1 to 5 {
+        let row = rows.at(i).split("\t")
+        if row.len() != 5 or row.at(0) != "participant" { return false }
+        let name = row.at(1)
+        let seconds = row.at(2)
+        let outcome = row.at(3)
+        let issue = row.at(4)
+        if not identifier(name) or names.contains(name) or not identifier(issue) { return false }
+        names = names.insert(name)
+        if not digits(seconds) or textbyte(seconds, 0) == 48 { return false }
+        if outcome != "unaided" and outcome != "assisted" and outcome != "failed" { return false }
+        if outcome == "unaided" and compare_digits(seconds, "900", false) <= 0 { passed = passed + 1 }
+        else if issue == "none" { return false }
+        if issue != "none" {
+            let n = issues.get_or(issue, 0) + 1
+            issues = issues.put(issue, n)
+            if n > most { most = n }
+        }
+    }
+    let last = rows.at(6).split("\t")
+    if passed < 4 or last.len() != 4 or last.at(0) != "retest" { return false }
+    if most == 0 { return rows.at(6) == "retest\tnone\tunneeded\tnone" }
+    issues.get_or(last.at(1), 0) == most and last.at(2) == "passed" and last.at(3) != "none" and last.at(3).trim() != ""
+}
+
+fn valid_id(id: String) -> Bool {
+    if textlen(id) != 3 or textbyte(id, 1) != 48 or textbyte(id, 2) < 49 { return false }
+    let c = textbyte(id, 0)
+    let last = textbyte(id, 2)
+    (c == 65 and last <= 54) or (c == 66 and last <= 56) or (c == 67 and last <= 57)
+}
+
+fn signoff(rows: List[String], commit: String) -> Bool {
+    var seen: Set[String] = set()
+    for line in rows {
+        let row = line.split("\t")
+        if row.len() != 3 or row.at(1) != commit or seen.contains(row.at(0)) { return false }
+        let id = row.at(0)
+        let value = row.at(2)
+        seen = seen.insert(id)
+        if id == "limits" {
+            if textlen(value) <= 8 or text_slice(value, 0, 8) != "https://" { return false }
+            for i in 8 until textlen(value) { if textbyte(value, i) <= 32 { return false } }
+        } else if not valid_id(id) or value.trim() == "" or value == "none" { return false }
+    }
+    true
+}
+
+fn duration(rows: List[String], commit: String) -> String {
+    var seen: Set[String] = set()
+    let checks = set(["macos-arm64", "linux-x86_64", "api", "upgrade", "rollback", "support", "F07"])
+    var seconds = ""
+    for line in rows {
+        let row = line.split("\t")
+        if row.len() != 4 or row.at(1) != commit or row.at(3).trim() == "" or row.at(3) == "none" { return "" }
+        let id = row.at(0)
+        if seen.contains(id) { return "" }
+        seen = seen.insert(id)
+        let value = row.at(2)
+        if id == "memory-safety" or id == "wrong-code" {
+            if value != "0" { return "" }
+        } else if id == "soak" {
+            if not digits(value) or textbyte(value, 0) == 48 or compare_digits(value, "86400", false) < 0 { return "" }
+            seconds = value
+        } else if not checks.contains(id) or value != "passed" { return "" }
+    }
+    seconds
+}
+
+fn benchmark(rows: List[String], host: String) -> Bool {
+    if rows.at(0) != "mode,workload,samples,median_ms,p95_ms,peak_rss_mib" { return false }
+    let names = set(["clean-build", "one-function-edit", "run-sum", "run-tensor"])
+    var seen: Set[String] = set()
+    for i in 1 to 8 {
+        let row = rows.at(i).split(",")
+        if row.len() != 6 { return false }
+        let mode = row.at(0)
+        let name = row.at(1)
+        let key = concat(mode, name)
+        if mode != "dev" and mode != "production" { return false }
+        if not names.contains(name) or seen.contains(key) or row.at(2) != "30" { return false }
+        seen = seen.insert(key)
+        if not decimal_le(row.at(3), row.at(4)) { return false }
+        let peak = row.at(5)
+        if host == "linux-x86_64" and name == "run-sum" and peak == "below-resolution" { continue }
+        if not decimal_le("0.0", peak) or decimal_le(peak, "0.0") { return false }
+    }
+    true
+}
+
+fn all_modes(path: String) -> Result[Bool, String] {
+    let file = open_file(path)?
+    var passed: Set[String] = set()
+    while true {
+        match read_line(file) {
+            Ok(line) => {
+                let row = line.split(" ")
+                if row.len() == 7 and row.at(0) == "Passed" and row.at(2) == "source" and row.at(3) == "cases" and row.at(4) == "in" and row.at(6) == "mode." {
+                    if digits(row.at(1)) and compare_digits(row.at(1), "829", false) >= 0 {
+                        passed = passed.insert(row.at(5))
+                    }
+                }
+            }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    Ok(passed.contains("check") and passed.contains("dev") and passed.contains("production"))
+}
+
+// Release evidence must come from one complete, reviewed session.
+// Never round elapsed seconds through a floating-point comparison.
+fn unsigned(text: String) -> Int {
+    if not digits(text) or textlen(text) > 19 { return -1 }
+    var n = 0
+    for i in 0 until textlen(text) {
+        let d = textbyte(text,i)-48
+        if n > (9223372036854775807-d)/10 { return -1 }
+        n = n*10 + d
+    }
+    n
+}
+
+fn seconds(text: String) -> Int {
+    let n = textlen(text)
+    if n == 0 or textbyte(text,0) == 48 { return -1 }
+    let unit = textbyte(text,n-1)
+    if unit >= 48 and unit <= 57 { return unsigned(text) }
+    let factor = if unit == 115 { 1 } else if unit == 109 { 60 }
+        else if unit == 104 { 3600 } else if unit == 100 { 86400 } else { 0 }
+    let x = unsigned(text_slice(text,0,n-1))
+    if factor == 0 or x <= 0 or x > 9223372036854775807/factor { return -1 }
+    x*factor
+}
+
+fn soak(line: String, review: String, manifest: String) -> Bool {
+    var fields: Map[String,String] = {}
+    for word in line.split(" ") {
+        let pair = word.split("=")
+        if pair.len() != 2 or fields.contains(pair.first()) { return false }
+        fields = fields.put(pair.first(),pair.last())
+    }
+    let target = unsigned(review)
+    if target < 86400 or textbyte(review,0) == 48 or fields.get_or("tachyon_soak","") != "1" or
+        fields.get_or("status","") != "passed" or fields.contains("reason") or
+        seconds(fields.get_or("duration","")) != target { return false }
+    let stamp = fields.get_or("compiler_sha256","")
+    if textlen(stamp) != 64 or manifest != concat(stamp,"  build/tachyon") { return false }
+    for i in 0 until 64 {
+        let c = textbyte(stamp,i)
+        if (c < 48 or c > 57) and (c < 97 or c > 102) { return false }
+    }
+    let time = fields.get_or("seconds","").split(".")
+    if time.len() != 2 or textlen(time.last()) != 3 or not digits(time.last()) { return false }
+    let elapsed = unsigned(time.first())
+    if elapsed < target { return false }
+    var v: Map[String,Int] = {}
+    for key in ["started_unix","updated_unix","accepted","replies","faults","lost","pending",
+        "stress_rounds","minutes_saved","p99_us_at_most","rss_kib_start","rss_kib_peak","rss_kib_end"] {
+        let x = unsigned(fields.get_or(key,""))
+        if x < 0 { return false }
+        v = v.put(key,x)
+    }
+    let wall = v.at("updated_unix")-v.at("started_unix")
+    if wall < 0 { return false }
+    let diff = wall-elapsed
+    if diff > 10 or diff < -10 or (diff == -10 and time.last() != "000") { return false }
+    let faults = target/86400*7 + (target%86400)/10800
+    v.at("p99_us_at_most") > 0 and v.at("rss_kib_start") > 0 and v.at("rss_kib_end") > 0 and
+        v.at("rss_kib_peak") >= v.at("rss_kib_start") and v.at("rss_kib_peak") >= v.at("rss_kib_end") and
+        v.at("accepted") == v.at("replies") and v.at("replies") > 0 and v.at("lost") == 0 and
+        v.at("pending") == 0 and v.at("minutes_saved") >= target/60 and
+        v.at("stress_rounds") >= (target-1)/3600+1 and v.at("faults") == faults
+}
+
+fn verify() -> Result[Bool, String] {
+    let action = arg(0)?
+    let revision = arg(1)?
+    let path = arg(2)?
+    if action == "soak" {
+        let manifest = open_file(arg(3)?)?
+        let first = read_line(manifest)?
+        let record = records(path,1)?
+        return Ok(soak(record.first(),revision,first))
+    }
+    if action == "pilot" { return Ok(pilot(records(path, 7)?, revision)) }
+    if action == "signoff" { return Ok(signoff(records(path, 24)?, revision)) }
+    if action == "review" {
+        let seconds = duration(records(path, 10)?, revision)
+        if seconds == "" { return Ok(false) }
+        print(seconds)
+        return Ok(true)
+    }
+    if action == "host" {
+        if revision != "linux-x86_64" and revision != "macos-arm64" { return Ok(false) }
+        if not benchmark(records(path, 9)?, revision) { return Ok(false) }
+        return all_modes(arg(3)?)
+    }
+    Ok(false)
+}
+
+fn main() {
+    match verify() {
+        Ok(valid) => { if valid { quit(0) } }
+        Err(_) => quit(1)
+    }
+    quit(1)
+}
+
+test "decimal comparisons preserve precision" {
+    assert decimal_le("00009.030", "9.03")
+    assert decimal_le("2.0", "10.0")
+    assert not decimal_le("09.301", "9.30")
+    assert not decimal_le("3.00000000000000000001", "3.0")
+    assert not decimal_le("0.0", "0")
+    assert not decimal_le("1.1.2", "1.2")
+}

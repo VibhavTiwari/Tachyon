@@ -1,0 +1,75 @@
+// A declaration can inherit the right to drop a value. Try it only
+// for a direct load in its owner's block. A later read, reassignment,
+// borrow, capture or use through a view cancels the transfer. Storing
+// the decision in bit 1 of the declaration flags keeps it in the
+// incremental compiler's existing checked-IR key.
+fn ownership_candidate(node,owner) {
+    let depth = mem(owner+7)
+    if depth == mem(150) or (depth == 0 and mem(150) == 1) {
+        poke(owner+8,node)
+        poke(node+4,mem(node+4)+2)
+    }
+    0
+}
+
+fn ownership_reuse(owner) {
+    let node = mem(owner+8)
+    poke(node+4,mem(node+4)-2)
+    poke(owner+8,0)
+}
+
+// Return a link to an active cleanup cell in the given scope. In
+// particular, a borrowed parameter, a closure's hidden input and
+// an iterator's current element have no cleanup cell to transfer.
+fn cg_owner_link(stop,slot) {
+    var link = 103
+    while mem(link) != stop {
+        if mem(mem(link)) == slot { break }
+        link = mem(link)+1
+    }
+    if mem(link) == stop { 0 } else { link }
+}
+
+fn cg_take(stop,n) -> Bool {
+    let link = cg_owner_link(stop,mem(n+1))
+    if link != 0 { poke(link,mem(mem(link)+1)) }
+    link != 0
+}
+
+fn cg_transfer_decl(node,stop) -> Bool {
+    let rhs = mem(node+2)
+    let take = mem(rhs) == 2 and cg_owned(rhs) and cg_take(stop,rhs)
+    if take {
+        cg_load(0,31,mem(rhs+1))
+        cg_save(0,mem(node+1))
+        cg_owner(mem(node+1))
+    }
+    take
+}
+
+// At block exit a direct call can consume the remaining local owners.
+// Only constants and slot loads may follow a transfer. No mutation,
+// early exit or borrowed argument may observe a detached owner. If a
+// slot appears twice, the second load must still retain it.
+fn cg_take_inputs(first,stop) {
+    var arg = first
+    var simple = true
+    while arg != 0 {
+        if mem(arg) != 1 and mem(arg) != 2 and mem(arg) != 14 {
+            simple = false
+            break
+        }
+        arg = mem(arg+5)
+    }
+    var taken = 0
+    if simple {
+        var bit = 1
+        arg = first
+        while arg != 0 {
+            if mem(arg) == 2 and cg_owned(arg) and cg_take(stop,arg) { taken = taken+bit }
+            bit = bit*2
+            arg = mem(arg+5)
+        }
+    }
+    taken
+}

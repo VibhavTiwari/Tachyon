@@ -2,7 +2,13 @@
 
 A production build can inline a small arithmetic helper, drop an unused input routine and reduce a weighted byte loop in groups of 16. The tests below check that these changes preserve values, errors and evaluation order.
 
-## Timing results
+## Checked scalar operations
+
+The constant evaluator and optimizer share signed 64-bit overflow rules. A failing constant declaration is a source error. An ordinary expression that might trap stays in the binary so an unselected branch remains safe. A one-input integer helper can inline up to three operations along a single path with literal siblings. Duplicating an effectful argument is forbidden. Two-input helpers must preserve evaluation order.
+
+The [implementation audit](audit.md#performance-sample) compares the new optimizer with the preceding revision, including small workloads that got slower. The worker benchmark keeps a mutable local in each helper so the optimizer still has separate functions to distribute.
+
+## Earlier timing results
 
 These are samples from a shared Linux 6.18 x86-64 host. Each row uses 30 launches per configuration with warm filesystem caches. Each pair gives the median and 95th percentile in milliseconds. The 95th percentile is the 29th fastest run. The baseline is [a1e143d](https://github.com/VibhavTiwari/Tachyon/commit/a1e143d6a0bdb8c0c04477809ad5e5062e7dabfa). The compiler used for this benchmark had SHA-256 `b5cd4dbba1a815d7355e4878ea9ba1c5f4c3ce4fdf03a9a4a30b705079a648f5`.
 

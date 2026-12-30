@@ -1,0 +1,829 @@
+// A single request runs with its own workspace. Only the launcher can
+// enumerate the source tree or start the compiler.
+fn emit(text: String, error: Bool) {
+    var start = 0
+    while start < textlen(text) {
+        let count = if textlen(text) - start > 8192 { 8192 } else { textlen(text) - start }
+        for i in 0 until count { setbyte(i, textbyte(text, start + i)) }
+        let status = if error { warn(0, count) } else { send(0, count) }
+        if status != 0 { quit(1) }
+        start = start + count
+    }
+    0
+}
+
+fn fatal(reason: String) -> Int {
+    emit(concat(reason, "\n"), true)
+    quit(1)
+    0
+}
+
+fn load(path: String) -> String {
+    var lines: List[String] = []
+    match open_file(path) {
+        Err(reason) => { fatal("Cannot open editor input.") }
+        Ok(file) => {
+            while true {
+                match read_line(file) {
+                    Ok(line) => { lines = lines.push(line) }
+                    Err(reason) => {
+                        if reason == "eof" { break }
+                        fatal("Expected a UTF-8 file.")
+                    }
+                }
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn save(path: String, text: String) {
+    match write_file(path, text) {
+        Ok(size) => size
+        Err(reason) => fatal("Cannot save the private editor overlay.")
+    }
+}
+
+fn digit(c: Int) -> Bool { c >= 48 and c <= 57 }
+fn alpha(c: Int) -> Bool { c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) }
+fn word(c: Int) -> Bool { alpha(c) or digit(c) }
+fn space(c: Int) -> Bool { c == 32 or c == 9 or c == 10 or c == 13 }
+
+fn identifier(text: String) -> Bool {
+    if not alpha(textbyte(text, 0)) { return false }
+    for i in 1 until textlen(text) { if not word(textbyte(text, i)) { return false } }
+    true
+}
+
+fn starts(text: String, at: Int, prefix: String) -> Bool {
+    if at < 0 or at + textlen(prefix) > textlen(text) { return false }
+    for i in 0 until textlen(prefix) {
+        if textbyte(text, at + i) != textbyte(prefix, i) { return false }
+    }
+    true
+}
+
+fn hex(c: Int) -> Int {
+    if digit(c) { return c - 48 }
+    let lower = bor(c, 32)
+    if lower >= 97 and lower <= 102 { return lower - 87 }
+    -1
+}
+
+fn hex_byte(c: Int) -> String {
+    let table = "0123456789ABCDEF"
+    let a = c / 16
+    let b = c % 16
+    concat(text_slice(table, a, a + 1), text_slice(table, b, b + 1))
+}
+
+fn codepoint(at: Int, size: Int) -> Int {
+    if at + 4 > size { return fatal("Incomplete Unicode escape.") }
+    var cp = 0
+    for i in at until at + 4 {
+        let d = hex(octet(i))
+        if d < 0 { return fatal("Invalid Unicode escape.") }
+        cp = cp * 16 + d
+    }
+    cp
+}
+
+// Preserve JSON delimiters and escaped controls. Decode Unicode escapes
+// in place before the UTF-8 file reader validates the complete message.
+fn normalize(size: Int) -> Int {
+    var quoted = false
+    var n = 0
+    var i = 0
+    while i < size {
+        let c = octet(i)
+        i = i + 1
+        if c == 34 { quoted = not quoted }
+        if c != 92 or not quoted {
+            setbyte(n, c)
+            n = n + 1
+            continue
+        }
+        if i == size { return fatal("Incomplete escape.") }
+        if octet(i) != 117 {
+            setbyte(n, 92)
+            setbyte(n + 1, octet(i))
+            n = n + 2
+            i = i + 1
+            continue
+        }
+        var cp = codepoint(i + 1, size)
+        i = i + 5
+        if cp >= 55296 and cp <= 56319 {
+            if i + 6 > size or octet(i) != 92 or octet(i + 1) != 117 { return fatal("Missing second Unicode escape.") }
+            let tail = codepoint(i + 2, size)
+            if tail < 56320 or tail > 57343 { return fatal("Invalid Unicode pair.") }
+            cp = 65536 + (cp - 55296) * 1024 + tail - 56320
+            i = i + 6
+        } else if cp >= 56320 and cp <= 57343 { return fatal("Missing first Unicode escape.") }
+        if cp < 32 {
+            for j in 0 until 6 { setbyte(n + j, octet(i - 6 + j)) }
+            n = n + 6
+        } else if cp < 128 {
+            if cp == 34 or cp == 92 { setbyte(n, 92); n = n + 1 }
+            setbyte(n, cp)
+            n = n + 1
+        } else {
+            if cp >= 65536 {
+                setbyte(n, 240 + shr(cp, 18))
+                setbyte(n + 1, 128 + band(shr(cp, 12), 63))
+                n = n + 2
+            } else if cp >= 2048 {
+                setbyte(n, 224 + shr(cp, 12))
+                n = n + 1
+            }
+            setbyte(n, (if cp < 2048 { 192 } else { 128 }) + band(shr(cp, 6), 63))
+            setbyte(n + 1, 128 + band(cp, 63))
+            n = n + 2
+        }
+    }
+    n
+}
+
+// Do not read ahead into a second frame. Another invocation will handle it.
+fn frame() {
+    var size = -1
+    var headers = 0
+    while true {
+        var n = 0
+        while true {
+            if readin(n, 1) != 1 {
+                if n == 0 and headers == 0 { return 0 }
+                return fatal("Incomplete message.")
+            }
+            n = n + 1
+            if n > 8192 { return fatal("Too many headers") }
+            if octet(n - 1) == 10 { break }
+        }
+        headers = headers + 1
+        if headers > 20 { return fatal("Too many headers") }
+        n = n - 1
+        if n > 0 and octet(n - 1) == 13 { n = n - 1 }
+        if n == 0 { break }
+        let match_name = "content-length:"
+        var ok = n >= textlen(match_name)
+        for j in 0 until textlen(match_name) {
+            let c = octet(j)
+            if (if alpha(c) { bor(c, 32) } else { c }) != textbyte(match_name, j) { ok = false }
+        }
+        if not ok { continue }
+        if size != -1 { return fatal("Duplicate Content-Length") }
+        var i = textlen(match_name)
+        while i < n and space(octet(i)) { i = i + 1 }
+        if i == n or not digit(octet(i)) { return fatal("Invalid message size") }
+        size = 0
+        while i < n and digit(octet(i)) {
+            size = size * 10 + octet(i) - 48
+            if size > 16777216 { return fatal("Invalid message size") }
+            i = i + 1
+        }
+        while i < n and space(octet(i)) { i = i + 1 }
+        if i != n { return fatal("Invalid message size") }
+    }
+    if size <= 0 { return fatal("Invalid message size") }
+    var got = 0
+    while got < size {
+        let count = readin(got, size - got)
+        if count <= 0 { return fatal("Incomplete message") }
+        got = got + count
+    }
+    if send(0, normalize(size)) != 0 { return fatal("Cannot stage frame.") }
+    0
+}
+
+fn transmit(body: String) {
+    emit(f"Content-Length: {textlen(body)}\r\n\r\n", false)
+    emit(body, false)
+}
+
+fn skip(s: String, start: Int) -> Int {
+    var i = start
+    while space(textbyte(s, i)) { i = i + 1 }
+    i
+}
+
+fn string_end(s: String, start: Int) -> Int {
+    if textbyte(s, start) != 34 { return fatal("Expected a JSON string.") }
+    var i = start + 1
+    while i < textlen(s) {
+        let c = textbyte(s, i)
+        if c < 32 { return fatal("Invalid JSON character.") }
+        if c == 34 { return i + 1 }
+        if c == 92 {
+            i = i + 1
+            let escape = textbyte(s, i)
+            if escape == 117 {
+                if not starts(s, i, "u00") or hex(textbyte(s, i + 3)) < 0 or hex(textbyte(s, i + 3)) > 1 or hex(textbyte(s, i + 4)) < 0 {
+                    return fatal("Invalid JSON control character.")
+                }
+                i = i + 4
+            } else if escape != 34 and escape != 92 and escape != 47 and escape != 98 and escape != 102 and escape != 110 and escape != 114 and escape != 116 {
+                return fatal("Invalid JSON escape.")
+            }
+        }
+        i = i + 1
+    }
+    fatal("Incomplete JSON string.")
+}
+
+fn digits_end(s: String, start: Int) -> Int {
+    if not digit(textbyte(s, start)) { return fatal("Invalid JSON number.") }
+    var i = start + 1
+    while digit(textbyte(s, i)) { i = i + 1 }
+    i
+}
+
+fn json_end(s: String, start: Int, depth: Int) -> Int {
+    let c = textbyte(s, start)
+    if c == 34 { return string_end(s, start) }
+    if c == 123 or c == 91 {
+        if depth >= 96 { return fatal("JSON nesting is too deep.") }
+        var i = skip(s, start + 1)
+        if textbyte(s, i) == c + 2 { return i + 1 }
+        while true {
+            if c == 123 {
+                i = skip(s, string_end(s, i))
+                if textbyte(s, i) != 58 { return fatal("Expected a key and value.") }
+                i = skip(s, i + 1)
+            }
+            i = skip(s, json_end(s, i, depth + 1))
+            if textbyte(s, i) == c + 2 { return i + 1 }
+            if textbyte(s, i) != 44 { return fatal("Invalid JSON separator.") }
+            i = skip(s, i + 1)
+        }
+    }
+    if starts(s, start, "true") or starts(s, start, "null") { return start + 4 }
+    if starts(s, start, "false") { return start + 5 }
+    var i = if c == 45 { start + 1 } else { start }
+    i = if textbyte(s, i) == 48 { i + 1 } else { digits_end(s, i) }
+    if textbyte(s, i) == 46 { i = digits_end(s, i + 1) }
+    if textbyte(s, i) == 69 or textbyte(s, i) == 101 {
+        i = i + 1
+        if textbyte(s, i) == 43 or textbyte(s, i) == 45 { i = i + 1 }
+        i = digits_end(s, i)
+    }
+    i
+}
+
+fn decode(s: String) -> String {
+    if textbyte(s, 0) != 34 { return "" }
+    let end = textlen(s) - 1
+    let controls = "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u0009\u000A\u000B\u000C\u000D\u000E\u000F\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001A\u001B\u001C\u001D\u001E\u001F"
+    var parts: List[String] = []
+    var i = 1
+    var base = i
+    while i < end {
+        if textbyte(s, i) != 92 { i = i + 1; continue }
+        if i > base { parts = parts.push(text_slice(s, base, i)) }
+        i = i + 1
+        let c = textbyte(s, i)
+        if c == 117 {
+            let n = hex(textbyte(s, i + 3)) * 16 + hex(textbyte(s, i + 4))
+            parts = parts.push(text_slice(controls, n, n + 1))
+            i = i + 4
+        } else {
+            let escape = if c == 98 { "\b" } else if c == 102 { "\f" } else if c == 110 { "\n" } else if c == 114 { "\r" } else if c == 116 { "\t" } else { text_slice(s, i, i + 1) }
+            parts = parts.push(escape)
+        }
+        i = i + 1
+        base = i
+    }
+    if base == 1 { return text_slice(s, 1, end) }
+    join_text(parts.push(text_slice(s, base, end)))
+}
+
+fn quote(text: String) -> String {
+    var parts = ["\""]
+    var base = 0
+    for i in 0 until textlen(text) {
+        let c = textbyte(text, i)
+        if c >= 32 and c != 34 and c != 92 { continue }
+        if i > base { parts = parts.push(text_slice(text, base, i)) }
+        parts = parts.push(if c == 34 { "\\\"" } else if c == 92 { "\\\\" } else { concat("\\u00", hex_byte(c)) })
+        base = i + 1
+    }
+    join_text(parts.push(text_slice(text, base, textlen(text))).push("\""))
+}
+
+// The entire document has already passed json_end. Return raw JSON so
+// numeric and string request identifiers round-trip exactly.
+fn field(s: String, key: String) -> String {
+    if textbyte(s, 0) != 123 { return "" }
+    var i = skip(s, 1)
+    while textbyte(s, i) != 125 {
+        let end = string_end(s, i)
+        let name = decode(text_slice(s, i, end))
+        let start = skip(s, skip(s, end) + 1)
+        let stop = json_end(s, start, 1)
+        if name == key { return text_slice(s, start, stop) }
+        i = skip(s, stop)
+        if textbyte(s, i) == 44 { i = skip(s, i + 1) }
+    }
+    ""
+}
+
+fn last_item(s: String) -> String {
+    if textbyte(s, 0) != 91 { return "" }
+    var i = skip(s, 1)
+    while textbyte(s, i) != 93 {
+        let end = json_end(s, i, 1)
+        let next = skip(s, end)
+        if textbyte(s, next) == 93 { return text_slice(s, i, end) }
+        i = skip(s, next + 1)
+    }
+    ""
+}
+
+fn argument(index: Int) -> String {
+    match arg(index) {
+        Ok(value) => value
+        Err(reason) => { fatal("Missing editor argument."); "" }
+    }
+}
+
+fn decimal(text: String) -> Int {
+    if textlen(text) == 0 or textlen(text) > 9 { return -1 }
+    var n = 0
+    for i in 0 until textlen(text) {
+        let c = textbyte(text, i)
+        if not digit(c) { return -1 }
+        n = n * 10 + c - 48
+    }
+    n
+}
+
+fn utf16(line: String, start: Int, stop: Int) -> Int {
+    var units = 0
+    for i in start until stop {
+        let c = textbyte(line, i)
+        if c < 128 or c >= 192 { units = units + 1 }
+        if c >= 240 { units = units + 1 }
+    }
+    units
+}
+
+fn uri(src: String, unit: String) -> String {
+    var parts = ["file://"]
+    for i in 0 until textlen(src) {
+        let c = textbyte(src, i)
+        if word(c) or c == 45 or c == 46 or c == 47 or c == 126 {
+            parts = parts.push(text_slice(src, i, i + 1))
+        } else { parts = parts.push(concat("%", hex_byte(c))) }
+    }
+    join_text(parts.push(f"/{unit}.ty"))
+}
+
+// Decode URI bytes only to compare the project root and collect an ASCII
+// module identifier. A client never supplies a filesystem path.
+fn source_name(src: String, path: String) -> Result[String, String] {
+    let invalid = "Choose a source in this project's src directory."
+    if not starts(path, 0, "file://") { return Err("Expected a local file URI.") }
+    var i = if starts(path, 7, "localhost/") { 16 } else { 7 }
+    var n = 0
+    let chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_."
+    var pieces: List[String] = []
+    let root = concat(src, "/")
+    while i < textlen(path) {
+        var c = textbyte(path, i)
+        if c == 37 {
+            let a = hex(textbyte(path, i + 1))
+            let b = hex(textbyte(path, i + 2))
+            if a < 0 or b < 0 { return Err(invalid) }
+            c = a * 16 + b
+            i = i + 2
+        }
+        if n < textlen(root) {
+            if textbyte(root, n) != c { return Err(invalid) }
+        } else {
+            if n >= textlen(root) + 255 or (not word(c) and c != 46) { return Err(invalid) }
+            var k = 0
+            while textbyte(chars, k) != c { k = k + 1 }
+            pieces = pieces.push(text_slice(chars, k, k + 1))
+        }
+        n = n + 1
+        i = i + 1
+    }
+    let leaf = join_text(pieces)
+    let end = textlen(leaf) - 3
+    if end < 1 or end > 252 or not starts(leaf, end, ".ty") { return Err(invalid) }
+    let unit = text_slice(leaf, 0, end)
+    if not identifier(unit) { return Err(invalid) }
+    Ok(unit)
+}
+
+type Place { unit: String, row: Int, column: Int, size: Int }
+type Token { text: String, offset: Int, column: Int }
+type Definition { signature: String, place: Place, exported: Bool }
+type Reference { id: String, place: Place, editable: Bool }
+type Use { key: String, local: String, place: Place }
+type Index {
+    names: Map[String, Definition],
+    visible: Map[String, String],
+    refs: List[Reference],
+    sources: Map[String, String]
+}
+
+fn position(p: Place) -> String {
+    let row = p.row
+    let start = p.column
+    let end = start + p.size
+    f"{{\"start\":{{\"line\":{row},\"character\":{start}}},\"end\":{{\"line\":{row},\"character\":{end}}}}}"
+}
+
+fn place(unit: String, row: Int, token: Token) -> Place {
+    Place(unit: unit, row: row, column: token.column, size: textlen(token.text))
+}
+
+// Tokenise before resolving names so forward calls work. Keep byte offsets
+// for slices and UTF-16 columns for protocol ranges.
+fn tokens(line: String) -> List[Token] {
+    var result: List[Token] = []
+    var i = 0
+    var units = 0
+    let end = textlen(line)
+    while i < end {
+        let first = i
+        let c = textbyte(line, i)
+        if c == 47 and textbyte(line, i + 1) == 47 { break }
+        i = i + 1
+        var keep = not space(c)
+        if c == 34 {
+            keep = false
+            while i < end {
+                let next = textbyte(line, i)
+                i = i + 1
+                if next == 34 { break }
+                if next == 92 and i < end { i = i + 1 }
+            }
+        } else if word(c) {
+            while word(textbyte(line, i)) { i = i + 1 }
+        } else if c == 45 and textbyte(line, i) == 62 { i = i + 1 }
+        else if c >= 128 { keep = false }
+        if keep {
+            result = result.push(Token(text: text_slice(line, first, i), offset: first, column: units))
+        }
+        units = units + utf16(line, first, i)
+    }
+    result
+}
+
+fn token(row: List[Token], i: Int) -> String {
+    if i < 0 or i >= row.len() { "" } else { row.at(i).text }
+}
+
+fn annotation(line: String, row: List[Token], start: Int, end: Int) -> String {
+    if start >= end { return "inferred" }
+    let last = row.at(end - 1)
+    text_slice(line, row.at(start).offset, last.offset + textlen(last.text))
+}
+
+fn rhs_type(row: List[Token], index: Int) -> String {
+    let first = token(row, index)
+    if first == "true" or first == "false" { return "Bool" }
+    let number = if first == "-" { index + 1 } else { index }
+    let after = token(row, number + 1)
+    if digit(textbyte(token(row, number), 0)) and (after == ";" or after == "}" or after == "") { return "Int" }
+    "inferred"
+}
+
+fn scan(sources: Map[String, String]) -> Index {
+    var names: Map[String, Definition] = {}
+    var visible: Map[String, String] = {}
+    var aliases: Set[String] = set()
+    var locals: Map[String, String] = {}
+    var refs: List[Reference] = []
+    var uses: List[Use] = []
+    for unit in sources.keys() {
+        let lines = sources.at(unit).split("\n")
+        var scope = ""
+        var depth = 0
+        for row in 0 until lines.len() {
+            let line = lines.at(row)
+            let items = tokens(line)
+            if items.len() == 0 { continue }
+            if token(items, 0) == "from" and token(items, 2) == "import" and items.len() >= 4 {
+                let name = token(items, 3)
+                let id = f"{token(items, 1)}.{name}"
+                let aliased = token(items, 4) == "as" and items.len() >= 6
+                let label = if aliased { token(items, 5) } else { name }
+                let key = f"{unit}.{label}"
+                visible = visible.put(key, id)
+                refs = refs.push(Reference(id: id, place: place(unit, row, items.at(3)), editable: true))
+                if aliased {
+                    aliases = aliases.insert(key)
+                    refs = refs.push(Reference(id: id, place: place(unit, row, items.at(5)), editable: false))
+                }
+                continue
+            }
+            let pub = token(items, 0) == "pub"
+            let first = if pub { 1 } else { 0 }
+            if depth == 0 and token(items, first) == "fn" and token(items, first + 2) == "(" {
+                let label = token(items, first + 1)
+                let id = f"{unit}.{label}"
+                let pos = place(unit, row, items.at(first + 1))
+                var i = first + 3
+                var params: List[String] = []
+                while i < items.len() and token(items, i) != ")" {
+                    let input = items.at(i)
+                    if not identifier(input.text) { break }
+                    let local = f"{id}:{input.text}"
+                    i = i + 1
+                    var kind = "inferred"
+                    if token(items, i) == ":" {
+                        i = i + 1
+                        let start = i
+                        var nesting = 0
+                        while i < items.len() {
+                            let t = token(items, i)
+                            if t == ")" or (t == "," and nesting == 0) { break }
+                            if t == "[" { nesting = nesting + 1 }
+                            if t == "]" { nesting = nesting - 1 }
+                            i = i + 1
+                        }
+                        kind = annotation(line, items, start, i)
+                    }
+                    let description = f"{input.text}: {kind}"
+                    names = names.put(local, Definition(signature: description, place: place(unit, row, input), exported: false))
+                    locals = locals.put(local, local)
+                    params = params.push(description)
+                    if token(items, i) == "," { i = i + 1 } else { break }
+                }
+                if token(items, i) == ")" {
+                    scope = id
+                    visible = visible.put(id, id)
+                    let joined = params.join(", ")
+                    var signature = f"fn {label}({joined})"
+                    if token(items, i + 1) == "->" {
+                        let start = i + 2
+                        i = start
+                        while i < items.len() and token(items, i) != "{" { i = i + 1 }
+                        signature = concat(signature, concat(" -> ", annotation(line, items, start, i)))
+                    }
+                    names = names.put(id, Definition(signature: signature, place: pos, exported: pub))
+                }
+            }
+            for i in 0 until items.len() {
+                let item = items.at(i)
+                let name = item.text
+                if name == "{" { depth = depth + 1 }
+                if name == "}" { depth = depth - 1 }
+                if not identifier(name) { continue }
+                if scope != "" and (name == "let" or name == "var") and identifier(token(items, i + 1)) {
+                    let input = items.at(i + 1)
+                    let local = f"{scope}:{input.text}"
+                    var j = i + 2
+                    var kind = "inferred"
+                    if token(items, j) == ":" {
+                        let start = j + 1
+                        j = start
+                        while j < items.len() and token(items, j) != "=" { j = j + 1 }
+                        kind = annotation(line, items, start, j)
+                    } else { kind = rhs_type(items, j + 1) }
+                    if token(items, j) == "=" {
+                        if locals.contains(local) { locals = locals.put(local, "") }
+                        else {
+                            let description = f"{input.text}: {kind}"
+                            names = names.put(local, Definition(signature: description, place: place(unit, row, input), exported: false))
+                            locals = locals.put(local, local)
+                        }
+                    }
+                }
+                let local = if scope == "" or token(items, i + 1) == "(" { "" } else { f"{scope}:{name}" }
+                uses = uses.push(Use(key: f"{unit}.{name}", local: local, place: place(unit, row, item)))
+            }
+            if depth <= 0 { scope = ""; depth = 0 }
+        }
+    }
+    for item in uses {
+        let id = locals.get_or(item.local, visible.get_or(item.key, ""))
+        if not names.contains(id) { continue }
+        let def = names.at(id)
+        if def.place.unit != item.place.unit and not def.exported { continue }
+        refs = refs.push(Reference(id: id, place: item.place, editable: not aliases.contains(item.key) or def.place.unit == item.place.unit))
+    }
+    Index(names: names, visible: visible, refs: refs, sources: sources)
+}
+
+fn earlier(a: String, b: String) -> Bool {
+    for i in 0 until textlen(a) {
+        let x = textbyte(a, i)
+        let y = textbyte(b, i)
+        if x != y { return x < y }
+    }
+    textlen(a) < textlen(b)
+}
+
+fn ordered(names: List[String]) -> List[String] {
+    var sorted: List[String] = []
+    for name in names {
+        var i = sorted.len()
+        sorted = sorted.push(name)
+        while i > 0 and earlier(name, sorted.at(i - 1)) {
+            sorted = sorted.update(i, sorted.at(i - 1))
+            i = i - 1
+        }
+        sorted = sorted.update(i, name)
+    }
+    sorted
+}
+
+fn contains_name(text: String, name: String) -> Bool {
+    for i in 0 until textlen(text) {
+        if (i == 0 or not word(textbyte(text, i - 1))) and starts(text, i, name) and not word(textbyte(text, i + textlen(name))) { return true }
+    }
+    false
+}
+
+fn rename(index: Index, hit: Reference, src: String, name: String) -> Result[String, String] {
+    let reserved = "main fn pub module from import as var let if else return for in test while true false match and or not break continue"
+    if not identifier(name) or contains_name(reserved, name) { return Err("Choose a fresh identifier.") }
+    if not hit.editable { return Err("Rename the imported function at its definition.") }
+    if starts(hit.id, textlen(hit.id) - 5, ".main") { return Err("Keep the project entry named main.") }
+    var changes: List[String] = []
+    for unit in ordered(index.sources.keys()) {
+        var edits: List[String] = []
+        for ref in index.refs {
+            if ref.id != hit.id or not ref.editable or ref.place.unit != unit { continue }
+            let where = position(ref.place)
+            edits = edits.push(f"{{\"range\":{where},\"newText\":{quote(name)}}}")
+        }
+        if edits.len() == 0 { continue }
+        if index.visible.contains(f"{unit}.{name}") or contains_name(index.sources.at(unit), name) {
+            return Err("This name is already in use.")
+        }
+        let path = quote(uri(src, unit))
+        let items = edits.join(",")
+        changes = changes.push(f"{path}:[{items}]")
+    }
+    let result = changes.join(",")
+    Ok(f"{{\"changes\":{{{result}}}}}")
+}
+
+fn query(index: Index, src: String, unit: String, method: String, params: String) -> Result[String, String] {
+    if method == "textDocument/completion" {
+        var entries: List[String] = []
+        let prefix = concat(unit, ".")
+        for key in ordered(index.visible.keys()) {
+            if not starts(key, 0, prefix) { continue }
+            let label = quote(text_slice(key, textlen(prefix), textlen(key)))
+            let id = index.visible.at(key)
+            if not index.names.contains(id) { continue }
+            let def = index.names.at(id)
+            if def.place.unit != unit and not def.exported { continue }
+            let detail = quote(def.signature)
+            entries = entries.push(f"{{\"label\":{label},\"detail\":{detail},\"kind\":3}}")
+        }
+        let items = entries.join(",")
+        return Ok(f"[{items}]")
+    }
+    let pos = field(params, "position")
+    let row = decimal(field(pos, "line"))
+    let col = decimal(field(pos, "character"))
+    for ref in index.refs {
+        let p = ref.place
+        if p.unit != unit or p.row != row or col < p.column or col >= p.column + p.size { continue }
+        if not index.names.contains(ref.id) { return Ok("null") }
+        let def = index.names.at(ref.id)
+        if def.place.unit != unit and not def.exported { return Ok("null") }
+        if method == "textDocument/hover" {
+            let detail = quote(def.signature)
+            return Ok(f"{{\"contents\":{{\"kind\":\"plaintext\",\"value\":{detail}}},\"range\":{position(p)}}}")
+        }
+        if method == "textDocument/definition" {
+            let path = quote(uri(src, def.place.unit))
+            return Ok(f"{{\"uri\":{path},\"range\":{position(def.place)}}}")
+        }
+        if method == "textDocument/prepareRename" { return Ok(if ref.editable { position(p) } else { "null" }) }
+        if method == "textDocument/rename" { return rename(index, ref, src, decode(field(params, "newName"))) }
+        return Err("Unknown method.")
+    }
+    Ok("null")
+}
+
+fn sources(work: String) -> Map[String, String] {
+    var result: Map[String, String] = {}
+    for unit in load(concat(work, "/modules")).split("\n") {
+        if not identifier(unit) { continue }
+        result = result.put(unit, load(f"{work}/view/src/{unit}.ty"))
+    }
+    result
+}
+
+fn dispatch(method: String, params: String, work: String, src: String) -> Result[String, String] {
+    if method == "initialize" {
+        return Ok("{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":1,\"definitionProvider\":true,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"renameProvider\":{\"prepareProvider\":true}}}")
+    }
+    if method == "shutdown" { save(concat(work, "/shutdown"), "1"); return Ok("null") }
+    if method == "exit" { save(concat(work, "/exit"), "1"); return Ok("null") }
+    if method == "initialized" or method == "$/cancelRequest" { return Ok("null") }
+    if not starts(method, 0, "textDocument/") { return Err("Unknown method.") }
+    let doc = field(params, "textDocument")
+    let unit = source_name(src, decode(field(doc, "uri")))?
+    if method == "textDocument/didOpen" or method == "textDocument/didChange" or method == "textDocument/didClose" or method == "textDocument/didSave" {
+        if method == "textDocument/didOpen" or method == "textDocument/didChange" {
+            let item = if method == "textDocument/didOpen" { doc } else { last_item(field(params, "contentChanges")) }
+            let text = field(item, "text")
+            if textbyte(text, 0) != 34 or field(item, "range") != "" { return Err("Send the full document text.") }
+            save(f"{work}/open/{unit}.ty", decode(text))
+        }
+        if method == "textDocument/didClose" { save(concat(work, "/close"), unit) }
+        save(concat(work, "/check"), "1")
+        return Ok("null")
+    }
+    query(scan(sources(work)), src, unit, method, params)
+}
+
+fn serve(work: String, src: String) {
+    let text = load(concat(work, "/request"))
+    let start = skip(text, 0)
+    let end = json_end(text, start, 0)
+    if skip(text, end) != textlen(text) or textbyte(text, start) != 123 { return fatal("Invalid JSON request.") }
+    let message = text_slice(text, start, end)
+    let method = decode(field(message, "method"))
+    let id = field(message, "id")
+    let params = field(message, "params")
+    match dispatch(method, params, work, src) {
+        Ok(result) => {
+            if id != "" and method != "exit" {
+                transmit(f"{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}")
+            }
+        }
+        Err(reason) => {
+            let error = quote(concat(reason, "\n"))
+            let code = if reason == "Unknown method." { -32601 } else { -32602 }
+            if id != "" {
+                transmit(f"{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":{code},\"message\":{error}}}}}")
+            } else if code != -32601 {
+                transmit(f"{{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{{\"type\":1,\"message\":{error}}}}}")
+            }
+        }
+    }
+    0
+}
+
+fn diagnostics(work: String, src: String) {
+    let files = sources(work)
+    var targets: Set[String] = set()
+    for unit in load(concat(work, "/opened")).split("\n") {
+        if identifier(unit) { targets = targets.insert(unit) }
+    }
+    let previous = load(concat(work, "/reported"))
+    let error = load(concat(work, "/errors"))
+    var unit = ""
+    var issue = ""
+    if textlen(error) != 0 {
+        var row = 0
+        var offset = 0
+        let parts = error.split("/src/")
+        if parts.len() >= 2 {
+            let info = parts.at(1).split(":")
+            if info.len() >= 3 {
+                let name = info.at(0).split(".")
+                if name.len() == 2 and identifier(name.at(0)) and name.at(1) == "ty" {
+                    unit = name.at(0)
+                    row = decimal(info.at(1)) - 1
+                    let column = info.at(2)
+                    var end = 0
+                    while digit(textbyte(column, end)) { end = end + 1 }
+                    offset = decimal(text_slice(column, 0, end)) - 1
+                }
+            }
+        }
+        if unit == "" {
+            if targets.len() > 0 { unit = targets.list().at(0) }
+            else if files.len() > 0 { unit = files.keys().at(0) }
+            else { unit = "main" }
+        }
+        if row < 0 { row = 0 }
+        let lines = files.get_or(unit, "").split("\n")
+        let line = if row < lines.len() { lines.at(row) } else { "" }
+        if offset < 0 { offset = 0 }
+        if offset > textlen(line) { offset = textlen(line) }
+        let p = Place(unit: unit, row: row, column: utf16(line, 0, offset), size: 1)
+        let cleaned = error.split(concat(work, "/view")).join("project")
+        let detail = quote(concat(cleaned, "\n"))
+        issue = f"{{\"range\":{position(p)},\"severity\":1,\"source\":\"tachyon\",\"message\":{detail}}}"
+        targets = targets.insert(unit)
+    }
+    if previous != "" { targets = targets.insert(previous) }
+    for target in targets {
+        let url = quote(uri(src, target))
+        let items = if target == unit { issue } else { "" }
+        transmit(f"{{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{{\"uri\":{url},\"diagnostics\":[{items}]}}}}")
+    }
+    save(concat(work, "/reported"), unit)
+}
+
+fn main() {
+    let action = argument(0)
+    workspace(if action == "frame" { 2097152 } else { 1024 })
+    if action == "frame" { frame() }
+    else if action == "serve" { serve(argument(1), argument(2)) }
+    else if action == "diagnostics" { diagnostics(argument(1), argument(2)) }
+    else { fatal("Unknown editor action.") }
+    quit(0)
+}

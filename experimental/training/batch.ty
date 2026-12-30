@@ -1,0 +1,233 @@
+// The coordinator exchanges complete line packets. Reject extra fields,
+// invalid decimal syntax and unexpected worker ranks before committing.
+fn valid_number(s: String, width: Int) -> Bool {
+    if textlen(s) == 0 or textlen(s) > width { return false }
+    for i in 0 until textlen(s) {
+        let c = textbyte(s, i)
+        if c < 48 or c > 57 { return false }
+    }
+    true
+}
+
+fn number(s: String, width: Int) -> Int {
+    if not valid_number(s, width) or width > 9 { quit(1) }
+    var value = 0
+    for i in 0 until textlen(s) { value = value * 10 + textbyte(s, i) - 48 }
+    value
+}
+
+fn version(s: String) -> Bool {
+    textbyte(s, 0) == 118 and textbyte(s, 1) != 48 and valid_number(text_slice(s, 1, textlen(s)), 6)
+}
+
+fn magnitude(s: String) -> String {
+    if textbyte(s, 0) == 45 { return text_slice(s, 1, textlen(s)) }
+    s
+}
+
+fn collect(count: Int) -> List[String] {
+    var rows: List[String] = []
+    for i in 0 until count {
+        match read_input() {
+            Ok(row) => { rows = rows.push(row) }
+            Err(_) => quit(1)
+        }
+    }
+    rows
+}
+
+fn packet(count: Int) -> List[String] {
+    let rows = collect(count)
+    match read_input() {
+        Ok(_) => quit(1)
+        Err(message) => { if message != "eof" { quit(1) } }
+    }
+    rows
+}
+
+fn weights(rows: List[String], start: Int) -> String {
+    var items: List[String] = []
+    for i in start until start + 12 {
+        let row = rows.at(i)
+        if number(magnitude(row), 7) > 8000000 { quit(1) }
+        items = items.push(row)
+    }
+    items.join("\n")
+}
+
+fn digest(s: String) -> Bool {
+    if textlen(s) != 64 { return false }
+    for i in 0 until 64 {
+        let c = textbyte(s, i)
+        if (c < 48 or c > 57) and (c < 97 or c > 102) { return false }
+    }
+    true
+}
+
+// Reuse the compiler's SHA-256 implementation. The message occupies at
+// most 1 KiB. Hash state, message and output occupy disjoint storage.
+fn fingerprint(body: String) -> String {
+    if textlen(body) > 1023 { quit(1) }
+    for i in 0 until textlen(body) { setbyte(2048 + i, textbyte(body, i)) }
+    image_hash(0, 2048, textlen(body), 3072, 8)
+    let alphabet = "0123456789abcdef"
+    var hex: List[String] = []
+    for i in 0 until 32 {
+        let byte = octet(3072 + i)
+        let a = byte / 16
+        let b = byte % 16
+        hex = hex.push(text_slice(alphabet, a, a + 1))
+        hex = hex.push(text_slice(alphabet, b, b + 1))
+    }
+    join_text(hex)
+}
+
+fn checkpoint(rows: List[String], worker: String, size: Int) -> String {
+    if not digest(worker) or not digest(rows.at(0)) { quit(1) }
+    let header = rows.at(1).split(" ")
+    if header.len() != 3 or header.at(0) != "tiny1" or header.at(1) != worker { quit(1) }
+    let step = number(header.at(2), 5)
+    let w = weights(rows, 2)
+    if size > 1023 or textlen(rows.join("\n")) + 1 != size { quit(1) }
+    let body = f"{rows.at(1)}\n{w}\n"
+    if fingerprint(body) != rows.at(0) { quit(1) }
+    f"{step}\n{w}"
+}
+
+fn reducer(rows: List[String], workers: Int) -> String {
+    if workers < 1 or workers > 6 { quit(1) }
+    let w = weights(rows, 0)
+    var gradients: List[String] = []
+    for rank in 0 until workers {
+        let start = 12 + rank * 14
+        if rows.at(start) != text_int(rank) or rows.at(start + 1) != text_int(1 + (5 - rank) / workers) { quit(1) }
+        for i in start until start + 14 {
+            let value = rows.at(i)
+            if not valid_number(magnitude(value), 19) { quit(1) }
+            gradients = gradients.push(value)
+        }
+    }
+    join_text(["2\n", w, "\n", text_int(workers), "\n", gradients.join("\n")])
+}
+
+// Compare the printed validation error with 0.10 exactly, including the
+// scorer's scientific notation. No rounding at the promotion threshold.
+fn decimal(s: String, limit: Bool) -> Bool {
+    if textlen(s) == 0 or textlen(s) > 64 { return false }
+    let fields = s.split("e")
+    if fields.len() > 2 { return false }
+    var exp = 0
+    if fields.len() == 2 {
+        let power = fields.at(1)
+        let sign = textbyte(power, 0)
+        var digits = power
+        if sign == 43 or sign == 45 { digits = text_slice(power, 1, textlen(power)) }
+        if not valid_number(digits, 3) { return false }
+        exp = number(digits, 3)
+        if sign == 45 { exp = 0 - exp }
+    }
+    let parts = fields.at(0).split(".")
+    if parts.len() > 2 { return false }
+    for value in parts { if not valid_number(value, 64) { return false } }
+    if not limit { return true }
+    let all = join_text(parts)
+    var i = 0
+    while textbyte(all, i) == 48 { i = i + 1 }
+    if i == textlen(all) { return true }
+    let position = textlen(parts.at(0)) + exp - i
+    if position != 0 { return position < 0 }
+    if textbyte(all, i) != 49 { return false }
+    for j in i + 1 until textlen(all) {
+        if textbyte(all, j) != 48 { return false }
+    }
+    true
+}
+
+fn quality(s: String) -> Bool { decimal(s, true) }
+
+fn change(line: String, newest: Int, previous: Bool) -> String {
+    if line == "rollback" and previous { return line }
+    let fields = line.split(" ")
+    if fields.len() != 2 { return "ignore" }
+    let name = fields.at(0)
+    let budget = fields.at(1)
+    if not valid_number(budget, 8) or textbyte(budget, 0) == 48 { return "ignore" }
+    if name == "watch" and previous { return line }
+    if not version(name) { return "ignore" }
+    if number(text_slice(name, 1, textlen(name)), 6) <= newest { return "stale" }
+    concat("promote ", line)
+}
+
+fn argument(i: Int) -> String {
+    match arg(i) {
+        Ok(s) => s
+        Err(_) => { quit(1)
+            "" }
+    }
+}
+
+// Keep the validator alive only for this training run. One request supplies
+// a fixed number of lines. A failed validation ends the entire session.
+fn training(worker: String, workers: Int, path: String) {
+    if workers < 1 or workers > 6 or not digest(worker) { quit(1) }
+    while true {
+        let command = input()
+        if command == "stop" { quit(0) }
+        if command == "reduce" {
+            print(reducer(collect(12 + workers * 14), workers))
+        } else if command == "save" {
+            let step = number(input(), 5)
+            let w = weights(collect(12), 0)
+            let body = f"tiny1 {worker} {step}\n{w}\n"
+            let bytes = f"{fingerprint(body)}\n{body}"
+            match write_file(path, bytes) {
+                Ok(count) => { if count != textlen(bytes) { quit(1) } }
+                Err(_) => quit(1)
+            }
+            print("saved")
+        } else { quit(1) }
+    }
+    0
+}
+
+fn main() {
+    let action = argument(0)
+    if action == "load" or action == "train" {
+        workspace(512)
+        image_constants(0)
+    }
+    if action == "load" {
+        print(checkpoint(packet(14), argument(1), number(argument(2), 4)))
+    } else if action == "train" {
+        training(argument(1), number(argument(2), 1), argument(3))
+    } else if action == "change" {
+        print(change(packet(1).at(0), number(argument(1), 6), argument(2) == "1"))
+    } else if action == "gate" {
+        let report = packet(10)
+        for i in 1 to 9 {
+            if not decimal(magnitude(report.at(i)), false) { quit(1) }
+        }
+        if not quality(report.at(0)) { print("accuracy") }
+        else if number(argument(1), 9) > number(argument(2), 8) { print("latency") }
+        else { print("approved") }
+    } else if action == "live" {
+        if number(argument(1), 9) > number(argument(2), 8) { print("rollback") }
+        else { print("keep") }
+    } else { quit(1) }
+    quit(0)
+}
+
+test "accuracy is bounded and nonnegative" {
+    for value in ["0", "0.0", "0.10", "1e-1", "0.099999999", "10.0e-2"] { assert quality(value) }
+    for value in ["-1", "NaN", "", "1e", "0.1e+2", "0.10000000000000001", "0.", "1e-3x", "0.11"] { assert not quality(value) }
+}
+
+test "promotions never reuse older versions" {
+    assert change("v2 100", 1, false) == "promote v2 100"
+    assert change("v2 100", 2, true) == "stale"
+    assert change("rollback", 1, false) == "ignore"
+    assert change("rollback", 2, true) == "rollback"
+    assert change("watch 0", 2, true) == "ignore"
+    assert change("v0 100", 2, true) == "ignore"
+    assert change("v3/.. 100", 2, true) == "ignore"
+}

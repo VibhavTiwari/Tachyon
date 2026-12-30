@@ -88,6 +88,6 @@ A new export directory contains the tested project, seed package, exact lock, of
 
 `./experimental/data/test --large` also exercises Linux with an 8 MiB process address-space limit. A 12,600,000-byte stream of 600,000 JSON records produced totals of 1,200,000 and 600,000 in both modes. The file exceeds the memory available to this process.
 
-`./experimental/data/test --physical` sizes a separate Linux production run from `MemTotal`. A Perl producer pipes a repeating 15-record fixture into the native program. JSON indentation pads each record to 1 KiB including its newline. This checks bounded streaming with three join keys. It does not measure high-cardinality joins or realistic throughput. The scanner skips aligned blocks of spaces while counting every byte against the line limit.
+`./experimental/data/test --physical` sizes a separate Linux production run from `MemTotal`. A Tachyon producer pipes a repeating 15-record fixture into the native program. JSON indentation pads each record to 1 KiB including its newline. This checks bounded streaming with three join keys. It does not measure high-cardinality joins or realistic throughput. The scanner skips aligned blocks of spaces while counting every byte against the line limit.
 
 The run processed 10,350,000 records (10,598,400,000 bytes) on a machine with 10,451,402,752 bytes of reported RAM. The native process had an 8 MiB address-space limit. The two group totals matched the independent calculation of 20,700,000 and 10,350,000.
