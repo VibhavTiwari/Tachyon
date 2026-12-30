@@ -74,6 +74,7 @@ fn inc_signature(f) {
         let m = module_at(mem(mem(f+5)+2))
         inc_text(mem(m+1))
     }
+    inc_word(mem(f+43))
     inc_word(mem(f+3))
     for i in 0 until mem(f+3) { inc_type(paramtype(f,i)) }
     inc_type(mem(f+4))
@@ -120,6 +121,7 @@ fn inc_node(n) -> Int {
         if op == 19 { inc_word(a) } else { inc_signature(a) }
         inc_node(b)
         if op == 19 or op == 22 { inc_node(c) }
+        if op != 19 { inc_list(if op == 22 {mem(c+5)} else {c}) }
         inc_word(mem(n+4))
         inc_type(mem(n+7))
     } else if op != 0 and op != 7 and op != 8 { inc_bad() }
@@ -355,4 +357,70 @@ fn incremental_output(bytes,mode) {
         inc_send()
     }
     0
+}
+
+// Front-end snapshots are temporary files in a fresh, private build
+// directory. They are never accepted from the cache. Workspace references
+// are relative word or byte offsets, so no host pointers cross processes.
+// The untouched code arena consumes no disk space. Keep the mode at 109.
+fn inc_read(p,n) {
+    var i = 0
+    while i < n {
+        let got = readin(p+i,n-i)
+        if got == 0 { break }
+        i = i+got
+    }
+    i
+}
+fn inc_remaining(start) {
+    var p = start
+    let end = workspace_words()*8-16
+    while p < end {
+        let n = readin(p,if end-p > 65536 {65536} else {end-p})
+        if n == 0 { break }
+        p = p+n
+    }
+    if p >= end { fail("The input exceeds the 2 GiB compiler workspace.") }
+    p-start
+}
+fn inc_snapshot(start,mode) {
+    let header = (mem(21)-512)*8
+    let body = mem(1)*8-start
+    // Avoid materialising a large sparse token reservation on disk. This
+    // process already holds the checked graph and can finish it directly.
+    if header+body > 67108864 {
+        report("Large checked program. Built in one process.\n")
+    } else {
+        poke(109,mode)
+        if mode < 97 { report("Parsed and checked once for all workers.\n") }
+        send(0,header)
+        send(start,body)
+        quit(0)
+    }
+    0
+}
+fn inc_resume(start) {
+    let worker = inc_digits(start+2,2)
+    let jobs = inc_digits(start+4,2)
+    let bytes = inc_digits(start+6,10)
+    let header = (mem(21)-512)*8
+    let body = bytes-header
+    if jobs < 2 or jobs > 16 or worker > jobs or bytes > 67108864 or body < 8 or band(body,7) != 0 or
+        body > workspace_words()*8-start-16 { inc_bad() }
+    // Verify the snapshot's boundaries before interpreting the graph.
+    if inc_read(0,header) != header or mem(0) != 0 or mem(1)*8 != start+body or
+        mem(21)*8 != header+4096 or mem(20) != 0 or mem(8) <= 0 or mem(17) <= 0 or
+        mem(116) != 0 or mem(12) >= start+body or mem(12) <= start {
+        poke(3,0)
+        inc_bad()
+    }
+    if inc_read(start,body) != body { poke(3,0); inc_bad() }
+    let suffix = inc_remaining(start+body)
+    if band(suffix,7) != 0 { inc_bad() }
+    poke(116,jobs)
+    poke(117,worker)
+    poke(118,mem(1))
+    alloc(suffix/8)
+    poke(119,mem(1))
+    mem(109)
 }

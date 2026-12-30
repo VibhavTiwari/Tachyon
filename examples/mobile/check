@@ -1,0 +1,36 @@
+#!/bin/sh
+# Host controls and cross-build checks. This script never signs or installs.
+set -eu
+export LC_ALL=C
+umask 077
+cd "$(dirname "$0")"
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-mobile.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+work=$(CDPATH= cd "$work" && pwd -P)
+sh -n build-android
+sed -n 's/^overflow[[:space:]]//p' ../../tests-native/traps.tsv >"$work/expected"
+[ -s "$work/expected" ]
+for mode in dev production; do
+    ../../bin/tachyon run pass.ty "--$mode" >"$work/out" 2>"$work/error"
+    [ ! -s "$work/out" ] && [ ! -s "$work/error" ] || exit 1
+    status=0
+    ../../bin/tachyon run fail.ty "--$mode" >"$work/out" 2>"$work/error" || status=$?
+    [ "$status" = 1 ] && [ ! -s "$work/out" ] || exit 1
+    cmp "$work/expected" "$work/error"
+    ./prepare "--$mode" "$work/one $mode" >/dev/null
+    ./prepare "--$mode" "$work/two $mode" >/dev/null
+    diff -r "$work/one $mode" "$work/two $mode"
+    for name in pass fail; do
+        apk_entry="$work/one $mode/android/lib/arm64-v8a/lib$name.so"
+        obj="$work/one $mode/ios/$name.o"
+        [ "$(od -An -tx1 -N 7 "$apk_entry" | tr -d ' \n')" = 7f454c46020101 ]
+        [ "$(od -An -tx1 -j 16 -N 4 "$apk_entry" | tr -d ' \n')" = 0300b700 ]
+        strings=$(od -An -tu4 -j 224 -N 4 "$obj" | tr -d ' \n')
+        # Restoring the name must restore the entire original object.
+        printf '_main' | dd of="$obj" bs=1 seek="$((strings+1))" conv=notrunc 2>/dev/null
+        ../../bin/tachyon "$name.ty" "--$mode" --target ios-arm64-object -o "$work/reference.o"
+        cmp "$work/reference.o" "$obj"
+    done
+done
+echo 'Mobile fixture host controls, Android ELF headers and iOS object checks passed.'

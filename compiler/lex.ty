@@ -84,12 +84,17 @@ fn lex_utf8(start, slot) {
     end
 }
 
-fn lextext(start, token) {
+fn scan_text(start, token, formatted: Bool) {
     var i = start + 1
     var escaped = false
     while i < mem(12) {
         let c = octet(i)
         if c == 34 { break }
+        if formatted and (c == 123 or c == 125) {
+            if octet(i+1) == c { escaped = true; i = i+2; continue }
+            if c == 123 { break }
+            fail("Write '}}' for a closing brace inside formatted text.")
+        }
         if c < 32 { fail("Close the string before the end of the line.") }
         if c >= 128 { i = lex_utf8(i, token); continue }
         if c == 92 {
@@ -108,6 +113,7 @@ fn lextext(start, token) {
         while j < i {
             var c = octet(j)
             j = j + 1
+            if formatted and (c == 123 or c == 125) { j = j+1 }
             if c == 92 {
                 c = octet(j)
                 j = j + 1
@@ -184,6 +190,9 @@ fn lex() {
     poke(15,first)
     var p = first
     var nl = 0
+    var field_depth = 0
+    var constants = false
+    let const_id = symbol("const")
     while i < mem(12) {
         let c = octet(i)
         let d = octet(i+1)
@@ -208,11 +217,24 @@ fn lex() {
         poke(p+2,i)
         poke(p+3,nl)
         nl = 0
-        if alpha(c) {
+        if c == 102 and d == 34 {
+            if field_depth > 0 { fail("Assign the inner formatted text to a name first.") }
+            i = scan_text(i+1,p,true)
+            if octet(i-1) == 123 {
+                field_depth = 1
+                poke(41,1)
+                poke(p,275)
+            }
+        } else if c == 125 and field_depth == 1 {
+            i = scan_text(i,p,true)
+            if octet(i-1) == 123 { poke(p,277) }
+            else { poke(p,276); field_depth = 0 }
+        } else if alpha(c) {
             let start = i
             i = i + 1
             while alpha(octet(i)) or digit(octet(i)) { i = i + 1 }
             let id = intern(start,i-start)
+            if id == const_id { constants = true }
             let key = mem(id + 6)
             poke(p, if key == 0 { 270 } else { key })
             poke(p+1,id)
@@ -220,8 +242,10 @@ fn lex() {
             i = lexnumber(i,p)
         } else if c == 34 {
             if p > first and mem(p-4) == 270 and isname(mem(p-3),"test") { poke(144,1) }
-            i = lextext(i,p)
+            i = scan_text(i,p,false)
         } else {
+            if field_depth > 0 and c == 123 { field_depth = field_depth+1 }
+            if field_depth > 0 and c == 125 { field_depth = field_depth-1 }
             var op = c
             if c == 61 and d == 61 { op = 256 }
             if c == 33 and d == 61 { op = 257 }
@@ -238,8 +262,11 @@ fn lex() {
         p = p + 4
     }
     poke(p+2,i)
+    if field_depth > 0 { fail("Close this field with '}'.") }
     poke(13,p)
     poke(3,first)
+    if constants { constant_tokens(first) }
+    0
 }
 fn token() { mem(mem(3)) }
 fn value() { mem(mem(3)+1) }

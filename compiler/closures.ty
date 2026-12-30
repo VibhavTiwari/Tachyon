@@ -1,0 +1,177 @@
+// A closure is a private direct-call target plus a list of hidden inputs.
+// A bound closure snapshots captures into ordinary local slots once. An
+// inline callback can read the caller's slots directly during iteration.
+// None of the hidden pointers can escape a call or form an ownership cycle.
+fn closure_uses(start,end,id) {
+    var seen = false
+    var p = start
+    while p < end {
+        if mem(p) == 270 and mem(p+1) == id and mem(p-4) != 46 and mem(p+4) != 58 {
+            seen = true
+            break
+        }
+        p = p+4
+    }
+    seen
+}
+
+fn closure_param(f,id) {
+    var found = false
+    for i in 0 until mem(f+3) {
+        if paramname(f,i) == id { found = true; break }
+    }
+    found
+}
+
+fn closure_parse(id,item,initial) -> Int {
+    let f = newfn()
+    let info = alloc(4)
+    poke(info,f)
+    poke(f+8,module_private(symbol("$closure")))
+    poke(f+47,mem(147))
+    expect(300)
+    expect(40)
+    var n = 0
+    while token() != 41 {
+        if n == 8 { fail("Group some of this closure's inputs in a record.") }
+        let p = paramposition(f,n)
+        poke(p,name())
+        var t = if item != 0 {item} else {1}
+        if n == 0 and initial != 0 { t = typ(initial) }
+        if accept(58) { t = type_value() }
+        poke(p+1,t)
+        n = n+1
+        if not accept(44) { break }
+    }
+    expect(41)
+    poke(info+3,n)
+    poke(f+3,n)
+    poke(f+4,if accept(262) { readtype() } else { -1 })
+    let start = mem(3)
+    poke(f+5,start)
+    if token() != 123 { fail("Give the closure a body in braces, like fn(x) { x * 2 }.") }
+    module_body()
+    if id != 0 and closure_uses(start,mem(3),id) {
+        namederror(id,"cannot capture itself. Use a named function for recursion.")
+    }
+    var cursor = mem(4)
+    var last = 0
+    var step = 0
+    while cursor != 0 {
+        let nameid = mem(cursor+1)
+        if not closure_param(f,nameid) and closure_uses(start,mem(3),nameid) {
+            if mem(cursor+5) != 0 { namederror(nameid,"cannot be captured. Capture an owned value or a plain result instead.") }
+            access(cursor,false)
+            if n == 8 { fail("Use at most eight inputs and captures together, or collect values in a record.") }
+            let p = paramposition(f,n)
+            let t = mem(cursor+2)
+            poke(p,nameid)
+            poke(p+1,t)
+            if managed(t) { poke(f+43,bor(mem(f+43),shl(1,n))) }
+            var slot = mem(cursor+4)
+            if id != 0 {
+                let snapshot = freshslot()
+                let assign = store(snapshot,local(slot,t))
+                if step == 0 { poke(info+2,assign) } else { linknodes(step,assign) }
+                step = assign
+                slot = snapshot
+            }
+            let arg = local(slot,if managed(t) {1} else {t})
+            if last == 0 { poke(info+1,arg) } else { linknodes(last,arg) }
+            last = arg
+            n = n+1
+        }
+        cursor = mem(cursor)
+    }
+    poke(f+3,n)
+    generic_add(f)
+    info
+}
+
+fn closure_bind(id,mut,hint) {
+    if mut != 0 or hint != -1 { fail("Define a local closure with 'let name = fn(x) { ... }'.") }
+    expect(61)
+    let info = closure_parse(id,0,0)
+    bindname(id,1,0)
+    poke(5,mem(5)-1)
+    poke(mem(4)+5,4)
+    poke(mem(4)+6,info)
+    if mem(info+2) != 0 { mem(info+2) } else { ir(1,0,0,0,0,0) }
+}
+
+fn closure_copy(info) {
+    let result = alloc(4)
+    poke(result,mem(info))
+    poke(result+3,mem(info+3))
+    var cap = mem(info+1)
+    var last = 0
+    while cap != 0 {
+        let arg = local(mem(cap+1),typ(cap))
+        if last == 0 { poke(result+1,arg) } else { linknodes(last,arg) }
+        last = arg
+        cap = mem(cap+5)
+    }
+    result
+}
+
+fn closure_call(entry,receiver) -> Int {
+    let info = closure_copy(mem(entry+6))
+    let f = mem(info)
+    let count = mem(info+3)
+    var head = receiver
+    var tail = head
+    var i = 0
+    if head != 0 {
+        if count == 0 { fail("This closure takes no inputs.") }
+        need(typ(head),paramtype(f,0))
+        i = 1
+    }
+    expect(40)
+    while token() != 41 {
+        if i >= count { fail("This closure takes fewer inputs.") }
+        let arg = literal_value(paramtype(f,i))
+        if tail == 0 { head = arg } else { linknodes(tail,arg) }
+        tail = arg
+        i = i+1
+        if not accept(44) { break }
+    }
+    expect(41)
+    if i != count { fail("This closure needs another input.") }
+    if tail == 0 { head = mem(info+1) } else { linknodes(tail,mem(info+1)) }
+    checked_call(f,head)
+}
+
+fn callback_target(obj,initial) -> Int {
+    let item = itemtype(typ(obj))
+    var selected = 0
+    let at = mem(3)
+    let index = if initial == 0 {0} else {1}
+    if token() == 300 { selected = closure_parse(0,item,initial) }
+    else {
+        let cb = name()
+        let entry = binding(cb)
+        if entry != 0 and mem(entry+5) == 4 { selected = closure_copy(mem(entry+6)) }
+        else {
+            var f = mem(cb+3)
+            if f == 0 or entry != 0 { fail("Pass a function or a closure, like '.map(square)'.") }
+            if mem(f+44) != 0 {
+                let args = generic_arguments(mem(f+44),token() == 91)
+                let value = local(0,item)
+                let inputs = if initial == 0 {value} else {linknodes(local(0,typ(initial)),value)}
+                f = generic_specialize(f,args,inputs,at)
+            }
+            if mem(f+43) != 0 { fail("Wrap a read parameter in a closure, like fn(item) { item.total() }.") }
+            selected = alloc(4)
+            poke(selected,f)
+            poke(selected+3,mem(f+3))
+        }
+    }
+    accept(44)
+    expect(41)
+    let f = mem(selected)
+    if mem(selected+3) != 1+index { namederror(mem(f+8),"takes the wrong number of inputs for this operation.") }
+    if initial != 0 { need(typ(initial),paramtype(f,0)) }
+    need(item,paramtype(f,index))
+    if resolve(f) == 0 { namederror(mem(f+8),"must return a value.") }
+    selected
+}

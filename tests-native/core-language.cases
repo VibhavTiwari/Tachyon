@@ -1,0 +1,197 @@
+// case spec-calls-left-to-right pass 1\n2\n12\n1\n2\n12\n
+fn mark(n) { print(n); n }
+fn digits(a,b) { a*10+b }
+fn main() {
+    print(digits(mark(1),mark(2)))
+    mark(1).digits(mark(2))
+}
+
+// case spec-ranges-and-newlines pass 25\n
+fn main() { var n = 0; for i in 1 to 5 { n = n +
+ i }
+ for i in 1 until 5 { n = n+i }
+ n }
+
+// case spec-const-negative pass -9223372036854775808\n42\n
+const MIN = -9223372036854775808
+const UNIT = 2 + 4
+const ANSWER = (UNIT * 8) - 6
+fn main() { print(MIN); ANSWER }
+
+// case spec-constant-overflow reject
+const X = 9223372036854775807 + 1
+fn main() { 42 }
+
+// case spec-constant-multiply-overflow reject
+const X = -9223372036854775808 * -1
+fn main() { X }
+
+// case spec-constant-unary-overflow reject
+const X = -(-9223372036854775808)
+fn main() { X }
+
+// case spec-constant-negative-underflow reject
+const X = -9223372036854775807 - 2
+fn main() { X }
+
+// case spec-constant-division-overflow reject
+const X = -9223372036854775808 / -1
+fn main() { X }
+
+// case spec-constant-no-effects reject
+const X = input[Int]()
+fn main() { X }
+
+// case spec-constant-zero reject
+const X = 123 % 0
+fn main() { X }
+
+// case spec-format-ordered pass 1\n2\n{你好} 1 + 2 = 3 true\n
+const WHO = "你好"
+fn mark(x) { print(x); x }
+fn main() { f"{{{WHO}}} {mark(1)} + {mark(2)} = {1+2} {true}" }
+
+// case spec-format-braces pass {x} / a{b} / 2\n
+fn main() { f"{{x}} / {"a{b}"} / { {"k": 2}.at("k") }" }
+
+// case spec-format-missing-name reject
+fn main() { f"Hello {missing_name}" }
+
+// case spec-format-empty reject
+fn main() { f"{}" }
+
+// case spec-format-unclosed reject
+fn main() { f"Hello {name" }
+
+// case spec-format-stray-close reject
+fn main() { f"Oops }" }
+
+// case spec-text-fields pass 5\nélève,café,,hi,\nÉLÈVE\n2\n6\ntrue\n
+fn main() {
+    let parts = "  ÉlèVE::Café::::Hi::  ".trim().lower().split("::")
+    print(parts.len())
+    print(parts.join(","))
+    print(parts.at(0).upper())
+    print("आज".char_count())
+    print("आज".byte_count())
+    parts.at(1) == "café"
+}
+
+// case spec-text-split-utf8 pass आज|élève||Z\n1\n\ntrue\n
+fn main() {
+    print("आज。élève。。Z".split("。").join("|"))
+    print("".split(",").len())
+    print("  \t ".trim())
+    "a\u0000b".split("\u0000").join(" ") == "a b"
+}
+
+// case spec-split-empty-separator separator
+fn main() { "ok".split("").len() }
+
+// case spec-split-unchanged pass 1\n
+fn main() { "no separator".split("~~").len() }
+
+// case spec-text-join-empty pass \n
+fn main() { let a: List[String] = []; a.join("-") }
+
+// case spec-take-negative bounds
+fn main() { [1,2].take(-1).len() }
+
+// case spec-chain-short-and-stable pass 18\n20\n
+type Order { paid: Bool, date: Int, total: Int }
+fn paid(o: Order) { o.paid }
+fn date(o: Order) { o.date }
+fn total(o: Order) { o.total }
+fn main() {
+    let orders = [
+        Order(paid: true, date: 3, total: 3),
+        Order(paid: false, date: 1, total: 10),
+        Order(paid: true, date: 2, total: 8),
+        Order(paid: true, date: 2, total: 9)
+    ]
+    let offset = 10
+    print(orders.sort_by(fn(o) { o.date + offset }).take(2).sum(total))
+    orders.filter(paid).sort_by(date).take(10).sum(total)
+}
+
+// case spec-sort-once pass 5\n-7\n1\n5\n-7\n0\n3\n0\n
+fn key(x) { print(x); x }
+fn main() {
+    let a = [5,-7,1,5]
+    let b = a.sort_by(key)
+    print(b.first())
+    print(b.take(0).sum())
+    print(bytes([1,2,3]).take(2).sum())
+    let empty: List[Int] = []
+    empty.sort_by(key).len()
+}
+
+// case spec-sort-once-shared pass short\nfirst\nsecond\nsecond\n
+type Entry { n: Int, text: String }
+fn main() {
+    let items = [Entry(n: 2,text: "first".lower()),Entry(n: 2,text: "second"),Entry(n: 1,text: "short")]
+    for v in items.sort_by(fn(item) { item.n }) { print(v.text) }
+    items.at(1).text
+}
+
+// case spec-sort-bad-key reject
+fn main() { [1,2].sort_by(fn(x) { x > 1 }).len() }
+
+// case index-negative-and-duplicate pass 27\n99\n9\n48\ntrue\nfalse\n
+fn main() {
+    let values = {0: 0, 9: 3, 18: 4, 9: 99}
+    print(values.keys().sum())
+    print(values.at(9))
+    print(values.put(9,2).delete(0).put(6,3).values().sum())
+    let nums = set([1,1,10,19])
+    print(nums.insert(28).remove(10).sum())
+    print(nums.contains(10))
+    nums.has(0)
+}
+
+// case index-interned-keys pass changed\ntrue\nfalse\n-8\n
+fn main() {
+    let place = "A".lower()
+    let a = {place: "old", "b": "two", "a": "final"}
+    print(a.put("a","changed").delete("b").at(place))
+    print(set([place,"a"]).contains("a"))
+    print(set([place]).remove("a").contains(place))
+    {-1: -8, -9223372036854775808: 0}.at(-1)
+}
+
+// case index-empty-and-list pass 3\ntrue\nfalse\n
+fn main() {
+    let v = set().insert(3)
+    print(v.sum())
+    var xs = list(set([1, 2, 3]))
+    xs = xs.update(0, 10)
+    print(xs.contains(10))
+    xs.contains(1)
+}
+
+// case index-unreachable pass 42\n
+fn unused() { {"a": 1} }
+fn main() { 42 }
+
+// case index-aliasing pass 14\n12\n17\n
+fn main() {
+    var m = {7: 12}
+    let old = m
+    m = m.put(7, 14)
+    print(m.at(7))
+    print(old.at(7))
+    m = m.put(3, if true { m = {7: 99}; 3 } else { 0 })
+    m.values().sum()
+}
+
+// case index-shared-owners pass 10\n90\ntrue\n
+fn main() {
+    var m = {"n": [10]}
+    let old = m
+    m = m.put("n",[90])
+    print(old.at("n").first())
+    print(m.at("n").first())
+    var names = set(["mira".lower()])
+    names = names.insert("mira")
+    names.contains("mira")
+}

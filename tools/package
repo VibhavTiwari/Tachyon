@@ -20,7 +20,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 work=$(CDPATH= cd "$work" && pwd -P)
 root=$work/tachyon
-for directory in bin bootstrap compiler docs examples examples/report \
+for directory in bin bootstrap compiler docs examples examples/mobile examples/report \
     examples/report/src tests-native tools; do
     [ -d "$directory" ] && [ ! -L "$directory" ] || fail "Expected a directory at $directory."
     mkdir -p "$root/$directory"
@@ -35,6 +35,13 @@ for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty \
     tests-native/examples.tsv tests-native/traps.tsv tests-native/prepare tests-native/run \
     tests-native/differential tests-native/files tests-native/hooks tests-native/orders \
     tests-native/owners tests-native/package tests-native/projects tests-native/targets \
+    tests-native/backend tests-native/collections tests-native/dev tests-native/hosts \
+    tools/dev tools/dev-abi.awk tools/dev-doc.awk tools/dev-edges tools/dev-edges.spec \
+    tools/dev-format.awk tools/dev-lsp tools/dev-observe tools/dev-observe.awk tools/dev-probes.ty \
+    examples/mobile/README.md examples/mobile/pass.ty examples/mobile/fail.ty examples/mobile/prepare \
+    examples/mobile/check examples/mobile/build-android examples/mobile/AndroidManifest.xml \
+    examples/mobile/Probe.java examples/mobile/Probe.swift examples/mobile/project.pbxproj \
+    tools/compare-builds tools/target-kit tools/verify-host tools/verify-host.ps1 tools/bench-common tools/bench-workers \
     tools/bench tools/bench-mac tools/bootstrap tools/check-evidence tools/digest \
     tools/incremental tools/package tools/pre-push tools/project tools/rehearse \
     tools/release-check tools/rollback tools/setup-mac tools/test-incremental \

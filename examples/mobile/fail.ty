@@ -1,0 +1,3 @@
+// The host must survive the arithmetic trap and receive status 1.
+fn next(n) { n + 1 }
+fn main() { next(9223372036854775807) }

@@ -55,4 +55,13 @@ else
     for path in "$src"/*.ty; do
         if [ "$path" != "$src/$entry.ty" ]; then frame "$path"; fi
     done
+    if [ -e "$project/Tachyon.lock" ] || [ -L "$project/Tachyon.lock" ] ||
+       [ -e "$project/dependencies.txt" ] || [ -L "$project/dependencies.txt" ]; then
+        resolved=$("$(dirname "$0")/dev" package-files "$project") || exit 1
+        while IFS= read -r file; do
+            if [ -n "$file" ]; then frame "$file"; fi
+        done <<EOF
+$resolved
+EOF
+    fi
 fi

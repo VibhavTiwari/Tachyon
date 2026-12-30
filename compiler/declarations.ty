@@ -9,44 +9,54 @@ fn binding(id) {
 fn bindname(id, t, mut) {
     if t >= 15 { require_runtime(28) }
     if binding(id) != 0 { namederror(id, "already has a value here. Choose another name.") }
-    let b = alloc(5)
+    let b = alloc(8)
     let slot = freshslot()
     poke(b, mem(4))
     poke(b+1, id)
     poke(b+2, t)
     poke(b+3, mut)
     poke(b+4, slot)
+    poke(b+7,mem(150))
     poke(4, b)
     slot
 }
 
 // Function descriptor: code position, body, frame size, arity, result,
-// first token, resolution state, next, name, up to eight (name, type) pairs,
-// runtime groups and a flag for early exits from this function.
+// first token, resolution state, next, name, eight (name, type) pairs,
+// runtime groups, early exits, eight extra pairs and the read mask.
+// Tail fields 44..47 describe generics. See generic.ty.
 fn signature() {
     expect(300)
     let id = name()
     if mem(id+3) != 0 or mem(id+4) != 0 or mem(id+5) != 0 {
         namederror(id, "is already defined. Give this function a different name.")
     }
-    let f = alloc(27)
+    let f = newfn()
     poke(id+3, f)
     poke(f+8, id)
+    poke(f+44,generic_formals())
+    poke(147,mem(f+44))
     expect(40)
     var n = 0
     while token() != 41 {
-        if n == 8 { fail("A function takes up to eight inputs. Split this one into two.") }
-        poke(f+9+2*n, name())
+        if n == 16 { fail("A function takes up to sixteen inputs. Group related data into a record.") }
+        if word("read") and mem(mem(3)+4) == 270 {
+            advance()
+            poke(f+43,bor(mem(f+43),shl(1,n)))
+        }
+        let position = paramposition(f,n)
+        poke(position,name())
         var t = 1
         if accept(58) { t = readtype() }
         if t == 0 { fail("An input needs a value. Choose a type other than Unit.") }
-        poke(f+10+2*n, t)
+        poke(position+1, t)
         n = n+1
         if not accept(44) { break }
     }
     expect(41)
     poke(f+3, n)
     poke(f+4, if accept(262) { readtype() } else { -1 })
+    poke(147,0)
     poke(f+5, mem(3))
     expect(123)
     var depth = 1
@@ -57,6 +67,7 @@ fn signature() {
         advance()
     }
     if isname(id, "main") or isname(id, "$entry") {
+        if mem(f+44) != 0 { fail("The entry function cannot take type parameters.") }
         if n != 0 {
             poke(3, mem(f+5))
             fail("Remove the inputs from main. Start with 'fn main()'.")
@@ -75,10 +86,17 @@ fn declarations() {
         } else {
             if token() != 300 { fail("Start a function with 'fn', like 'fn main() { 42 }'.") }
             let f = signature()
-            if last == 0 { poke(8, f) } else { poke(last+7, f) }
-            last = f
+            if mem(f+44) == 0 {
+                if last == 0 { poke(8, f) } else { poke(last+7, f) }
+                last = f
+            } else {
+                poke(f+46,mem(152))
+                poke(152,f)
+            }
         }
     }
+    generic_records()
+    ownership_cycles()
     if mem(17) == 0 { fail("There's no main function. Add 'fn main() { 42 }' to get started.") }
     0
 }
@@ -92,11 +110,21 @@ fn resolve(f) -> Int {
             poke(saved+i, mem(3+i))
             poke(3+i, 0)
         }
+        let types = mem(147)
+        let scope = mem(150)
+        poke(150,0)
+        poke(147,mem(f+47))
         poke(3, mem(f+5))
         poke(7, f)
         poke(f+6, 1)
         for i in 0 until mem(f+3) {
-            bindname(mem(f+9+2*i), paramtype(f,i), 0)
+            bindname(paramname(f,i), paramtype(f,i), 0)
+            // Captures are owned snapshots. A local read can produce a
+            // retained copy, but the hidden parameter itself has no drop.
+            // An explicit read parameter, by contrast, cannot escape.
+            if readparam(f,i) and not isname(mem(f+8),"$closure") and (paramtype(f,i) >= 15 or paramtype(f,i) == 3) {
+                poke(mem(4)+5,1)
+            }
         }
         let body = parseblock(mem(f+4))
         let answer = typ(body)
@@ -118,6 +146,8 @@ fn resolve(f) -> Int {
         poke(f+1, body)
         poke(f+2, mem(5))
         poke(f+6, 2)
+        poke(150,scope)
+        poke(147,types)
         for i in 0 until 5 { poke(3+i, mem(saved+i)) }
     } else if mem(f+6) == 1 and mem(f+4) == -1 {
         poke(f+4, 1)

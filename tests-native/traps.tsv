@@ -13,3 +13,4 @@ input_eof	Input ended before the next line. Give input another line.
 input_integer	Enter a whole number, like 42 or -3.
 input_boolean	Enter true or false.
 input_utf8	This line is not valid UTF-8 text.
+separator	The separator is empty. Give split a character or a word.

@@ -1,5 +1,7 @@
 # Tachyon syntax guide
 
+See the [core language rules](language.md), [constants and text](#constants-and-text), [sorting and taking items](#sorting-and-taking-items), [generics and borrows](#generics-borrows-and-closures) and [developer commands](development.md).
+
 Start with [projects and tests](#projects-and-tests), [the basics](#the-basics) and [standard input](#read-standard-input), or jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors), [tensor arithmetic](#tensor-arithmetic) or [building tools](#building-tools-in-tachyon).
 
 Each runnable example is a complete program. Save it as `demo.ty`. On an Apple Silicon Mac or x86-64 Linux, run these commands from the repository root.
@@ -2547,3 +2549,237 @@ Hello
 ```
 
 `textlen` counts UTF-8 bytes. `textbyte` returns zero outside the string. `send(start, count)` writes workspace bytes to standard output and `warn(start, count)` writes them to standard error. Both return zero on success. `readin(start, count)` reads up to that many bytes from standard input. With a positive count, zero means end of input. Use a loop for a stream that may arrive in pieces. `quit(status)` ends the process immediately.
+
+## Generics, borrows and closures
+
+### Reuse a function with different types
+
+`T` stands for one type you choose when you call the function. Each call can choose a different type. In `pair(1, 2)`, both inputs are integers. In `pair("one", "two")`, both are strings. Mixing a number with a string in the same pair is an error.
+
+```tachyon
+type Ticket { price: Int }
+type Box[T] { value: T }
+
+fn identity[T](x: T) -> T { x }
+fn pair[T](x: T, y: T) -> List[T] { [x, y] }
+fn pack[T](x: T) -> Box[T] { Box[T](value: x) }
+
+fn main() {
+    print(pair(1, 2).sum())
+    print(pair("one", "two").last())
+    let ticket = Ticket(price: 250)
+    print(pack(ticket).value.price)
+    print(identity[String]("hello"))
+}
+```
+
+**Output**
+
+```text
+3
+two
+250
+hello
+```
+
+A call can infer the type from its inputs. Write it explicitly when there is no input to infer it from. Record constructors always need the type arguments. A definition can use several type parameters, as in `type Entry[K, V] { key: K, value: V }`. The compiler checks each concrete version before it emits machine code. It checks unused generic bodies with their type parameters left abstract. Generic enums and type constraints are outside this version.
+
+### Move a value or borrow it
+
+A move gives the same storage a new name. Using the old name after the move is an error. A borrow lets you inspect an existing value until the end of the current block. Passing a local list to a `read` parameter leaves its owner count alone.
+
+```tachyon
+fn total(read values: List[Int]) { values.sum() }
+
+fn main() {
+    let original = [10, 20, 30]
+    let scores = move(original)
+    let view = borrow(scores)
+    print(total(view))
+    print(scores.total())
+}
+```
+
+**Output**
+
+```text
+60
+60
+```
+
+Use `move` in the same block that declared the owner. You can move a function input in the outermost block of the function. The compiler rejects a move when the value still has a borrow.
+
+You can pass a borrowed value to another `read` parameter, read a field, or call a supported method such as `len()`, `sum()`, `at()`, `first()`, `last()` or `contains()`. A borrowed name cannot be stored, returned or captured. Bind a temporary input to a name before passing it by reference. Calculate later inputs first if evaluating them could change the owner.
+
+### Edit a buffer exclusively
+
+A writer needs a `var` owner. While the writer exists, the compiler rejects a second writer and direct access through the original name. The writer expires at the closing brace. An earlier copy or slice still sees its original data.
+
+```tachyon
+fn main() {
+    var pixels = bytes([10, 20, 30])
+    let saved = pixels
+    if pixels.len() > 0 {
+        let edit = exclusive(pixels)
+        edit = edit.update(0, 100)
+        print(edit.sum())
+    }
+    print(saved.sum())
+    print(pixels.sum())
+}
+```
+
+**Output**
+
+```text
+150
+60
+150
+```
+
+The first update above must copy the shared buffer. If a buffer has a single owner, Tachyon can update it in place.
+
+### Cancel a task cooperatively
+
+Call `cancel()` inside a function returning `Result[T, String]`. It immediately returns `Err("cancelled")` from that function. The caller can handle the error or pass it on with `?`. This uses normal cleanup for local files and buffers. It cannot interrupt a different running function.
+
+```tachyon
+fn process(stop: Bool) -> Result[Int, String] {
+    let data = bytes([1, 2, 3])
+    if stop { cancel() }
+    Ok(data.sum())
+}
+
+fn main() {
+    match process(true) {
+        Ok(total) => print(total)
+        Err(reason) => print(reason)
+    }
+}
+```
+
+**Output**
+
+```text
+cancelled
+```
+
+### Remember a value in a closure
+
+A closure is a function that remembers a value from the surrounding block. Here `above` remembers 3 even after `limit` changes. The same function filters two lists. The final line uses an unnamed function directly.
+
+```tachyon
+fn main() {
+    var limit = 3
+    let above = fn(x) { x > limit }
+    limit = 100
+    print([2, 4, 5].filter(above).sum())
+    print([1, 10].filter(above).sum())
+    print([1, 2, 3].map(fn(x) { x * 2 }).sum())
+}
+```
+
+**Output**
+
+```text
+9
+10
+12
+```
+
+An inline callback infers the item type from its collection. For a local closure, an unannotated input defaults to `Int`. Use `fn(ticket: Ticket) { ticket.price }` for another type. You can call a local closure directly or pass it to a collection operation. The current limit is eight inputs and captured values combined. Closures stay in their block. You cannot put one in a collection, return it, or capture another closure, a borrow or the closure itself.
+
+## Constants and text
+
+### Calculate a fixed value before the program starts
+
+Use `const` for a number, a boolean or text shared within one file. The compiler checks the arithmetic even if the name is never used.
+
+```tachyon
+const PRICE = 125
+const PAIR = PRICE * 2
+const ITEM = "tickets"
+
+fn main() {
+    f"Two {ITEM} cost ₹{PAIR}. {{paid}}"
+}
+```
+
+**Output**
+
+```text
+Two tickets cost ₹250. {paid}
+```
+
+In an `f` string, braces evaluate an Int, Bool or String expression. Double the braces for literal braces. An ordinary string keeps braces unchanged. Put a nested formatted string in its own variable first.
+
+### Clean and split text
+
+`trim()` removes ASCII whitespace at both ends. `split(separator)` keeps empty fields, including a final one. A separator can contain several UTF-8 bytes. It must be nonempty. `join(separator)` inserts the separator between the items in a list or slice.
+
+```tachyon
+fn main() {
+    let names = "  ÉVA,RAJ,,MIRA  ".trim().lower().split(",")
+    print(names.len())
+    print(names.join(" / "))
+    names.at(0).upper()
+}
+```
+
+**Output**
+
+```text
+4
+éva / raj /  / mira
+ÉVA
+```
+
+`lower()` and `upper()` convert ASCII and the paired Latin-1 letters. Other characters keep their original bytes. These operations do not perform locale-specific or multi-character conversions.
+
+### Count characters or bytes
+
+`char_count()` counts Unicode scalar values. A visible character can contain several of them. `byte_count()` counts UTF-8 bytes. Use byte offsets for `text_slice`.
+
+```tachyon
+fn main() {
+    print("आज".char_count())
+    "आज".byte_count()
+}
+```
+
+**Output**
+
+```text
+2
+6
+```
+
+## Sorting and taking items
+
+### Total the first ten paid orders
+
+`filter` keeps paid orders. `sort_by` calculates an Int key once per item, sorts from low to high and keeps the original order for ties. `take(10)` gives a view of up to ten items. `sum(total)` adds their prices. Both ordinary calls and dot chains work.
+
+```tachyon
+type Order { paid: Bool, date: Int, total: Int }
+fn paid(order: Order) { order.paid }
+fn date(order: Order) { order.date }
+fn total(order: Order) { order.total }
+
+fn main() {
+    let orders = [
+        Order(paid: true, date: 3, total: 125),
+        Order(paid: false, date: 1, total: 400),
+        Order(paid: true, date: 2, total: 75)
+    ]
+    orders.filter(paid).sort_by(date).take(10).sum(total)
+}
+```
+
+**Output**
+
+```text
+200
+```
+
+An empty list sums to zero. A negative count is an error. Sorting builds a new list, so the original stays in its previous order. The stable merge sort takes O(n log n) time and O(n) extra space.

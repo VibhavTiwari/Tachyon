@@ -1,0 +1,98 @@
+#!/bin/sh
+# Expand a bounded numerical specification into native programs. Expected
+# results come from independent, small-integer rules, never compiler output.
+set -eu
+work=$1
+shift
+here=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+[ "$#" -le 1 ] || { echo 'Usage: tachyon edges [SPEC]' >&2; exit 2; }
+spec=${1:-$here/dev-edges.spec}
+[ -f "$spec" ] && [ ! -L "$spec" ] || { echo "Choose a regular spec file." >&2; exit 1; }
+awk '
+function invalid(){ print "Invalid edge specification at line " NR "." >"/dev/stderr"; exit 1 }
+/^[ \t]*(#|$)/{next}
+NF<3 || NF>4 || $2 !~ /^-?[0-9]+$/ || $3 !~ /^-?[0-9]+$/ ||
+    $2+0 < -10000 || $3+0 > 10000 || $2+0 > $3+0 || (NF==4 && ($2+0!=$3+0 || $4 !~ /^-?[0-9]+$/)) { invalid() }
+{
+    for(n=$2+0;n<=$3+0;n++) {
+        if(++count>512)invalid()
+        if($1=="index"){
+            expression="[4, 8, 15].at(" n ")"
+            want=(n==0?4:n==1?8:n==2?15:"bounds")
+        } else if($1=="slice"){
+            expression="[4, 8, 15][0 until " n "].sum()"
+            want=(n==0?0:n==1?4:n==2?12:n==3?27:"bounds")
+        } else if($1=="byte"){
+            expression="bytes([" n "]).sum()"
+            want=(n<0 || n>255?"byte":n)
+        } else if($1=="quotient"){
+            expression="-137 / " n
+            want=(n==0?"divzero":int(-137/n)+0)
+        } else if($1=="remainder"){
+            expression="-137 % " n
+            want=(n==0?"divzero":-137-int(-137/n)*n)
+        } else if($1=="overflow" && n>=0){
+            expression="9223372036854775807 + " n " - 9223372036854775807"
+            want=(n?"overflow":0)
+        } else if($1=="short"){
+            expression="if " n " == 0 or 1 / " n " == 1 { 10 } else { 20 }"
+            want=(n==0 || n==1 ? 10 : 20)
+        } else if($1=="unicode" && n>=0 && n<=2){
+            expression="textbyte(\"éa\", " n ")"
+            want=(n==0?195:n==1?169:97)
+        } else invalid()
+        if(NF==4)want=$4
+        print $1 "\t" n "\t" want "\t" expression
+    }
+}' <"$spec" >"$work/cases"
+[ -s "$work/cases" ] || { echo "Give at least one edge case." >&2; exit 1; }
+
+# Preserve the failing stage and exact failure through each simplification.
+# The reducer never accepts a different diagnostic as a smaller example.
+exercise() {
+    result=ok
+    rc=0
+    "$here/../bin/tachyon" "$work/edge.ty" "$mode" -o "$work/edge" </dev/null >"$work/out" 2>"$work/err" || rc=$?
+    if [ "$rc" != 0 ]; then result="build-$rc"; return; fi
+    "$work/edge" </dev/null >"$work/out" 2>"$work/err" || rc=$?
+    if [ "$rc" != "$status" ] || ! cmp -s "$work/out" "$work/stdout" || ! cmp -s "$work/err" "$work/stderr"; then
+        result="run-$rc"
+    fi
+}
+tab=$(printf '\t')
+count=0
+while IFS="$tab" read -r rule input expected expression; do
+    count=$((count+1))
+    : >"$work/stdout"
+    : >"$work/stderr"
+    case "$expected" in
+        byte|bounds|divzero|overflow)
+            status=1
+            awk -F '\t' -v key="$expected" '$1==key {print $2}' "$here/../tests-native/traps.tsv" >"$work/stderr" ;;
+        *) status=0; printf '%s\n' "$expected" >"$work/stdout" ;;
+    esac
+    for mode in --dev --production; do
+        printf 'fn identityEdge(x) { x }\nfn main() { let answer = %s; identityEdge(answer) }\n' "$expression" >"$work/edge.ty"
+        exercise
+        if [ "$result" != ok ]; then
+            failure=$result
+            cp "$work/out" "$work/failed-out"
+            cp "$work/err" "$work/failed-err"
+            cp "$work/edge.ty" "$work/smallest"
+            for variant in "let answer = $expression; answer" "$expression"; do
+                printf 'fn main() { %s }\n' "$variant" >"$work/edge.ty"
+                exercise
+                if [ "$result" = "$failure" ] && cmp -s "$work/out" "$work/failed-out" && cmp -s "$work/err" "$work/failed-err"; then
+                    cp "$work/edge.ty" "$work/smallest"
+                fi
+            done
+            {
+                echo "Failure for $rule $input in $mode. Expected $expected. Smallest reproducer found"
+                cat "$work/smallest"
+                cat "$work/failed-out" "$work/failed-err"
+            } >&2
+            exit 1
+        fi
+    done
+done <"$work/cases"
+echo "$count generated edge cases passed in both modes."

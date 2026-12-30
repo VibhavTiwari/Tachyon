@@ -9,7 +9,17 @@
 // 100..159 lowering and incremental builds, 160..255 diagnostic scratch.
 fn alloc(words) {
     let p = mem(1)
-    if words < 0 or words > 134217728 - p { fail("The compiler workspace is full.") }
+    if words < 0 { fail("A compiler allocation has a negative size.") }
+    if words > workspace_words() - p {
+        report("Compiler workspace limit in bytes: ")
+        reportint(workspace_words()*8)
+        report(". Bytes already used: ")
+        reportint(p*8)
+        report(". Additional words requested: ")
+        reportint(words)
+        report(".\n")
+        fail("Split this project or reduce the size of the generated source.")
+    }
     poke(1, p + words)
     p
 }
@@ -205,17 +215,27 @@ fn freshslot() {
     poke(5, i + 1)
     i
 }
-fn paramtype(f, i) { mem(f + 10 + i * 2) }
+// The first eight parameter pairs retain their original offsets. Skip
+// the runtime and early-exit flags for the remaining eight pairs.
+fn newfn() { alloc(48) }
+fn paramposition(f,i) { f + 9 + i*2 + (if i < 8 {0} else {2}) }
+fn paramtype(f,i) { mem(paramposition(f,i)+1) }
+fn paramname(f,i) { mem(paramposition(f,i)) }
 fn local(slot, t) { ir(2, slot, 0, 0, 0, t) }
 fn store(slot, value) { ir(3, slot, value, 0, 0, 0) }
 fn field(n, i, t) { ir(16, n, i, 0, 0, t) }
 fn blockof(head, t) { ir(4, head, 0, 0, 0, t) }
 
+// Reserve virtual space up front. Account for the code, the first page,
+// alignment and one 32-byte signature entry per 4096-byte page.
+fn workspace_words() { 268435456 }
+fn code_words() { 16777216 }
+fn code_arena() { code_words()/2 + 131072 }
 fn init() {
-    workspace(134217728)
+    workspace(workspace_words())
     poke(1, 256)
     poke(9, alloc(65536))
     poke(14, alloc(512)*8)
-    poke(21, alloc(2200000)+512)
+    poke(21, alloc(code_arena())+512)
     0
 }

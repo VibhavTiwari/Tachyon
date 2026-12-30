@@ -1,0 +1,52 @@
+# Platform verification
+
+The [compiler](compiler.md#platform-support) can generate seven output formats. The P1 test run used an x86-64 Linux machine. The other six targets were tested under CPU emulation. Native testing on those systems remains open.
+
+| Target | Evidence from this run | Still needed |
+| --- | --- | --- |
+| Linux x86-64 | [Full native suite](p1.md#native-linux-x86-64-results), compiler rebuilds and host kit passed. | Repeat on the release candidate. |
+| Apple Silicon macOS | Both build modes passed under emulation. | Run `./bin/tachyon test` on the M5. Check breakpoints, removed locals, allocation counts and signed executables. |
+| Linux ARM64 and Windows x86-64 | Both modes passed under emulation. Each emulated compiler rebuilt itself twice and reproduced the cross-built sample. | Verify loading, console I/O, bounds errors and the compiler rebuild on both native hosts. |
+| Linux RISC-V and Android ARM64 | Both modes passed under emulation. | Verify alignment, floating point, page size and console I/O on a physical board and Android device. |
+| iOS ARM64 object | Both modes passed after applying object relocations under emulation. | Link, sign, install and run on an iPhone. Test Android app installation separately. |
+
+Each emulated target had 1,000 cases in each mode, for 12,000 checks in total. Per mode and target, 773 programs ran and matched expected output, diagnostics and exit status. The other 227 had to fail compilation with an error and no binary. The emulator supplied system calls or imported functions. This leaves native loaders, system permissions, device SDKs and signatures unverified.
+
+## Build and verify a kit
+
+From the repository root, select a fresh directory for each target.
+
+```sh
+./tools/target-kit linux-arm64 build/kit-arm
+./tools/target-kit windows-x86_64 build/kit-win
+./tools/target-kit linux-riscv64 build/kit-rv
+./tools/target-kit android-arm64 build/kit-android
+```
+
+Use `linux-x86_64` for a local control. Each kit contains two independently checked builds of the examples, one for each mode. The input `41` should print `true` and `42` on separate lines. A second program uses the same input as an invalid index. It must exit with code 1, no standard output and the expected diagnostic.
+
+Copy each kit to a private, executable directory on its destination. Compare `SHA256SUMS` with the original over a trusted channel before running anything. Keep the executable bits when transferring files. From inside the kit, run the relevant command.
+
+| System | Command |
+| --- | --- |
+| Linux | `./verify-host` |
+| Windows PowerShell | `.\verify-host.ps1` |
+| Android device shell | `sh ./verify-host` in an executable test directory such as a private subdirectory of `/data/local/tmp` |
+
+The Linux ARM64, Linux x86-64 and Windows kits include a cross-built compiler and the exact source inputs. The verifier compares the seed with two successive rebuilds, then compares a sample from the last compiler with the original production program. Record the revision, model, OS, page size, printed hashes and exit status. Omit serial numbers, credentials and signing material.
+
+## Mobile apps
+
+Follow the [phone integration checks](../examples/mobile/README.md) for both build modes. The Android activity runs a packaged executable. The iOS SwiftUI app calls two linked Tachyon objects. Each should display `0, 1, 0` for success, checked integer overflow and another success. Host-side checks cover the test calculations, output formats and reproducibility. No signed phone launch has been verified.
+
+## Compare compiler timings
+
+Run `./tools/compare-builds --fixtures build/comparison` in a fresh location to create [Rattle](https://github.com/anthropics/rattle/blob/main/rattle/README.md) Rust-dialect and Tachyon examples with 8 and 512 helpers. A one-line edit changes an addition from 1 to 2. All four Tachyon control runs passed. This step produces no comparative timing.
+
+On Linux x86-64, use `./tools/compare-builds --run /absolute/path/to/driver build/paired` with a trusted, installed compiler and an independently reviewed adapter.
+
+- `driver describe` must print separate lines for `rattle=REVISION`, `proofs=enabled` and `checks=DESCRIPTION`. Review the actual [language rules](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md), proof obligations and arithmetic settings before accepting a comparison.
+- `driver build SOURCE.rt OUTPUT PRIVATE_DIR` must produce an executable. Use only the supplied private directory for the build cache. Each pair starts with a new home directory and reuses it for the edit.
+- Inspect the recorded versions, 30 paired trials per workload, raw times and memory samples. Compiler order alternates. Matching output checks the arithmetic result. It cannot establish equivalent proof obligations.
+
+A suitable Rattle build with matched checks was unavailable for this run. No relative speed claim follows from the Tachyon controls.

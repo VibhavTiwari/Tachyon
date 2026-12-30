@@ -207,8 +207,9 @@ fn rv_instruction(i,w) {
     let op = band(w,4290772992)
     if op == 4181721088 or op == 4177526784 or op == 960495616 or op == 956301312 {
         rv_memory(op,w,rv_reg(d),rv_base(n))
-    } else if op == 2432696320 or op == 3506438144 {
-        rv_adjust(rv_base(d),rv_base(n),(if op == 2432696320 {1} else {-1})*band(shr(w,10),4095))
+    } else if band(op,4286578688) == 2432696320 or band(op,4286578688) == 3506438144 {
+        let step = if band(op,4194304) == 0 {1} else {4096}
+        rv_adjust(rv_base(d),rv_base(n),(if band(op,1073741824) == 0 {1} else {-1})*step*band(shr(w,10),4095))
     } else if band(w,2080374784) == 335544320 {
         rv_fix(i+sign_extend(band(w,67108863),33554432),shr(w,31),0)
     } else if band(w,4278190080) == 1409286144 {

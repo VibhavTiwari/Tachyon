@@ -1,0 +1,242 @@
+#!/bin/sh
+# Exercise the public command path. Nothing is installed in the checkout.
+set -eu
+umask 077
+export LC_ALL=C
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+ty=$root/bin/tachyon
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-dev-test.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+cd "$work"
+fail() { echo "$*" >&2; exit 1; }
+reject() {
+    if "$ty" "$@" >out 2>err; then fail "Unexpected success for $*"; fi
+    [ -s err ] || fail "Missing diagnostic for $*"
+}
+app="two words"
+"$ty" new "$app" >/dev/null
+reject new "$app"
+"$ty" test "$app" >/dev/null
+[ "$("$ty" run "$app")" = 9 ]
+cat >"$app/src/main.ty" <<'END'
+module main
+fn main() {
+    // A closing } in a comment changes nothing.
+ print("quote \" // {")
+    7
+}
+END
+"$ty" run "$app" >before
+reject fmt --check "$app"
+"$ty" fmt "$app"
+cp "$app/src/main.ty" formatted
+"$ty" fmt "$app"
+cmp "$app/src/main.ty" formatted
+"$ty" fmt --check "$app"
+grep -Fq '    print("quote \" // {")' formatted
+grep -Fq '// A closing }' formatted
+"$ty" run "$app" >after
+cmp before after
+echo 'fn main() { 7' >bad.ty
+cp bad.ty unchanged
+reject fmt bad.ty
+cmp bad.ty unchanged
+ln -s bad.ty link.ty
+reject fmt link.ty
+
+mkdir -p lib/src
+cat >lib/src/prices.ty <<'END'
+module prices
+/// Double one ticket price.
+/// example double(2)
+pub fn double(x) { x * 2 }
+fn secret(x) { x + 1 }
+END
+"$ty" doc lib ticket >api
+grep -Fq 'prices.double(x)' api
+if grep -q secret api; then fail "Private API exposed."; fi
+cp lib/src/prices.ty clean
+sed 's/example double/example secret/' clean >lib/src/prices.ty
+reject doc lib
+sed 's/example double(2)/example double(false)/' clean >lib/src/prices.ty
+reject doc lib
+sed 's/pub fn double/fn double/' clean >lib/src/prices.ty
+reject doc lib
+cp clean lib/src/prices.ty
+reg="private registry"
+"$ty" publish lib prices 1.0.0 "$reg" >checksum
+reject publish lib prices 1.0.0 "$reg"
+reject publish lib prices '../oops' "$reg"
+[ "$(wc -c <checksum)" -eq 65 ]
+echo 'prices 1.0.0' >"$app/dependencies.txt"
+cat >"$app/src/main.ty" <<'END'
+module main
+from prices import double
+fn main() { double(21) }
+END
+reject run "$app"
+"$ty" resolve "$app" "$reg"
+cp "$app/Tachyon.lock" lock
+"$ty" resolve "$app" "$reg"
+cmp lock "$app/Tachyon.lock"
+"$ty" "$app" -o first
+[ "$(./first)" = 42 ]
+sed 's/x \* 2/x * 3/' clean >lib/src/prices.ty
+"$ty" publish lib prices 1.0.1 "$reg" >/dev/null
+"$ty" withdraw prices 1.0.1 "$reg"
+"$ty" history prices "$reg" >versions
+grep -q '^prices 1.0.0 available$' versions
+grep -q '^prices 1.0.1 withdrawn$' versions
+echo 'prices 1.0.1' >"$app/dependencies.txt"
+reject resolve "$app" "$reg"
+cmp lock "$app/Tachyon.lock"
+reject run "$app"
+echo 'prices 1.0.0' >"$app/dependencies.txt"
+mv "$reg" offline
+"$ty" "$app" -o second
+cmp first second
+mv offline "$reg"
+cp clean "$app/src/prices.ty"
+reject resolve "$app" "$reg"
+grep -q 'ambiguous' err
+rm "$app/src/prices.ty"
+"$ty" publish lib prices 2.0.0 "$reg" >/dev/null
+mkdir -p transitive/src
+echo 'prices 2.0.0' >transitive/dependencies.txt
+cat >transitive/src/trips.ty <<'END'
+module trips
+from prices import double
+/// example fare(2)
+pub fn fare(y) { double(y) }
+END
+"$ty" resolve transitive "$reg"
+"$ty" publish transitive trips 2.0.0 "$reg" >/dev/null
+echo 'trips 2.0.0' >>"$app/dependencies.txt"
+reject resolve "$app" "$reg"
+grep -q 'Conflicting versions' err
+echo 'prices 1.0.0' >"$app/dependencies.txt"
+echo '// modified' >>"$reg/prices/1.0.0/src/prices.ty"
+reject resolve "$app" "$reg"
+for file in "$app"/.tachyon-cache/prices/*/src/prices.ty; do echo '// changed' >>"$file"; done
+reject run "$app"
+grep -q 'have changed' err
+echo 'prices $(touch bad)' >"$app/dependencies.txt"
+reject resolve "$app" "$reg"
+[ ! -e bad ]
+
+cat >bad.ty <<'END'
+fn main() { 2 + false }
+END
+reject explain bad.ty
+grep -Fq '2 + false' err
+grep -Fq 'Try a whole number' err
+mkdir -p trace/src
+echo 'entry = "main"' > trace/Tachyon.toml
+cat >trace/src/main.ty <<'END'
+module main
+from maths import divide
+fn main() {
+    let n = -7
+    let flag = true
+    let xs = [n, 7]
+    divide(xs.sum())
+}
+END
+cat >trace/src/maths.ty <<'END'
+module maths
+pub fn divide(x) { 9 / x }
+END
+reject trace trace
+grep -q 'divide in .*src/maths.ty:2' err
+grep -q 'main in .*src/main.ty:3' err
+grep -Fq "can't divide by zero" err
+"$ty" debug trace main.ty:4 n >out 2>err
+grep -q 'n = -7' err
+[ ! -s out ]
+"$ty" debug trace main.ty:5 flag 2>err
+grep -q 'flag = true' err
+reject debug trace main.ty:5 flag --production
+grep -q 'optimised out' err
+reject debug trace main.ty:8 n
+reject profile trace
+grep -q 'Heap allocations: [1-9]' err
+echo 'fn main() { 17 }' >clean.ty
+"$ty" profile clean.ty --production >out 2>err
+grep -q '^17$' out
+grep -q '^Heap allocations: 0$' err
+
+cat >valid.abi <<'END'
+tachyon-v1 little
+input 8 8
+field amount i64 0
+output 8 8
+field total i64 0
+END
+"$ty" native-check valid.abi valid.abi >/dev/null
+sed 's/i64 0/i64 1/' valid.abi >misaligned.abi
+reject native-check misaligned.abi misaligned.abi
+sed 's/i64 0/f64 0/' valid.abi >different.abi
+reject native-check valid.abi different.abi
+printf '12345678' | "$ty" native-call valid.abi valid.abi /bin/cat >out
+[ "$(cat out)" = 12345678 ]
+printf short | reject native-call valid.abi valid.abi /bin/cat
+printf '12345678' | reject native-call valid.abi valid.abi /usr/bin/false
+[ ! -s out ]
+"$ty" edges
+echo 'index 1 1 9' >fault.spec
+reject edges fault.spec
+grep -Fxq 'fn main() { [4, 8, 15].at(1) }' err
+echo 'byte 0 1000000' >invalid.spec
+reject edges invalid.spec
+
+# The optional editor server uses only Perl core modules. Clients send
+# complete document updates and receive edits without a disk mutation.
+if command -v perl >/dev/null && perl -MJSON::PP -e 1 >/dev/null 2>&1; then
+    "$ty" new editor >/dev/null
+    cp clean editor/src/prices.ty
+    cp editor/src/main.ty before
+    cd editor
+    perl -MJSON::PP -MCwd=abs_path -e '
+        my $uri="file://".abs_path("src/main.ty");
+        my $p={textDocument=>{uri=>$uri},position=>{line=>1,character=>13},newName=>"twice"};
+        my $id=0;
+        sub frame {
+            my ($method,$params)=@_;
+            my $msg={jsonrpc=>"2.0",method=>$method,params=>$params};
+            $msg->{id}=++$id unless $method=~/did|exit/;
+            my $json=encode_json($msg);
+            print "Content-Length: ",length($json),"\r\n\r\n",$json;
+        }
+        frame("initialize",{});
+        frame("textDocument/didOpen",{textDocument=>{uri=>$uri,text=>"from prices import double\nfn main() { double(7) } // double\n"}});
+        for(qw(completion hover definition rename)){frame("textDocument/$_",$p)}
+        frame("textDocument/didChange",{textDocument=>{uri=>$uri},contentChanges=>[{text=>"from prices import double\nfn main() { double(false) }\n"}]});
+        frame("shutdown",{}); frame("exit",{});
+    ' >messages
+    "$ty" lsp . <messages >reply
+    perl -MJSON::PP -e '
+        while(<>){
+            /^Content-Length: (\d+)\r\n/ or die "Bad response frame.\n";
+            my $size=$1;
+            scalar <>;
+            read(ARGV,my $body,$size)==$size or die "Incomplete frame.\n";
+            my $msg=decode_json($body);
+            if($msg->{method}){
+                my $d=$msg->{params}{diagnostics}[0];
+                $diagnostic++ if $d && $d->{message}=~/Int/ && $msg->{params}{uri}=~/main\.ty$/;
+            }else{$result{$msg->{id}}=$msg->{result}}
+        }
+        die "Missing completion.\n" unless grep {$_->{label} eq "double"} @{$result{2}};
+        die "Missing hover.\n" unless $result{3}{contents}{value}=~/x: Int/;
+        die "Wrong definition.\n" unless $result{4}{uri}=~/prices\.ty$/ && $result{4}{range}{start}{line}==3;
+        my $edits=$result{5}{changes};
+        die "Bad rename.\n" unless keys(%$edits)==2 && (sort map {scalar @$_} values %$edits)[1]==2;
+        die "Missing diagnostic.\n" unless $diagnostic==1;
+    ' reply
+    cmp src/main.ty ../before
+    cd ..
+else
+    echo "Skipping optional editor tests. Install Perl with JSON::PP." >&2
+fi
+echo "Developer commands, package integrity, observer and adapter checks passed."

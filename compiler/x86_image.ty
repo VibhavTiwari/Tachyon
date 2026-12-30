@@ -57,7 +57,7 @@ fn x86_instruction(i,w) {
     let op = band(w,4290772992)
     if op == 4181721088 or op == 4177526784 or op == 960495616 or op == 956301312 {
         x86_memory(op,w,d,n)
-    } else if op == 2432696320 or op == 3506438144 {
+    } else if band(op,4290772992-4194304) == 2432696320 or band(op,4290772992-4194304) == 3506438144 {
         x86_immediate(op,w,d,n)
     } else if band(w,2080374784) == 335544320 {
         x86_branch(w,i)

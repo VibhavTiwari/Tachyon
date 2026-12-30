@@ -1,0 +1,281 @@
+#!/usr/bin/env perl
+# LSP over stdio. The project path comes from the command line, never the
+# client. Run the real type checker in a private overlay without executing
+# the user's program or applying any requested workspace edits.
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use File::Temp;
+use File::Copy qw(copy);
+use Encode qw(encode decode FB_CROAK);
+use JSON::PP;
+
+my ($tachyon,$project)=@ARGV;
+$project=abs_path($project) // die "Choose an existing project.\n";
+(my $dev=$tachyon)=~s{/bin/tachyon$}{/tools/dev};
+my $src="$project/src";
+-d $src && !-l $src && -f "$project/Tachyon.toml" && !-l "$project/Tachyon.toml"
+    or die "Choose a project with a manifest and a src directory.\n";
+my $codec=JSON::PP->new->utf8->max_depth(96);
+my (%open,%texts,%symbols,%visible,%refs,%reported,%local,%exported);
+my $shutdown=0;
+$|=1;
+binmode STDIN;
+binmode STDOUT;
+
+sub send_msg {
+    my $body=$codec->encode({jsonrpc=>'2.0',%{$_[0]}});
+    print "Content-Length: ",length($body),"\r\n\r\n",$body;
+}
+sub receive {
+    my ($size,$headers);
+    while(defined(my $line=<STDIN>)){
+        die "Too many headers\n" if ++$headers>20 || length($line)>8192;
+        last if $line =~ /^\r?\n$/;
+        if($line =~ /^Content-Length:\s*(\d+)\s*$/i){
+            die "Duplicate Content-Length\n" if defined $size;
+            $size=$1;
+        }
+    }
+    return undef unless $headers;
+    die "Invalid message size\n" unless defined $size && $size>0 && $size<=16777216;
+    my $body='';
+    while(length($body)<$size){
+        my $n=read STDIN, $body, $size-length($body), length($body);
+        die "Incomplete message\n" unless $n;
+    }
+    return $codec->decode($body);
+}
+sub uri {
+    my $path="$src/$_[0].ty";
+    $path =~ s/([^A-Za-z0-9_\-.\/~])/sprintf("%%%02X",ord($1))/eg;
+    return "file://$path";
+}
+sub module {
+    my $path=$_[0] // '';
+    $path =~ s/^file:\/\/(?:localhost)?// or die "Expected a local file URI.\n";
+    $path =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/eg;
+    $path =~ m{^\Q$src\E/([a-zA-Z_]\w*)\.ty$}a or die "Choose a source in this project's src directory.\n";
+    return $1;
+}
+sub utf16 { return length(encode('UTF-16LE',$_[0]))/2 }
+sub range_at {
+    my ($row,$start,$length)=@_;
+    return {start=>{line=>0+$row, character=>0+$start},end=>{line=>0+$row,character=>$start+$length}};
+}
+sub slurp {
+    my ($path)=@_;
+    -f $path && !-l $path && -s $path <= 33554432 or die "Expected a regular UTF-8 source file.\n";
+    open my $file,'<:raw',$path or die "Cannot read module.\n";
+    local $/;
+    my $bytes=<$file>;
+    return decode('UTF-8',$bytes,FB_CROAK);
+}
+sub scan {
+    %texts=(); %symbols=(); %visible=(); %refs=(); %local=(); %exported=();
+    opendir(my $dh,$src) or die "Cannot list project.\n";
+    while(defined(my $file=readdir($dh))){
+        next unless $file =~ /^([a-zA-Z_]\w*)\.ty$/a;
+        my $mod=$1;
+        $texts{$mod}=exists $open{$mod} ? $open{$mod} : slurp("$src/$file");
+    }
+    closedir($dh);
+    @texts{keys %open}=values %open;
+    # Tokenise before resolving references, so a forward call works and
+    # renames never touch comments, string literals or an unrelated module.
+    my (%tokens,%imports);
+    for my $m(sort keys %texts){
+        my ($row,$fn,$depth)=(-1,'',0);
+        for my $line(split /\n/,$texts{$m},-1){
+            ++$row;
+            my $code=$line;
+            $code =~ s{"(?:\\.|[^"\\])*"|//.*}{' ' x length($&)}ge;
+            if($code =~ /^\s*from\s+(\w+)\s+import\s+(\w+)(?:\s+as\s+(\w+))?/a){
+                my ($other,$name,$alias,$start)=($1,$2,$3,$-[2]);
+                my $id="$other.$name";
+                $visible{$m}{$alias//$name}=$id;
+                $imports{$m}{$alias//$name}=defined $alias ? 1:0;
+                push @{$refs{$m}},[$id,range_at($row,utf16(substr($line,0,$start)),length $name),1];
+                if(defined $alias){
+                    my $a=rindex($code,$alias);
+                    push @{$refs{$m}},[$id,range_at($row,utf16(substr($line,0,$a)),length $alias),0];
+                }
+                next;
+            }
+            my %explicit;
+            if(!$depth && $code =~ /^\s*(pub\s+)?fn\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?:->\s*([^{]+))?/a){
+                my ($pub,$name,$args,$result,$namecol,$argcol)=($1,$2,$3,$4,$-[2],$-[3]);
+                $fn="$m.$name";
+                $visible{$m}{$name}=$fn;
+                $exported{$fn}=1 if defined $pub;
+                $explicit{$namecol}=$fn;
+                my @typed;
+                while($args =~ /(?:^|,)\s*([A-Za-z_]\w*)\s*(?::\s*(\w+(?:\[[^]]*\])?))?/ga){
+                    my ($arg,$type,$col)=($1,$2//'Int',$argcol+$-[1]);
+                    my $id="$fn:$arg";
+                    $explicit{$col}=$id;
+                    $local{$fn}{$arg}=$id;
+                    $symbols{$id}=["$arg: $type",$m,range_at($row,utf16(substr($line,0,$col)),length $arg)];
+                    push @typed,"$arg: $type";
+                }
+                my $sig="fn $name(".join(', ',@typed).')';
+                if(defined $result){$result=~s/\s+$//;$sig.=" -> $result"}
+                $symbols{$fn}=[$sig,$m,range_at($row,utf16(substr($line,0,$namecol)),length $name)];
+            }
+            while($fn ne '' && $code =~ /\b(?:let|var)\s+([a-zA-Z_]\w*)\s*(?::\s*([^=]+))?=\s*/ga){
+                my ($name,$type,$col,$end)=($1,$2,$-[1],$+[0]);
+                my $rhs=substr($line,$end);
+                $type //= $rhs =~ /^(true|false)\b/ ? 'Bool' : $rhs =~ /^-?\d+\s*(?:;|}|$)/ ? 'Int' : 'inferred';
+                my $id="$fn:$name";
+                if(exists $local{$fn}{$name}){ $local{$fn}{$name}=''; next }
+                $local{$fn}{$name}=$id;
+                $symbols{$id}=["$name: $type",$m,range_at($row,utf16(substr($line,0,$col)),length $name)];
+            }
+            while($code =~ /\b([A-Za-z_]\w*)\b/ga){
+                my ($name,$col,$end)=($1,$-[1],$+[1]);
+                my $r=range_at($row,utf16(substr($line,0,$col)),length $name);
+                if($explicit{$col}){ push @{$refs{$m}},[$explicit{$col},$r,1]; next }
+                my $call=substr($code,$end) =~ /^\s*\(/;
+                push @{$tokens{$m}},[$name,$r,$fn,$call];
+            }
+            $depth+=($code =~ tr/{/{/)-($code =~ tr/}/}/);
+            if($depth<=0){$depth=0;$fn=''}
+        }
+    }
+    for my $m(keys %tokens){
+        for my $t(@{$tokens{$m}}){
+            my ($name,$r,$fn,$call)=@$t;
+            my $id=(!$call && $fn) ? $local{$fn}{$name} : undef;
+            $id //= $visible{$m}{$name};
+            next unless $id && $symbols{$id};
+            next if $symbols{$id}[1] ne $m && !$exported{$id};
+            push @{$refs{$m}},[$id,$r,!$imports{$m}{$name}];
+        }
+    }
+}
+sub child_output {
+    my @args=@_;
+    my $pid=open my $fh,'-|';
+    die "Cannot run compiler.\n" unless defined $pid;
+    if(!$pid){
+        open STDIN,'<','/dev/null' or exit 2;
+        open STDERR,'>&STDOUT' or exit 2;
+        exec { $args[0] } @args;
+        exit 2;
+    }
+    local $/;
+    my $out=<$fh> // '';
+    close $fh;
+    return ($?, $out);
+}
+sub diagnostics {
+    my %errors;
+    my $tmp=File::Temp->newdir();
+    mkdir "$tmp/src" or die "Cannot prepare diagnostics.\n";
+    copy("$project/Tachyon.toml","$tmp/Tachyon.toml") or die "Cannot read manifest.\n";
+    for my $m(keys %texts){
+        open my $f,'>:raw',"$tmp/src/$m.ty" or die "Cannot write editor overlay.\n";
+        print $f encode('UTF-8',$texts{$m});
+        close $f or die "Could not save temporary source.\n";
+    }
+    my ($status,$out)=(0,'');
+    if(-e "$project/dependencies.txt" || -e "$project/Tachyon.lock"){
+        ($status,$out)=child_output("$dev",'package-files',$project);
+        if(!$status){
+            for my $path(split /\n/,$out){
+                $path =~ m{/([A-Za-z_]\w*\.ty)$}a or die "Invalid package module.\n";
+                my $to="$tmp/src/$1";
+                !-e $to && copy($path,$to) or die "Conflicting module in editor overlay.\n";
+            }
+        }
+    }
+    ($status,$out)=child_output($tachyon,"$tmp",'--check') unless $status;
+    if($status){
+        my ($m,$row,$col)=$out =~ m{/src/(\w+)\.ty:(\d+):(\d+)}a;
+        $m //= (sort keys %open)[0] // (sort keys %texts)[0] // 'main';
+        $row=($row||1)-1;
+        my $line=(split /\n/,$texts{$m}//'',-1)[$row] // '';
+        my $pos=decode('UTF-8',substr(encode('UTF-8',$line),0,($col||1)-1));
+        $out =~ s/\Q$tmp\E/project/g;
+        my $message=decode('UTF-8',$out);
+        push @{$errors{$m}}, {range=>range_at($row,utf16($pos),1),severity=>1,source=>'tachyon',message=>$message};
+    }
+    my %all=(%reported,%open,%errors);
+    for my $m(sort keys %all){
+        send_msg({method=>'textDocument/publishDiagnostics',params=>{uri=>uri($m),diagnostics=>$errors{$m}||[]}});
+    }
+    %reported=map {$_=>1} keys %errors;
+}
+sub lookup {
+    my ($m,$p)=@_;
+    for my $item(@{$refs{$m}||[]}){
+        my ($id,$r,$editable)=@$item;
+        return $item if $p->{line}==$r->{start}{line} && $p->{character}>=$r->{start}{character} && $p->{character}<$r->{end}{character};
+    }
+    return undef;
+}
+sub request {
+    my ($method,$p)=@_;
+    if($method eq 'initialize'){
+        return {capabilities=>{positionEncoding=>'utf-16',textDocumentSync=>1,
+            definitionProvider=>JSON::PP::true,hoverProvider=>JSON::PP::true,
+            completionProvider=>{triggerCharacters=>['.']},renameProvider=>{prepareProvider=>JSON::PP::true}}};
+    }
+    if($method eq 'shutdown'){$shutdown=1;return undef}
+    if($method eq 'exit'){exit($shutdown ? 0:1)}
+    return undef if $method eq 'initialized' || $method eq '$/cancelRequest';
+    die "Unknown method.\n" unless $method =~ s{^textDocument/}{};
+    my $m=module($p->{textDocument}{uri});
+    if($method =~ /^did(?:Open|Change|Close|Save)$/){
+        if($method eq 'didOpen'){$open{$m}=$p->{textDocument}{text}}
+        if($method eq 'didChange'){$open{$m}=$p->{contentChanges}[-1]{text}}
+        if($method eq 'didClose'){delete $open{$m}}
+        scan();
+        diagnostics();
+        return undef;
+    }
+    scan();
+    if($method eq 'completion'){
+        my @items;
+        for my $name(sort keys %{$visible{$m}||{}}){
+            my $id=$visible{$m}{$name};
+            next unless $symbols{$id} && ($symbols{$id}[1] eq $m || $exported{$id});
+            push @items,{label=>$name,detail=>$symbols{$id}[0],kind=>3};
+        }
+        return \@items;
+    }
+    my $hit=lookup($m,$p->{position}) or return undef;
+    my ($id,$range,$editable)=@$hit;
+    my $symbol=$symbols{$id} or return undef;
+    my ($signature,$file,$def)=@$symbol;
+    return undef if $m ne $file && !$exported{$id};
+    if($method eq 'hover'){return {contents=>{kind=>'plaintext',value=>$signature},range=>$range}}
+    if($method eq 'definition'){return {uri=>uri($file),range=>$def}}
+    if($method eq 'prepareRename'){return $editable ? $range : undef}
+    if($method eq 'rename'){
+        my $name=$p->{newName}//'';
+        die "Choose a fresh identifier.\n" unless $name =~ /^[A-Za-z_]\w*$/a && $name !~ /^(main|fn|pub|module|from|import|as|var|let|if|else|return|for|in|test|while|true|false|match|and|or|not|break|continue)$/;
+        die "Rename the imported function at its definition.\n" unless $editable;
+        die "Keep the project entry named main.\n" if $id =~ /\.main$/;
+        my %changes;
+        for my $other(sort keys %refs){
+            for my $ref(@{$refs{$other}}){
+                next unless $ref->[0] eq $id && $ref->[2];
+                die "This name is already in use.\n" if $visible{$other}{$name} || $texts{$other}=~/\b\Q$name\E\b/;
+                push @{$changes{uri($other)}},{range=>$ref->[1],newText=>$name};
+            }
+        }
+        return {changes=>\%changes};
+    }
+    die "Unknown method.\n";
+}
+while(my $msg=receive()){
+    my $result=eval { request($msg->{method},$msg->{params}) };
+    my $err=$@;
+    if(exists $msg->{id}){
+        if($err){send_msg({id=>$msg->{id},error=>{code=>($err =~ /^Unknown/ ? -32601:-32602),message=>"$err"}})}
+        else{send_msg({id=>$msg->{id},result=>$result})}
+    } elsif($err && $err!~/^Unknown/){
+        send_msg({method=>'window/logMessage',params=>{type=>1,message=>"$err"}});
+    }
+}

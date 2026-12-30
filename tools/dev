@@ -1,0 +1,359 @@
+#!/bin/sh
+# Developer commands are separate from the compiler and runtime. Never source
+# manifests or interpolate data into a shell program.
+set -eu
+umask 077
+export LC_ALL=C
+here=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
+tachyon=$here/../bin/tachyon
+cmd=$1
+shift
+usage() { echo "Usage: tachyon $1" >&2; exit 2; }
+fail() { echo "$*" >&2; exit 1; }
+absolute() {
+    case "$1" in *'
+'*|*'	'*|'') fail "Give a path without a tab or newline." ;; /*) printf '%s\n' "$1" ;; *) printf '%s\n' "$PWD/$1" ;; esac
+}
+check_file() { [ -f "$1" ] && [ -r "$1" ] && [ ! -L "$1" ] || fail "Expected a regular file at $1."; }
+check_dir() { [ -d "$1" ] && [ ! -L "$1" ] || fail "Expected a directory at $1."; }
+make_dir() {
+    if [ ! -e "$1" ]; then mkdir "$1" || fail "Cannot create $1."; fi
+    check_dir "$1"
+}
+case "$cmd" in
+    lsp)
+        [ "$#" = 1 ] || usage 'lsp PROJECT'
+        command -v perl >/dev/null || fail "The editor server needs Perl with JSON::PP."
+        exec perl "$here/dev-lsp" "$tachyon" "$(absolute "$1")" ;;
+    new)
+        [ "$#" = 1 ] || usage 'new NEW_DIRECTORY'
+        project=$(absolute "$1")
+        mkdir "$project" || fail "Choose a new directory."
+        mkdir "$project/src"
+        printf '%s\n' 'entry = "main"' >"$project/Tachyon.toml"
+        cat >"$project/src/main.ty" <<'PROGRAM'
+module main
+
+fn square(x) { x * x }
+
+fn main() { square(3) }
+
+test "square of three" {
+    assert square(3) == 9
+}
+PROGRAM
+        printf '%s\n' '.tachyon-cache/' >"$project/.gitignore"
+        echo "Project created at $project."
+        exit ;;
+esac
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-dev.XXXXXXXX")
+stage=
+cleanup() {
+    rm -rf "$work"
+    if [ -n "$stage" ]; then rm -rf "$stage"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+work=$(CDPATH= cd "$work" && pwd -P)
+valid_module() {
+    case "$1" in ''|[0-9]*|*[!A-Za-z_0-9]*) fail "Choose a module name like prices." ;; esac
+}
+format_one() {
+    check_file "$1"
+    awk -f "$here/dev-format.awk" <"$1" >"$work/fmt"
+    if cmp -s "$1" "$work/fmt"; then return; fi
+    if [ "$check" = yes ]; then echo "$1 needs formatting." >&2; return 1; fi
+    stage=$(mktemp -d "${1%/*}/.tachyon-fmt.XXXXXXXX")
+    cp -p "$1" "$stage/source"
+    cat "$work/fmt" >"$stage/source"
+    mv "$stage/source" "$1"
+    rmdir "$stage"
+    stage=
+}
+check_id() {
+    valid_module "$1"
+    printf '%s\n' "$2" | awk 'NR!=1 || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ { exit 1 }' ||
+        fail "Pin $1 to one exact version, for example 1.0.0."
+}
+digest() {
+    # Hash bytes through stdin. Never parse a path from an untrusted sums file.
+    "$here/digest" <"$1" >"$work/hash"
+    awk 'NR==1 { print $1 }' "$work/hash"
+}
+# Only regular source files and an optional exact dependency list are part of
+# a package. Hash the sorted file names as well as their content digests.
+manifest() (
+    check_dir "$1"
+    check_dir "$1/src"
+    if [ -e "$1/dependencies.txt" ] || [ -L "$1/dependencies.txt" ]; then
+        check_file "$1/dependencies.txt"
+        digest "$1/dependencies.txt" >"$work/dep-digest"
+        printf '%s  dependencies.txt\n' "$(cat "$work/dep-digest")"
+    fi
+    for spec in "$1"/src/*.ty; do
+        check_file "$spec"
+        leaf=${spec##*/}
+        valid_module "${leaf%.ty}"
+        hash=$(digest "$spec")
+        printf '%s  src/%s\n' "$hash" "$leaf"
+    done
+)
+copy_pkg() (
+    mkdir "$2/src"
+    if [ -f "$1/dependencies.txt" ]; then cp "$1/dependencies.txt" "$2/"; fi
+    for spec in "$1"/src/*.ty; do
+        check_file "$spec"
+        cp "$spec" "$2/src/"
+    done
+    manifest "$2" >"$2/SHA256SUMS"
+    cmp -s "$2/SHA256SUMS" "$3" || fail "Package changed during the copy."
+)
+read_deps() {
+    if [ -e "$1/dependencies.txt" ] || [ -L "$1/dependencies.txt" ]; then
+        check_file "$1/dependencies.txt"
+        awk '
+        /^[[:space:]]*(#.*)?$/ { next }
+        NF!=2 || $1 !~ /^[a-zA-Z_][a-zA-Z0-9_]*$/ || $2 !~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ || seen[$1]++ {
+            print "Use one exact version per dependency. Check line " NR " of " FILENAME "." >"/dev/stderr"; exit 1
+        }
+        { print $1, $2 }' "$1/dependencies.txt" >>"$work/queue"
+    fi
+}
+index_source() {
+    check_dir "$1/src"
+    for file in "$1"/src/*.ty; do
+        check_file "$file"
+        leaf=${file##*/}
+        id=${leaf%.ty}
+        valid_module "$id"
+        if [ -e "$work/modules/$id" ]; then fail "Two packages define module $id. Remove the ambiguous import."; fi
+        : >"$work/modules/$id"
+        if [ "$1" != "$project" ]; then printf '%s\n' "$file" >>"$work/paths"; fi
+    done
+}
+resolve() {
+    check_dir "$project"
+    cache=$project/.tachyon-cache
+    : >"$work/queue"
+    : >"$work/result"
+    : >"$work/paths"
+    mkdir "$work/modules" "$work/seen"
+    index_source "$project"
+    read_deps "$project"
+    if [ "$cmd" = resolve ]; then
+        check_dir "$registry"
+        make_dir "$cache"
+    else
+        check_file "$project/Tachyon.lock"
+        awk 'NF != 3 || $1 !~ /^[a-zA-Z_][a-zA-Z0-9_]*$/ || length($3)!=64 || $3 !~ /^[a-f0-9]+$/ || seen[$1]++ { exit 1 }' "$project/Tachyon.lock" ||
+            fail "Invalid Tachyon.lock. Run resolve again."
+    fi
+    # Append transitive dependencies to a private work list. A repeated
+    # package must resolve to exactly the same version everywhere.
+    i=1
+    while true; do
+        line=$(sed -n "${i}p" "$work/queue")
+        [ -n "$line" ] || break
+        i=$((i+1))
+        name=${line%% *}
+        version=${line#* }
+        check_id "$name" "$version"
+        if [ -e "$work/seen/$name" ]; then
+            [ "$(cat "$work/seen/$name")" = "$version" ] || fail "Conflicting versions of $name."
+            continue
+        fi
+        printf '%s\n' "$version" >"$work/seen/$name"
+        if [ "$cmd" = resolve ]; then
+            source=$registry/$name/$version
+            check_dir "$registry/$name"
+            check_dir "$source"
+            [ ! -e "$source/withdrawn" ] || fail "$name $version was withdrawn."
+            check_file "$source/SHA256SUMS"
+            manifest "$source" >"$work/registry-sums"
+            cmp -s "$source/SHA256SUMS" "$work/registry-sums" || fail "Contents of $name $version differ from its published digest."
+            sum=$(digest "$work/registry-sums")
+            make_dir "$cache/$name"
+            if [ ! -e "$cache/$name/$sum" ]; then
+                stage=$(mktemp -d "$cache/$name/.copy.XXXXXXXX")
+                copy_pkg "$source" "$stage" "$work/registry-sums"
+                mv "$stage" "$cache/$name/$sum"
+                stage=
+            fi
+        else
+            sum=$(awk -v n="$name" -v v="$version" '$1==n && $2==v {print $3}' "$project/Tachyon.lock")
+            [ -n "$sum" ] || fail "Missing lock entry for $name $version. Run resolve first."
+        fi
+        check_dir "$cache"
+        check_dir "$cache/$name"
+        location=$cache/$name/$sum
+        manifest "$location" >"$work/actual"
+        received=$(digest "$work/actual")
+        [ "$received" = "$sum" ] || fail "Cached contents of $name $version have changed."
+        printf '%s %s %s\n' "$name" "$version" "$sum" >>"$work/result"
+        index_source "$location"
+        read_deps "$location"
+    done
+    sort "$work/result" >"$work/lock"
+    if [ "$cmd" = resolve ]; then
+        if [ -e "$project/Tachyon.lock" ] || [ -L "$project/Tachyon.lock" ]; then check_file "$project/Tachyon.lock"; fi
+        stage=$(mktemp -d "$project/.resolve.XXXXXXXX")
+        cp "$work/lock" "$stage/lock"
+        mv "$stage/lock" "$project/Tachyon.lock"
+        rmdir "$stage"
+        stage=
+    else
+        cmp -s "$work/lock" "$project/Tachyon.lock" || fail "Stale Tachyon.lock. Run resolve again."
+        cat "$work/paths"
+    fi
+}
+
+documentation() {
+    check_dir "$project"
+    check_dir "$project/src"
+    : >"$work/docs"
+    mkdir "$work/example" "$work/example/src"
+    printf '%s\n' 'entry = "docEntry"' >"$work/example/Tachyon.toml"
+    for file in "$project"/src/*.ty; do
+        check_file "$file"
+        leaf=${file##*/}
+        mod=${leaf%.ty}
+        valid_module "$mod"
+        [ "$mod" != docEntry ] || fail "Use another module name for documentation builds."
+        cp "$file" "$work/example/src/"
+    done
+    if [ -f "$project/dependencies.txt" ] || [ -f "$project/Tachyon.lock" ]; then
+        "$here/dev" package-files "$project" >"$work/deps"
+        while IFS= read -r file; do
+            [ "${file##*/}" != docEntry.ty ] || fail "Rename the dependency docEntry."
+            cp "$file" "$work/example/src/"
+        done <"$work/deps"
+    fi
+    for file in "$project"/src/*.ty; do
+        leaf=${file##*/}
+        mod=${leaf%.ty}
+        : >"$work/imports"
+        : >"$work/calls"
+        require=0
+        if [ "$cmd" = publish ]; then require=1; fi
+        IMPORTS=$work/imports CALLS=$work/calls DOCS=$work/docs awk -v module="$mod" -v required="$require" \
+            -f "$here/dev-doc.awk" "$file"
+        if [ -s "$work/imports" ]; then
+            cat "$work/imports" "$work/calls" >"$work/example/src/docEntry.ty"
+            "$tachyon" "$work/example" --check
+        fi
+    done
+    [ -s "$work/docs" ] || fail "No public functions. Export one with pub fn."
+}
+case "$cmd" in
+    fmt)
+        check=no
+        if [ "${1-}" = --check ]; then check=yes; shift; fi
+        [ "$#" = 1 ] || usage 'fmt [--check] FILE.ty|PROJECT'
+        target=$(absolute "$1")
+        if [ -d "$target" ]; then
+            check_dir "$target/src"
+            for path in "$target"/src/*.ty; do format_one "$path"; done
+        else
+            case "$target" in *.ty) format_one "$target" ;; *) usage 'fmt [--check] FILE.ty|PROJECT' ;; esac
+        fi ;;
+    doc)
+        [ "$#" = 1 ] || [ "$#" = 2 ] || usage 'doc PROJECT [SEARCH]'
+        project=$(absolute "$1")
+        documentation
+        SEARCH=${2-} awk 'BEGIN{q=tolower(ENVIRON["SEARCH"])} /^    /{if(show)print;next} {show=index(tolower($0),q); if(show) print}' "$work/docs" ;;
+    publish)
+        [ "$#" = 4 ] || usage 'publish LIBRARY NAME VERSION REGISTRY'
+        project=$(absolute "$1")
+        check_id "$2" "$3"
+        registry=$(absolute "$4")
+        make_dir "$registry"
+        make_dir "$registry/$2"
+        dest=$registry/$2/$3
+        [ ! -e "$dest" ] && [ ! -L "$dest" ] || fail "This version is immutable. Use a new version."
+        manifest "$project" >"$work/publish"
+        documentation
+        stage=$(mktemp -d "$registry/$2/.publish.XXXXXXXX")
+        copy_pkg "$project" "$stage" "$work/publish"
+        # Serialize publication so a competing directory can never turn mv
+        # into a nested copy inside a previously published version.
+        mkdir "$dest.lock" || fail "Another publish is in progress."
+        if [ -e "$dest" ] || [ -L "$dest" ] || ! mv "$stage" "$dest"; then
+            rmdir "$dest.lock"
+            fail "Could not publish this version."
+        fi
+        stage=
+        rmdir "$dest.lock"
+        digest "$dest/SHA256SUMS" ;;
+    withdraw)
+        [ "$#" = 3 ] || usage 'withdraw NAME VERSION REGISTRY'
+        check_id "$1" "$2"
+        registry=$(absolute "$3")
+        check_dir "$registry"
+        check_dir "$registry/$1"
+        check_dir "$registry/$1/$2"
+        mkdir "$registry/$1/$2/withdrawn" ;;
+    history)
+        [ "$#" = 2 ] || usage 'history NAME REGISTRY'
+        valid_module "$1"
+        registry=$(absolute "$2")
+        check_dir "$registry"
+        check_dir "$registry/$1"
+        for spec in "$registry/$1"/*; do
+            [ -d "$spec" ] && [ ! -L "$spec" ] && [ -f "$spec/SHA256SUMS" ] || continue
+            state=available
+            if [ -e "$spec/withdrawn" ]; then state=withdrawn; fi
+            echo "$1 ${spec##*/} $state"
+        done ;;
+    resolve)
+        [ "$#" = 2 ] || usage 'resolve PROJECT REGISTRY'
+        project=$(absolute "$1")
+        registry=$(absolute "$2")
+        resolve ;;
+    package-files)
+        [ "$#" = 1 ] || usage 'package-files PROJECT'
+        project=$(absolute "$1")
+        resolve ;;
+    debug|profile|trace) "$here/dev-observe" "$work" "$cmd" "$@" ;;
+    explain)
+        [ "$#" = 1 ] || usage 'explain FILE.ty|PROJECT'
+        if "$tachyon" "$(absolute "$1")" --check 2>"$work/error"; then
+            echo "The program passed the compiler's checks."
+            exit
+        fi
+        cat "$work/error" >&2
+        awk '
+            /This needs Int\./{ print "Try a whole number such as 1 here. Use 0 for zero." }
+            /This needs Bool\./{ print "Use true or false here, or write a comparison such as value > 0." }
+            /This needs String\./{ print "Give this step text such as \"hello\"." }
+            /isn.t defined here/ && !/Did you mean/{ print "For example, give count a value with let count = 0 before using it." }
+        ' "$work/error" >&2
+        exit 1 ;;
+    native-check|native-call)
+        if [ "$cmd" = native-check ]; then
+            [ "$#" = 2 ] || usage 'native-check EXPECTED.abi PROVIDED.abi'
+        else
+            [ "$#" = 3 ] || usage 'native-call EXPECTED.abi PROVIDED.abi ADAPTER'
+        fi
+        check_file "$1"
+        check_file "$2"
+        cat <"$1" >"$work/expected"
+        cat <"$2" >"$work/provided"
+        for f in "$work/expected" "$work/provided"; do
+            awk -f "$here/dev-abi.awk" <"$f"
+        done
+        cmp -s "$work/expected" "$work/provided" || fail "Native layouts differ. Supply an adapter with the expected layout."
+        if [ "$cmd" = native-check ]; then echo "Interface declarations match."; exit; fi
+        adapter=$(absolute "$3")
+        check_file "$adapter"
+        [ -x "$adapter" ] || fail "Choose an executable adapter."
+        request=$(awk '$1=="input"{print $2}' "$work/expected")
+        response=$(awk '$1=="output"{print $2}' "$work/expected")
+        dd bs=1 count=$((request+1)) of="$work/request" 2>"$work/read-log"
+        [ "$(wc -c <"$work/request")" -eq "$request" ] || fail "Wrong request size. Supply exactly $request bytes."
+        (ulimit -f 256; exec "$adapter") <"$work/request" >"$work/response" || fail "The native adapter failed."
+        [ "$(wc -c <"$work/response")" -eq "$response" ] || fail "The adapter returned the wrong record size."
+        cat "$work/response" ;;
+    edges) "$here/dev-edges" "$work" "$@" ;;
+    *) fail "Unknown development command." ;;
+esac

@@ -34,8 +34,13 @@ echo "Native test host: $(uname -srm), $(sysctl -n machdep.cpu.brand_string)"
 ./tests-native/run
 echo "Apple signature checks passed for the compiler, examples and linker samples."
 ./tests-native/owners
+./tests-native/collections
+./tests-native/backend
 ./tests-native/differential
 ./tests-native/projects
 ./tests-native/files
 ./tests-native/orders
+./tests-native/dev
+./tests-native/hosts
+./examples/mobile/check
 ./tests-native/package

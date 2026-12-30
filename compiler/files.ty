@@ -10,6 +10,13 @@ fn file_keywords() {
     poke(symbol("text_int")+9,-6)
     poke(symbol("text_slice")+9,-7)
     poke(symbol("join_text")+9,-8)
+    poke(symbol("trim")+9,-9)
+    poke(symbol("lower")+9,-10)
+    poke(symbol("upper")+9,-11)
+    poke(symbol("split")+9,-12)
+    poke(symbol("join")+9,-13)
+    poke(symbol("char_count")+9,-14)
+    poke(symbol("byte_count")+9,-15)
 }
 
 fn file_name(id) { mem(id+9) < 0 }
@@ -19,6 +26,7 @@ fn file_name(id) { mem(id+9) < 0 }
 fn file_call(id,args) {
     let n = mem(id+9)
     if n >= 0 { 0 }
+    else if n <= -9 { string_call(id,args) }
     else if n <= -5 { text_ops_call(id,args) }
     else {
         if mem(40) == 5 or mem(40) == 6 {

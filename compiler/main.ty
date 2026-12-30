@@ -1,37 +1,50 @@
-// The driver accepts source with a mode byte or framed worker input. Output
-// is binary. Diagnostics and statistics always go to standard error.
-fn main() {
-    init()
-    let start = mem(1)*8
-    var size = 0
-    while true {
-        let n = readin(start+size, 65536)
-        if n == 0 { break }
-        size = size+n
-    }
-    if size == 0 { fail("Choose a compiler mode and supply the source.") }
-    alloc((size+7)/8+1)
-    poke(2, start+1)
-    poke(12, start+size)
-    let mode = incremental_input(start)
+// Control records can only be supplied by the private build driver.
+// Ordinary source always follows a mode byte, even with embedded NULs.
+fn checked_program(mode) {
     targetmode(mode)
     project_sources()
     declarations()
     var f = mem(8)
-    var count = 0
     while f != 0 {
         resolve(f)
         f = mem(f+7)
     }
+    generic_validate()
     let result = mem(mem(17)+4)
     if kind(result) == 28 { fail("This lookup may find nothing. Match Some(value) and None or use get_or.") }
     if result > 14 { fail("Return one number, text or boolean from main. Print the items of a collection in a loop.") }
     if mem(11) == 99 { quit(0) }
     let production = mem(11) == 112
     if production { optimize() }
+    mode
+}
+
+fn main() {
+    init()
+    let start = mem(1)*8
+    let first = inc_read(start,16)
+    if first == 0 { fail("Choose a compiler mode and supply the source.") }
+    var mode = 0
+    if first == 16 and octet(start) == 0 and octet(start+1) == 87 {
+        mode = inc_resume(start)
+    } else {
+        let size = first+inc_remaining(start+first)
+        alloc((size+7)/8+1)
+        poke(2,start+1)
+        poke(12,start+size)
+        if size > 2 and octet(start) == 0 and octet(start+1) == 70 {
+            poke(2,start+3)
+            mode = checked_program(octet(start+2))
+            inc_snapshot(start,mode)
+        } else {
+            mode = checked_program(incremental_input(start))
+        }
+    }
+    let production = mem(11) == 112
+    var count = 0
+    var f = mem(8)
     runtime()
     incremental_start()
-    f = mem(8)
     while f != 0 {
         if not production or mem(f+6) == 3 {
             count = count+1

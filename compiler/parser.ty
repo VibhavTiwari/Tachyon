@@ -61,10 +61,17 @@ fn namedvalue(joined, hint) -> Int {
     let entry = binding(id)
     if entry == 0 and token() == 91 and (joined == 1 or not newline()) and (isname(id,"input") or isname(id,"read_input")) and mem(id+3) == 0 {
         typedinput(isname(id,"read_input"))
+    } else if entry == 0 and token() == 91 and (joined == 1 or not newline()) and (kind(mem(id+4)) == 31 or mem(id+3) != 0) {
+        if kind(mem(id+4)) == 31 {
+            poke(3,mem(3)-4)
+            record(readtype())
+        } else if mem(mem(id+3)+44) != 0 {
+            generic_call(mem(id+3),0,mem(3)-4)
+        } else { fail("This function takes no type parameters.") }
     } else if token() == 40 and (joined == 1 or not newline()) {
         callvalue(id,0,hint)
     } else if entry != 0 {
-        local(mem(entry+4),mem(entry+2))
+        named_local(entry)
     } else if kind(mem(id+4)) == 32 and accept(46) {
         let member = name()
         let owner = mem(id+4)
@@ -86,6 +93,7 @@ fn atom(joined,hint) -> Int {
     else if k == 271 { num(advance()) }
     else if k == 272 { ir(1,advance(),0,0,0,10) }
     else if k == 273 { textliteral(advance()) }
+    else if k == 275 { formatted_text() }
     else if k == 274 { fail("This whole number is too large for an Int.") }
     else if k == 310 or k == 311 {
         advance()
@@ -147,7 +155,9 @@ fn expr(minimum,joined,hint) -> Int {
         if accept(46) {
             if token() != 270 { fail("Add a name after the dot, like 'value.square()'.") }
             let id = name()
-            if token() == 40 and (joined == 1 or not newline()) {
+            if token() == 91 and mem(id+3) != 0 and mem(mem(id+3)+44) != 0 and (joined == 1 or not newline()) {
+                left = generic_call(mem(id+3),left,mem(3)-4)
+            } else if token() == 40 and (joined == 1 or not newline()) {
                 left = callvalue(id,left,hint)
             } else { left = recordfield(left,id) }
         } else if token() == 91 and (joined == 1 or not newline()) {

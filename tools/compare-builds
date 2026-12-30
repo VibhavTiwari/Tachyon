@@ -1,0 +1,95 @@
+#!/bin/sh
+# Compare an external proof-enabled Rattle build driver and Tachyon on
+# identical integer workloads. The adapter and the programs are executable.
+set -eu
+umask 077
+export LC_ALL=C
+usage() { echo 'Usage: tools/compare-builds --fixtures NEW_DIR | --run ABSOLUTE_DRIVER NEW_DIR' >&2; exit 2; }
+case "${1-}" in
+    --fixtures) [ "$#" = 2 ] || usage; dest=$2; driver= ;;
+    --run)
+        [ "$#" = 3 ] && [ "$(uname -s):$(uname -m)" = Linux:x86_64 ] || usage
+        case "$2" in /*) ;; *) usage ;; esac
+        [ -f "$2" ] && [ -x "$2" ] || usage
+        dest=$3; driver=$2 ;;
+    *) usage ;;
+esac
+case "$dest" in /*) ;; *) dest=$PWD/$dest ;; esac
+mkdir "$dest"
+cd "$(dirname "$0")/.."
+generate() {
+    awk -v n="$1" -v delta="$2" -v ty="$3.ty" -v rt="$3.rt" '
+        BEGIN {
+            print "#![dialect(Rust)]" >rt
+            print "fn base(n) { n + " delta " }" >ty
+            print "fn base(n: i64) -> i64 { n + " delta " }" >rt
+            for(i=0;i<n;i++) {
+                prev=(i ? "step"(i-1) : "base")
+                printf "fn step%d(n) { %s(n) + %d }\n",i,prev,i+1 >ty
+                printf "fn step%d(n: i64) -> i64 { %s(n) + %d }\n",i,prev,i+1 >rt
+            }
+            printf "fn main() { step%d(0) }\n",n-1 >ty
+            printf "fn main() { println!(\"{}\", step%d(0)); }\n",n-1 >rt
+        }
+    '
+}
+for n in 8 512; do
+    for delta in 1 2; do
+        file=$dest/$n-$delta
+        generate "$n" "$delta" "$file"
+        echo "$((n*(n+1)/2+delta))" >"$file.out"
+        ./bin/tachyon run "$file.ty" --production >"$dest/control"
+        cmp "$file.out" "$dest/control"
+    done
+done
+rm "$dest/control"
+if [ -z "$driver" ]; then echo 'Tachyon controls passed. No other compiler was timed.'; exit 0; fi
+set --
+. ./tools/bench-common
+{
+    uname -srm
+    sed -n '/^model name/p' /proc/cpuinfo | head -1
+    ./tools/digest build/tachyon "$driver"
+    "$driver" describe
+} >"$dest/versions"
+grep -qx 'proofs=enabled' "$dest/versions" || fail 'Describe the enabled proofs in the adapter.'
+grep -q '^rattle=.' "$dest/versions" || fail 'Record the Rattle revision.'
+grep -q '^checks=.' "$dest/versions" || fail 'Record the matched arithmetic checks.'
+printf 'compiler,workload,samples,median_ms,p95_ms,peak_rss_mib\n' >"$dest/summary.csv"
+printf 'compiler,helpers,iteration,phase,time_ms,peak_rss_mib\n' >"$dest/raw.csv"
+for n in 8 512; do
+    for i in $(seq 1 30); do
+        order='tachyon rattle'
+        if [ "$((i%2))" = 0 ]; then order='rattle tachyon'; fi
+        for mode in $order; do
+            dir=$work/$mode-$n-$i
+            mkdir "$dir"
+            export HOME=$dir
+            for delta in 1 2; do
+                phase=clean
+                if [ "$delta" = 2 ]; then phase=edit; fi
+                : >"$work/samples"
+                if [ "$mode" = tachyon ]; then
+                    cp "$dest/$n-$delta.ty" "$dir/main.ty"
+                    sample ./bin/tachyon "$dir/main.ty" --incremental --production -o "$dir/app"
+                else
+                    cp "$dest/$n-$delta.rt" "$dir/main.rt"
+                    sample "$driver" build "$dir/main.rt" "$dir/app" "$dir"
+                fi
+                "$dir/app" >"$dir/actual"
+                cmp "$dest/$n-$delta.out" "$dir/actual"
+                cat "$work/samples" >>"$work/$n-$mode-$phase"
+                awk -v p="$mode,$n,$i,$phase," '{print p $1 "," $2}' "$work/samples" >>"$dest/raw.csv"
+                rm "$dir/app"
+            done
+            rm -rf "$dir"
+        done
+    done
+    for mode in tachyon rattle; do
+        for phase in clean edit; do
+            cp "$work/$n-$mode-$phase" "$work/samples"
+            summary "$phase-$n" >>"$dest/summary.csv"
+        done
+    done
+done
+echo "Completed 30 paired trials per workload. Review versions and all raw results before comparing."

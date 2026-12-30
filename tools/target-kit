@@ -1,0 +1,66 @@
+#!/bin/sh
+# Cross-build a standalone console and host test kit for one target.
+set -eu
+umask 077
+export LC_ALL=C
+fail() { echo "$*" >&2; exit 1; }
+[ "$#" = 2 ] || fail 'Usage: tools/target-kit TARGET NEW_DIRECTORY'
+target=$1
+suffix=
+code=
+case "$target" in
+    linux-x86_64) code=y ;;
+    linux-arm64) code=m ;;
+    linux-riscv64|android-arm64) ;;
+    windows-x86_64) code=h; suffix=.exe ;;
+    *) fail "Choose linux-arm64, linux-x86_64, linux-riscv64, android-arm64 or windows-x86_64." ;;
+esac
+case "$2" in /*) dir=$2 ;; *) dir=$PWD/$2 ;; esac
+mkdir "$dir"
+cd "$(dirname "$0")/.."
+printf '%s\n' "$target" >"$dir/target"
+cat >"$dir/smoke.ty" <<'TY'
+fn main() {
+    let a = input[Int]()
+    let points = [1.25, 2.5, 3.75]
+    print(points.at(1) * 2.0 == 5.0)
+    let values = [a, 1]
+    values.sum()
+}
+TY
+echo 'fn main() { [1, 2].at(input[Int]()) }' >"$dir/bounds.ty"
+printf '41\n' >"$dir/stdin"
+printf 'true\n42\n' >"$dir/expected"
+sed -n 's/^bounds[[:space:]]//p' tests-native/traps.tsv >"$dir/error"
+[ -s "$dir/error" ] || fail "Missing reference error."
+for mode in dev production; do
+    for sample in smoke bounds; do
+        app=$dir/$sample-$mode$suffix
+        ./bin/tachyon "$dir/$sample.ty" --target "$target" "--$mode" -o "$app"
+        ./bin/tachyon "$dir/$sample.ty" --target "$target" "--$mode" -o "$dir/repeat"
+        cmp "$app" "$dir/repeat"
+        rm "$dir/repeat"
+    done
+done
+if [ -n "$code" ]; then
+    printf '%s' "$code" >"$dir/compiler.input"
+    ./tools/project S compiler '' "$dir/seed$suffix" >>"$dir/compiler.input"
+    ./build/tachyon <"$dir/compiler.input" >"$dir/seed$suffix"
+    chmod 700 "$dir/seed$suffix"
+    printf '%s' "$code" >"$dir/sample.input"
+    cat "$dir/smoke.ty" >>"$dir/sample.input"
+fi
+if [ -n "$suffix" ]; then
+    cp tools/verify-host.ps1 "$dir/"
+else
+    cp tools/verify-host "$dir/"
+fi
+(
+    cd "$dir"
+    for file in *; do
+        if command -v sha256sum >/dev/null; then sha256sum "$file"
+        else shasum -a 256 "$file"; fi
+    done
+) >"$dir/.digests"
+mv "$dir/.digests" "$dir/SHA256SUMS"
+echo "Prepared $target. Run the verification script on the destination machine."

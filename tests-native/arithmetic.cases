@@ -254,7 +254,7 @@ fn main() { 1 + (2 < 3) }
 fn main() { if 1 < 2 { 1 } else { 2 == 3 } }
 
 // case pipeline-invalid-even-in-dead-code-16 reject
-fn main() { 3 } fn f(a,b,c,d,e,f,g,h,i) { 0 }
+fn main() { 3 } fn f(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q) { 0 }
 
 // case pipeline-tail-call-arguments-are-simultaneous-1 pass 12\n
 fn swap(a,b,n){if n==0 {a} else {swap(b,a,n-1)}} fn main(){swap(6,12,101)}

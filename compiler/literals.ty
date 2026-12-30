@@ -26,6 +26,7 @@ fn literal_list(hint) -> Int {
 }
 
 fn literal_map(hint) -> Int {
+    require_runtime(43)
     expect(123)
     var key = -1
     var item = -1

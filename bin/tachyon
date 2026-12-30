@@ -8,6 +8,8 @@ usage() {
     echo "       tachyon run SOURCE.ty|PROJECT [--dev | --production] [-- ARGS...]"
     echo "       tachyon test PROJECT [--filter NAME] [--dev | --production]"
     echo "       tachyon test [--check]"
+    echo "       tachyon new | fmt | resolve | doc | publish | withdraw | history"
+    echo "       tachyon lsp | explain | trace | debug | profile | native-check | native-call | edges"
     echo "       tachyon --list-targets"
     echo "Build options: --stats, --incremental, --jobs N (1 to 16)"
 }
@@ -17,6 +19,8 @@ targets() {
     printf '%s\n' macos-arm64 linux-arm64 linux-x86_64 linux-riscv64 android-arm64 windows-x86_64 ios-arm64-object
 }
 case "${1-}" in
+    new|fmt|resolve|doc|publish|withdraw|history|lsp|explain|trace|debug|profile|native-check|native-call|edges)
+        exec "$root/tools/dev" "$@" ;;
     --list-targets) targets; exit 0 ;;
     --help|-h) usage; exit 0 ;;
 esac

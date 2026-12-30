@@ -1,0 +1,58 @@
+# Vulcan measurements
+
+A production build can inline a small arithmetic helper, drop an unused input routine and reduce a weighted byte loop in groups of 16. The tests below check that these changes preserve values, errors and evaluation order.
+
+## Timing results
+
+These are samples from a shared Linux 6.18 x86-64 host. Each row uses 30 launches per configuration with warm filesystem caches. Each pair gives the median and 95th percentile in milliseconds. The 95th percentile is the 29th fastest run. The baseline is [a1e143d](https://github.com/VibhavTiwari/Tachyon/commit/a1e143d6a0bdb8c0c04477809ad5e5062e7dabfa). The compiler used for this benchmark had SHA-256 `b5cd4dbba1a815d7355e4878ea9ba1c5f4c3ce4fdf03a9a4a30b705079a648f5`.
+
+| Production workload | Baseline (ms) | Updated (ms) |
+| --- | ---: | ---: |
+| Clean build of 514 functions | 42.5 / 130 | 45.5 / 203 |
+| Rebuild after changing one function | 271 / 766 | 247 / 450 |
+| Nested calls inside a loop | 63.5 / 111 | 33.5 / 65 |
+| Sum ten million integers | 28.5 / 65 | 29.5 / 64 |
+| Fill and sum a tensor | 31.5 / 106 | 34.5 / 110 |
+
+The comparison alternated the order of the two compilers on successive trials. Each compiler had a separate cache. Every rebuilt program matched its clean build. The edit reused 513 functions. A clean build was still much quicker on this workload.
+
+The nested loop benefited from inlining. Clean builds and the other two run times had slower medians in this sample. Comparing the sum and tensor executables byte by byte found one changed byte per file, in the stack limit. Host load varied enough to make small differences inconclusive. Repeat on a quiet machine before using the figures to predict another project's performance.
+
+Run `./tools/bench` for the 514-function build, edit, sum and tensor workloads. Run `./tools/bench-workers` for the worker comparison and nested loop.
+
+## One or four workers
+
+The two-module projects below use a fresh incremental cache for every production build. The compiler parses and checks once. Four workers then share the checked program and split function generation. Every result matched a clean single-process build. The timer measures the highest resident memory reported for an individual process, so a four-worker job can use more total memory.
+
+| Functions | Workers | Median (ms) | 95th percentile (ms) | Peak per process (MiB) |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 1 | 109 | 224 | 2 |
+| 10 | 4 | 120 | 186 | 2 |
+| 1,026 | 1 | 196 | 473 | 5 |
+| 1,026 | 4 | 300.5 | 406 | 6 |
+
+One worker had the lower median in both cases. Extra processes and transfer of the checked program still cost time. Parallel builds remain optional. The checked program never enters the persistent cache. Above 64 MiB the process that checked the program finishes the build directly.
+
+## Calls, registers and runtime size
+
+The nested loop adds twice the loop index to an accumulator ten million times. Both modes produced 100,000,010,000,000. A separate development versus production run measured 132.5 / 177 ms and 34 / 49 ms respectively. Both executables occupied 9,108 bytes after alignment.
+
+Counting ARM64 call sites and stack-relative scalar loads and stores in the same loop program gives the following static counts. They exclude the common startup and result-printing calls. These counts describe the instructions in the binary. They are independent of the Linux x86-64 run times.
+
+| Mode | Calls | Loads | Stores |
+| --- | ---: | ---: | ---: |
+| Development | 2 | 13 | 11 |
+| Previous production | 2 | 9 | 8 |
+| Updated production | 0 | 0 | 0 |
+
+Vulcan limits this inlining to a single checked integer operation. A two-input helper must use both inputs exactly once in their original order. Reusing a single input twice requires a simple scalar value. A read-only parameter prevents inlining and frame reuse. Invalid indices, arithmetic overflow and effects in both arguments have dedicated tests.
+
+On Linux x86-64, `fn main() { 42 }` produces 9,108 bytes in production. Adding `fn unused() { input() }` increased the previous image to 21,608 bytes. It now stays byte-identical to the original 9,108-byte program. A live input example that prints the line and compares it with a literal remained 21,632 bytes.
+
+## Correctness and limits
+
+- [Source cases](../tests-native/vulcan.cases) cover weighted byte addition, subtraction, tails, overlapping read-only slices, arithmetic overflow, ordered floating-point results and calls with up to 16 inputs. The vector path only accepts monotone integer updates. A negative, variable or overly large multiplier keeps the original loop.
+- [Backend checks](../tests-native/backend) exercise a function with 1,400 local slots and 20,000 nested calls. A separate overflow case verifies that excessive recursion stops at the stack guard. Command-line programs have a 768 KiB stack budget. The iOS object keeps its 512 KiB budget.
+- `./tests-native/backend --stress` generated a 34 MiB source file. Its token reservation crossed 1 GiB and its 17 MiB literal exceeded both the old 16 MiB image limit and the ARM64 near-address range. The Linux x86-64 executable occupied 17,834,936 bytes. It printed the first literal and the exact length of the second. The ordinary and requested four-worker builds matched. The latter took the single-process fallback for a large checked program.
+- The [shared instruction prototype](../compiler/machine.ty) keeps direct calls and literal references symbolic until each CPU backend lowers them. A comparison during development used the same compiler with the previous relocation path, before adding the new test cases. All 879 source fixtures across two modes and seven targets matched. That includes 9,870 generated images and 2,436 rejections with matching diagnostics. This comparison verified emitted bytes without testing other devices.
+- The shared layer stays limited to these two operations. It removes the ARM64 short-address limit from x86-64 and RISC-V relocation handling. ARM64 uses a short branch through a nearby address calculation only for distant literals. Most arithmetic still uses the existing instruction forms. A wider replacement needs separate evidence.

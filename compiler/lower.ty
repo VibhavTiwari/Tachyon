@@ -1,4 +1,5 @@
-// ARM64 lowering. Call inputs use x0..x7 and results use x0. The stack
+// ARM64 lowering. Inputs use x0..x7, x8 points at any remaining inputs.
+// Results use x0. The stack
 // pointer stays aligned at 16 bytes. x24 saves results across destruction,
 // x27 anchors the runtime and x28 is the lowest permitted stack address.
 //
@@ -38,6 +39,7 @@ fn cg_load(reg, base, slot) {
         if slot >= 5 { fail("Invalid register frame load.") }
         cg_move(reg, slot + 13)
     } else if slot > 4095 {
+        if base == 31 { fail("One function can use 4,096 stack slots. Split this function.") }
         cg_immediate(12, slot * 8)
         emit(2332819468 + 32 * base) // add x12, base, x12
         emit(4181721472 + reg)
@@ -52,6 +54,7 @@ fn cg_store(reg, base, slot) {
         if slot >= 5 { fail("Invalid register frame store.") }
         cg_move(slot + 13, reg)
     } else if slot > 4095 {
+        if base == 31 { fail("One function can use 4,096 stack slots. Split this function.") }
         cg_immediate(12, slot * 8)
         emit(2332819468 + 32 * base)
         emit(4177527168 + reg)
@@ -232,6 +235,12 @@ fn cg_operands(left, right, free) {
             cg_move(9, 0)
         }
         cg_direct(right, 0)
+    } else if mem(11) == 112 and cg_simple(left) and mem(right) == 9 and
+        cg_simple(mem(right+2)) and cg_simple(mem(right+3)) {
+        // No call or assignment can change the left scalar. Materialise it
+        // directly in x9 after the right-hand arithmetic has used x9.
+        cg_expr(right,free,0)
+        cg_direct(left,9)
     } else {
         cg_expr(left, free, 0)
         cg_save(0, free)
@@ -269,7 +278,7 @@ fn cg_native_result(n, free) {
             cg_call_native(rt("rt_adopt"))
         } else {
             var done = 0
-            if flag == 3 {
+            if flag == 3 or flag == 8 or flag == 9 {
                 cg_load(9, 31, free)
                 cg_compare(0, 9)
                 let copied = emit(0)
@@ -277,11 +286,12 @@ fn cg_native_result(n, free) {
                 done = emit(0)
                 cg_when(copied, pos(), 1)
             }
-            if mode == 1 or mode == 2 or mode == 5 or mode == 6 {
+            if flag == 7 { cg_layout(1) }
+            else if mode == 1 or mode == 2 or mode == 5 or mode == 6 {
                 cg_layout(mode)
                 cg_call_native(rt("rt_adopt"))
             }
-            if flag == 3 { cg_end(done) }
+            if flag == 3 or flag == 8 or flag == 9 { cg_end(done) }
         }
     }
     0
@@ -334,7 +344,7 @@ fn cg_update(slot, flag, target, borrowed: Bool) {
 fn cg_call(n, free, tail, update) {
     let native = mem(n) == 13
     let target = if native { native_target(mem(n + 1)) } else { mem(n + 1) }
-    let again = not native and tail != 0 and target == mem(101)
+    let again = not native and tail != 0 and target == mem(101) and mem(target+43) == 0
     let marker = mem(103)
     let first = mem(n + 2)
     var arg = first
@@ -348,7 +358,10 @@ fn cg_call(n, free, tail, update) {
         if not cg_simple(arg) and not (native and mem(arg) == 2) { staged = count }
         arg = mem(arg + 5)
     }
-    if count > 8 { fail("Calls can pass at most eight inputs.") }
+    if count > 16 or (native and count > 8) { fail("Too many inputs for this call.") }
+    // Keep overflow arguments in guarded caller slots. Stage all of
+    // them before assigning any register, including for self tail calls.
+    if count > 8 { staged = count }
     // In a register frame, a fully staged self call can move all new
     // parameters together after evaluating the last argument. No future
     // argument can read a slot after we start replacing its value.
@@ -380,11 +393,16 @@ fn cg_call(n, free, tail, update) {
         }
         i = count
     } else if not again and staged == 1 and not cg_owned(first) { i = 1 }
-    while i < staged {
+    if count > 8 {
+        r_add_imm(8,31,0)
+        cg_immediate(9,(free+8)*8)
+        r_add(8,8,9)
+    }
+    while i < staged and i < 8 {
         cg_load(i, 31, free + i)
         i = i + 1
     }
-    while i < count {
+    while i < count and i < 8 {
         cg_direct(arg, i)
         i = i + 1
         arg = mem(arg + 5)
@@ -392,7 +410,13 @@ fn cg_call(n, free, tail, update) {
     var skip = 0
     if native {
         let action = cg_intrinsic(target)
-        if update >= 0 {
+        if update >= 0 and (mem(n+3) == 8 or mem(n+3) == 9) {
+            cg_immediate(3,if staged == 0 {1} else {2})
+            cg_load(4,31,update)
+            cg_immediate(5,if mem(n+3) == 8 {16} else {8})
+            cg_call_native(rt("rt_index_edit"))
+            cg_native_result(n,if staged == 0 {update} else {free})
+        } else if update >= 0 {
             skip = cg_update(update, mem(n + 3), target, staged == 0)
         } else if action != 0 {
             cg_inline(action)
@@ -493,7 +517,7 @@ fn cg_bind(slot, rhs, replacing, free) {
     if replacing != 0 and mem(rhs) == 13 and layout(mem(rhs + 6)) == 0 {
         let flag = mem(rhs + 3)
         let receiver = mem(rhs + 2)
-        reuse = (flag == 5 or flag == 6) and mem(receiver) == 2 and mem(receiver + 1) == slot
+        reuse = (flag == 5 or flag == 6 or flag == 8 or flag == 9) and mem(receiver) == 2 and mem(receiver + 1) == slot
     }
     var skip = 0
     if reuse {
@@ -673,6 +697,15 @@ fn cg_callback(n, free, start) {
     if op == 22 {
         r_mov(1, 0)
         cg_load(0, 31, state)
+    }
+    // Hidden inputs point to immutable snapshots or live caller slots.
+    // The closure reads them while this frame still owns their storage.
+    var cap = if op == 22 { mem(mem(n+3)+5) } else { mem(n+3) }
+    var reg = if op == 22 {2} else {1}
+    while cap != 0 {
+        cg_direct(cap,reg)
+        cap = mem(cap+5)
+        reg = reg+1
     }
     callfn(mem(n + 1))
     if op == 22 {
@@ -856,8 +889,12 @@ fn cg_frame(body, locals, params, self) -> Int {
     poke(102, pos())
     var i = 0
     while i < params {
-        cg_save(i, i)
-        if layout(paramtype(self, i)) >= 0 { cg_owner(i) }
+        if i < 8 { cg_save(i,i) }
+        else {
+            cg_load(9,8,i-8)
+            cg_save(9,i)
+        }
+        if layout(paramtype(self, i)) >= 0 and not readparam(self,i) { cg_owner(i) }
         i = i + 1
     }
     poke(108, 0)
@@ -869,12 +906,14 @@ fn cg_frame(body, locals, params, self) -> Int {
         item = mem(item + 1)
     }
     let frame = (mem(100) + 1) / 2 * 16
-    if frame > 4080 {
-        fail("This function needs too many values at once. Split it into smaller functions.")
-    }
-    patch(guard, 3506439145 + frame * 1024) // sub x9, sp, #frame
-    patch(extend, 3506439167 + frame * 1024) // sub sp, sp, #frame
-    emit(2432697343 + frame * 1024) // add sp, sp, #frame
+    // A stack slot is an unsigned 12-bit scaled load/store displacement.
+    // Round large frames up to pages, using the same immediate for the
+    // guard, extension and release. The guard also counts saved fp/lr.
+    if frame > 32768 { fail("One function can use 4,096 stack slots. Split this function.") }
+    let size = if frame <= 4080 { frame } else { 4096+(frame+4095)/4096 }
+    patch(guard, 3506439145 + size * 1024)
+    patch(extend, 3506439167 + size * 1024)
+    emit(2432697343 + size * 1024)
     emit(2831252477) // ldp x29, x30, [sp], #16
     emit(3596551104) // ret
     0
@@ -996,7 +1035,7 @@ fn lower(body, locals, params, self) -> Int {
     poke(104, 0)
     poke(105, 0)
     cg_prepare()
-    var leaf = mem(106) != 0 and (locals <= 5 or mem(body) == 1)
+    var leaf = mem(106) != 0 and mem(self+43) == 0 and (locals <= 5 or mem(body) == 1)
     for i in 0 until params {
         if layout(paramtype(self, i)) >= 0 { leaf = false }
     }

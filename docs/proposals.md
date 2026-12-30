@@ -2,63 +2,6 @@
 
 These sketches explore possible additions to Tachyon. The compiler does not implement them. For programs you can build, see the [syntax guide](syntax.md).
 
-## Language features
-
-### Text interpolation
-
-Insert a value into text. Today the braces inside a string are ordinary characters.
-
-```text
-let name = "Mira"
-print("Hello, {name}!")
-```
-
-### Named constants
-
-Give a fixed value a name while building the program.
-
-```text
-const MAX_TRIES = 3
-```
-
-### Generic functions
-
-Pass any type in and get the same type back. T stands for that type.
-
-```text
-fn identity[T](x: T) -> T { x }
-```
-
-### Short, unnamed functions
-
-Create a function inside an expression and save it for later use.
-
-```text
-let twice = fn(x) { x * 2 }
-twice(4)
-```
-
-### Remember a nearby value
-
-A closure can remember the value of minimum from where you wrote the function.
-
-```text
-let minimum = 5
-let big = fn(x) { x >= minimum }
-```
-
-### Sort and limit
-
-With suitable functions, keep paid orders, sort from oldest to newest and add the totals of up to ten orders. Sorting and taking a fixed count are proposed additions.
-
-```text
-orders.filter(paid)
-    .sort_by(date)
-    .take(10)
-    .map(total)
-    .sum()
-```
-
 ## Proofs
 
 These ideas need a formal verifier.
@@ -84,27 +27,9 @@ prove nonnegative(n: Int) {
 }
 ```
 
-## Concurrency, ownership and numerical libraries
+## Concurrency and numerical libraries
 
 These features still need runtime support, libraries or both. The proposed spellings may change.
-
-### Read-only access
-
-Read a value temporarily while the caller keeps ownership.
-
-```text
-fn size(data: borrow Bytes) -> Int {
-    data.len()
-}
-```
-
-### Transfer ownership
-
-Give next control of the buffer. The compiler would reject further use of the old name.
-
-```text
-let next = move buffer
-```
 
 ### Background work
 

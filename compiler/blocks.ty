@@ -59,10 +59,16 @@ fn blk_declare(mut) {
     } else {
         let id = name()
         let hint = if accept(58) { readtype() } else { -1 }
-        let rhs = blk_value(id, hint)
-        if typ(rhs) == 0 { fail("This step has no result to store. Use it on its own line.") }
-        let slot = bindname(id, typ(rhs), mut)
-        ir(3, slot, rhs, 0, mut, 0)
+        if token() == 61 and mem(mem(3)+4) == 300 {
+            closure_bind(id,mut,hint)
+        } else if is_loan() {
+            loan(id,hint,mut)
+        } else {
+            let rhs = blk_value(id, hint)
+            if typ(rhs) == 0 { fail("This step has no result to store. Use it on its own line.") }
+            let slot = bindname(id, typ(rhs), mut)
+            ir(3, slot, rhs, 0, mut, 0)
+        }
     }
 }
 
@@ -71,6 +77,7 @@ fn blk_assignment() {
     if newline() { fail("Put '=' on the same line as the name.") }
     let entry = binding(id)
     if entry == 0 { namederror(id, "has no value yet. Use 'var' to give it one.") }
+    access(entry,true)
     if mem(entry + 3) == 0 { namederror(id, "is fixed. Use 'var' for a value you want to change.") }
     let rhs = blk_value(id, mem(entry + 2))
     ir(3, mem(entry + 4), rhs, 1, 0, 0)
@@ -127,7 +134,7 @@ fn blk_for() {
 }
 
 fn blk_end_atom(k) -> Bool {
-    k == 41 or k == 93 or k == 125 or k == 63 or k == 310 or k == 311 or (k >= 270 and k <= 274)
+    k == 41 or k == 93 or k == 125 or k == 63 or k == 276 or k == 310 or k == 311 or (k >= 270 and k <= 274)
 }
 
 // Only the final expression inherits the block's expected result type.
@@ -185,6 +192,7 @@ fn blk_return() {
 
 fn blk_statement(hint) {
     if token() == 317 { project_assertion() }
+    else if word("cancel") and mem(mem(3)+4) == 40 and mem(value()+3) == 0 { cancel_return() }
     else if token() == 301 { blk_declare(0) }
     else if token() == 302 { blk_declare(1) }
     else if accept(316) { blk_return() }
@@ -209,6 +217,7 @@ fn blk_statement(hint) {
 
 fn parseblock(hint) -> Int {
     expect(123)
+    poke(150,mem(150)+1)
     let env = mem(4)
     var head = 0
     var tail = 0
@@ -230,7 +239,7 @@ fn parseblock(hint) -> Int {
                 fail("Remove this semicolon. The last value is the result.")
             }
             if declaration { fail("This block needs a result. Put a value or calculation before '}'.") }
-        } else if start == 316 {
+        } else if start == 316 or mem(node) == 23 {
             fail("This step cannot run after return. Move it before the return or remove it.")
         } else if not separator and not newline() and not declaration and start != 305 and start != 306 and mem(node) != 5 {
             fail("Start the next step on a new line or add ';' between steps.")
@@ -239,6 +248,7 @@ fn parseblock(hint) -> Int {
     if head == 0 { fail("This block needs a result. Put a value or calculation before '}'.") }
     expect(125)
     poke(4, env)
+    poke(150,mem(150)-1)
     let block = blockof(head, if hint == -2 { 0 } else { typ(tail) })
     poke(block + 7, final_token)
     if mem(tail + 8) != 0 { poke(block + 8, 1) }

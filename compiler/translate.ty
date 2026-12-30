@@ -84,10 +84,13 @@ fn translated_image(base,size) {
         span = mem(span)
     }
     mark_data(mem(71),words)
+    machine_sites()
     for i in 0 until mem(71) {
-        if mem(mem(75)+i) == 0 {
+        let operation = mem(mem(75)+i)
+        if operation >= 0 {
             poke(mem(75)+i,mem(73))
-            if rv { rv_instruction(i,source_word(i)) } else { x86_instruction(i,source_word(i)) }
+            if operation > 0 { machine_lower(operation,rv) }
+            else if rv { rv_instruction(i,source_word(i)) } else { x86_instruction(i,source_word(i)) }
         }
     }
     let text = mem(73)

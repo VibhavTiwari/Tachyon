@@ -1,0 +1,9 @@
+// Return 0 only if the native program computed the expected result.
+fn factorial(n) {
+    if n <= 1 { 1 } else { n * factorial(n-1) }
+}
+
+fn main() {
+    if factorial(5) != 120 { quit(2) }
+    quit(0)
+}

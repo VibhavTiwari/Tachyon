@@ -13,7 +13,12 @@ fn patch(i, value) {
 }
 fn emit(word) {
     let i = pos()
-    if i >= 4194304 { fail("This code section is too large.") }
+    if i >= code_words() {
+        report("Code and literal data have reached ")
+        reportint(code_words()*4)
+        report(" bytes.\n")
+        fail("Split this program to fit the linker image.")
+    }
     poke(20, i + 1)
     patch(i, word)
     i
@@ -147,9 +152,7 @@ fn linkpool() {
                 setbyte(dest + n, 10)
             }
         }
-        let distance = mem(s + 7) - at
-        if distance > 262143 { fail("A string is too far from the code that uses it.") }
-        patch(at, 268435456 + reg + distance * 32)
+        if machine_arm() { arm_address(at,mem(s+7),reg) }
         p = mem(p)
     }
     0
@@ -174,7 +177,7 @@ fn linkprogram(f) {
         let target = mem(mem(p + 1))
         if target == 0 { fail("A function was not linked.") }
         let at = mem(p + 2)
-        patch(at, 2483027968 + band(target - at, 67108863))
+        if machine_arm() { patch(at,cg_jump_word(2483027968,at,target)) }
         p = mem(p)
     }
     poke(71,pos())

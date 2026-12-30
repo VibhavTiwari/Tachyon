@@ -1,0 +1,62 @@
+// Shared machine operations for calls and data addresses. Existing
+// relocation records supply the operation, source site and destination.
+// Keep them symbolic until each backend knows its own instruction sizes.
+fn machine_arm() {
+    let cpu = mem(40)
+    cpu != 2 and cpu != 4 and cpu != 6
+}
+
+// Overlay pending operations on the target address table. Marked data is
+// negative, ordinary code is zero and positive values carry the operation.
+// Relocations are still resolved against final addresses after lowering.
+fn machine_sites() {
+    for op in 0 to 1 {
+        var node = mem(23+op)
+        while node != 0 {
+            let site = mem(node+2)
+            if site < 0 or site >= mem(71) or mem(mem(75)+site) != 0 {
+                fail("Each machine operation needs a unique code location.")
+            }
+            poke(mem(75)+site,node*2+op)
+            node = mem(node)
+        }
+    }
+    0
+}
+
+fn machine_lower(operation,rv: Bool) {
+    let record = shr(operation,1)
+    let operand = mem(record+1)
+    if band(operation,1) == 0 {
+        if rv { rv_fix(mem(operand),1,0) } else { x86_call(mem(operand)) }
+    } else {
+        let target = mem(operand+7)
+        let reg = mem(record+3)
+        if rv { rv_fix(target,rv_reg(reg),1) } else { x86_data_pointer(target,reg) }
+    }
+    0
+}
+
+// An ARM64 address normally fits one ADR. Only a distant load branches
+// through a short stub next to the pool. ADR selects the signed low part,
+// then page-sized SUB instructions account for the remaining distance.
+// PC-relative arithmetic works even if an iOS linker moves this section.
+fn arm_address(site,target,reg) {
+    let distance = target-site
+    if distance >= 0 and distance < 262144 {
+        patch(site,268435456+reg+distance*32)
+    } else {
+        patch(site,cg_jump_word(335544320,site,pos()))
+        let back = pos()-target
+        if back < 0 { fail("Invalid literal pool offset.") }
+        emit(268435456+reg+band(-(back%1024),524287)*32)
+        var pages = back/1024
+        while pages != 0 {
+            let step = if pages > 4095 {4095} else {pages}
+            emit(3510632448+step*1024+reg*33)
+            pages = pages-step
+        }
+        cg_jump(site+1)
+    }
+    0
+}

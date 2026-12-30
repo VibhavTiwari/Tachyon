@@ -1,0 +1,123 @@
+// Appended only to the private debugging compiler. The observer leaves
+// x27's original runtime fields untouched, including the I/O buffers.
+fn runtime_frame_size() { probe_base() + 16 }
+fn probe_start() {
+    if probe_mode() == 1 { r_str(31,27,probe_base()) }
+    0
+}
+fn probe_count() {
+    if probe_mode() == 1 {
+        r_ldr(16,27,probe_base())
+        r_add_imm(16,16,1)
+        r_str(16,27,probe_base())
+    }
+    0
+}
+fn probe_total() {
+    if probe_mode() == 1 {
+        r_str(0,27,probe_base()+8)
+        r_ldr(0,27,probe_base())
+        r_bl("probe_print")
+        r_ldr(0,27,probe_base()+8)
+    }
+    0
+}
+
+// Write a signed scalar as a short diagnostic on fd 2. Keep individual
+// events below the atomic write size of a pipe. No heap allocation.
+fn probe_printer() {
+    r_label("probe_print")
+    r_add_imm(13,27,31)
+    r_mov_imm(7,10)
+    r_strb(7,13,0)
+    r_mov(3,0)
+    r_cmp(0,31)
+    r_b_cond(10,"probe_loop")
+    r_sub(3,31,0)
+    r_label("probe_loop")
+    r_udiv(4,3,7)
+    r_msub(5,4,7,3)
+    r_add_imm(5,5,48)
+    r_sub_imm(13,13,1)
+    r_strb(5,13,0)
+    r_mov(3,4)
+    r_cmp(3,31)
+    r_b_cond(1,"probe_loop")
+    r_cmp(0,31)
+    r_b_cond(10,"probe_prefix")
+    r_mov_imm(5,45)
+    r_sub_imm(13,13,1)
+    r_strb(5,13,0)
+    r_label("probe_prefix")
+    r_mov_imm(5,64)
+    r_sub_imm(13,13,1)
+    r_strb(5,13,0)
+    r_add_imm(2,27,32)
+    r_sub(2,2,13)
+    r_mov(1,13)
+    r_mov_imm(0,2)
+    host_syscall(4)
+    r_ret()
+    0
+}
+
+fn probe_line(p,m) {
+    var start = if m == 0 { mem(2) } else { mem(m+2) }
+    var line = 1
+    while start < p {
+        if octet(start) == 10 { line = line+1 }
+        start = start+1
+    }
+    line
+}
+fn probe_enter(f) {
+    if probe_mode() == 2 {
+        let id = mem(f+8)
+        let p = mem(mem(f+5)+2)
+        let m = module_at(p)
+        report("@fn ")
+        reportint(f)
+        report(" ")
+        warn(mem(id+1),mem(id+2))
+        report(" ")
+        if m != 0 { module_filename(m) }
+        reportint(probe_line(p,m))
+        report("\n")
+        cg_immediate(0,f)
+        cg_call_native(rt("probe_print"))
+    }
+    0
+}
+fn probe_leave() {
+    if probe_mode() == 2 {
+        r_str(0,27,probe_base()+8)
+        cg_immediate(0,0)
+        cg_call_native(rt("probe_print"))
+        r_ldr(0,27,probe_base()+8)
+    }
+    0
+}
+
+// Mark only the requested declaration while its name and token still
+// exist. The marker follows the checked IR until Vulcan removes the bind.
+fn probe_decl(n,id,p) {
+    if probe_mode() == 3 and isname(id,probe_name()) {
+        let m = module_at(p)
+        if (m == 0 or isname(mem(m+1),probe_module())) and probe_line(p,m) == probe_at() {
+            poke(n+8,1)
+            report("@decl\n")
+        }
+    }
+    n
+}
+fn probe_local(n,slot,t) {
+    if probe_mode() == 3 and mem(n+8) == 1 {
+        if t != 1 and t != 2 { fail("Choose an Int or Bool local to inspect.") }
+        if t == 1 { report("@active Int\n") } else { report("@active Bool\n") }
+        cg_load(0,31,slot)
+        cg_call_native(rt("probe_print"))
+        r_mov_imm(0,0)
+        cg_jump(rt("rt_terminate"))
+    }
+    0
+}

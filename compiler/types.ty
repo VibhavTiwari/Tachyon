@@ -52,7 +52,7 @@ fn type_tuple_copy(nodes) {
 }
 
 fn type_descriptor(k, a, b, id) {
-    let t = alloc(5)
+    let t = alloc(if k >= 29 and k <= 32 {11} else {8})
     poke(t, k)
     poke(t + 1, a)
     poke(t + 2, b)
@@ -129,6 +129,16 @@ fn type_report(t) -> Int {
     if k < 0 { report("an unknown type") } else {
         let id = if k >= 31 { mem(t + 4) } else { mem(mem(19) + k) }
         warn(mem(id + 1), mem(id + 2))
+        if k == 31 and mem(t+6) != 0 {
+            report("[")
+            var arg = mem(t+7)
+            while arg != 0 {
+                type_report(typ(arg))
+                arg = mem(arg+5)
+                if arg != 0 { report(", ") }
+            }
+            report("]")
+        }
         if k >= 20 and k <= 30 {
             report("[")
             if k == 30 {
@@ -196,7 +206,13 @@ fn predeclare() {
             let id = name()
             if mem(id + 4) != 0 { namederror(id, "already names a type. Pick another name.") }
             let k = if op == 314 { 31 } else { 32 }
-            poke(id + 4, type_descriptor(k, 0, 0, id))
+            let definition = type_descriptor(k, 0, 0, id)
+            poke(id + 4, definition)
+            poke(definition+10,p+4)
+            if token() == 91 {
+                if k != 31 { fail("Use type parameters on a record or a function.") }
+                poke(definition+5,generic_formals())
+            }
         }
         p = p + 4
     }
@@ -242,9 +258,12 @@ fn type_tensor() -> Int {
 
 fn readtype() -> Int {
     let id = name()
-    let k = mem(id + 4)
+    let parameter = generic_parameter(mem(147),id)
+    let k = if parameter == 0 { mem(id+4) } else { typ(parameter) }
     if k == 0 { namederror(id, "is not a type. Check the spelling or define it first.") }
-    if k < 20 or k >= 256 {
+    if kind(k) == 31 and mem(k+5) != 0 {
+        generic_record(k,generic_arguments(mem(k+5),true))
+    } else if k < 20 or k >= 256 {
         if token() == 91 { namederror(id, "doesn't take type inputs.") }
         if k == -1 { 0 } else { k }
     } else if k == 27 and token() != 91 {
@@ -267,8 +286,8 @@ fn readtype() -> Int {
             }
             if accept(44) and token() != 93 { namederror(id, "has too many type inputs.") }
             expect(93)
-            if k == 24 and a != 1 { fail("A heap holds whole numbers. Use Heap[Int].") }
-            if (k == 25 or k == 26) and a != 2 and a != 3 and (not numeric(a) or floating(a)) {
+            if k == 24 and a != 1 and kind(a) != 33 { fail("A heap holds whole numbers. Use Heap[Int].") }
+            if (k == 25 or k == 26) and a != 2 and a != 3 and kind(a) != 33 and (not numeric(a) or floating(a)) {
                 fail("Use whole numbers, strings or booleans as keys or set members.")
             }
             type2(k, a, b)
@@ -301,6 +320,12 @@ fn datatype() {
     advance()
     let id = name()
     let t = mem(id + 4)
+    if mem(t+5) != 0 {
+        expect(91)
+        while token() != 93 { advance() }
+        expect(93)
+        poke(147,mem(t+5))
+    }
     expect(123)
     var count = 0
     var last = 0
@@ -317,5 +342,6 @@ fn datatype() {
     if count == 0 { namederror(id, "needs at least one field or case.") }
     expect(125)
     poke(t + 2, count)
+    poke(147,0)
     0
 }

@@ -1,0 +1,233 @@
+// Formal type parameters have a distinct descriptor (kind 33). They
+// never reach code generation. Slot 147 holds the current substitution,
+// 148 bounds nested specialization and 149 bounds expanding record types.
+// A substitution is a list of (parameter name, formal type, actual type).
+fn generic_parameter(params, id) {
+    var p = params
+    while p != 0 and mem(p+1) != id { p = mem(p+5) }
+    p
+}
+
+fn generic_formals() {
+    var head = 0
+    var last = 0
+    if accept(91) {
+        while true {
+            let id = name()
+            if mem(id+4) != 0 or generic_parameter(head,id) != 0 {
+                namederror(id,"is already a type. Use a fresh type parameter name.")
+            }
+            let t = type_descriptor(33,0,0,id)
+            let p = ir(0,id,t,0,0,t)
+            if last == 0 { head = p } else { linknodes(last,p) }
+            last = p
+            if not accept(44) { break }
+        }
+        expect(93)
+    }
+    head
+}
+
+fn generic_arguments(params, explicit: Bool) -> Int {
+    var head = 0
+    var last = 0
+    var p = params
+    if explicit { expect(91) }
+    while p != 0 {
+        if explicit and last != 0 { expect(44) }
+        let item = if explicit { type_value() } else { 0 }
+        let arg = ir(0,mem(p+1),mem(p+2),0,0,item)
+        if last == 0 { head = arg } else { linknodes(last,arg) }
+        last = arg
+        p = mem(p+5)
+    }
+    if explicit { expect(93) }
+    head
+}
+
+fn generic_fill(t) -> Int {
+    let base = mem(t+6)
+    if base != 0 and mem(t+2) == 0 and mem(base+2) != 0 {
+        if mem(149) >= 64 { fail("This generic record keeps expanding. Use a fixed field type.") }
+        poke(149,mem(149)+1)
+        // Mark as started first. Recursion through the same instantiation
+        // reuses its descriptor without opening another copy.
+        poke(t+2,mem(base+2))
+        var field = mem(base+1)
+        var tail = 0
+        while field != 0 {
+            let item = generic_substitute(typ(field),mem(t+7))
+            let part = ir(0,mem(field+1),0,t,mem(field+4),item)
+            if tail == 0 { poke(t+1,part) } else { linknodes(tail,part) }
+            tail = part
+            field = mem(field+5)
+        }
+        poke(149,mem(149)-1)
+    }
+    t
+}
+
+fn generic_record(base,args) -> Int {
+    var t = mem(10)
+    while t != 0 {
+        if kind(t) == 31 and mem(t+6) == base and type_same_tuple(mem(t+7),args) { break }
+        t = mem(t+3)
+    }
+    if t == 0 {
+        t = type_descriptor(31,0,0,mem(base+4))
+        poke(t+6,base)
+        poke(t+7,args)
+    }
+    generic_fill(t)
+}
+
+fn generic_records() {
+    var t = mem(10)
+    while t != 0 {
+        if kind(t) == 31 and mem(t+6) != 0 { generic_fill(t) }
+        t = mem(t+3)
+    }
+    0
+}
+
+fn generic_substitute(t,args) -> Int {
+    let k = kind(t)
+    if k == 33 {
+        var p = args
+        while p != 0 and mem(p+2) != t { p = mem(p+5) }
+        if p == 0 { t } else { typ(p) }
+    } else if k == 30 or (k == 31 and mem(t+6) != 0) {
+        let parts = if k == 30 { mem(t+1) } else { mem(t+7) }
+        var part = parts
+        var last = 0
+        var head = 0
+        while part != 0 {
+            let item = generic_substitute(typ(part),args)
+            let arg = ir(0,mem(part+1),mem(part+2),0,0,item)
+            if last == 0 { head = arg } else { linknodes(last,arg) }
+            last = arg
+            part = mem(part+5)
+        }
+        if k == 30 { type2(30,head,mem(t+2)) } else { generic_record(mem(t+6),head) }
+    } else if k >= 20 and k <= 29 {
+        let a = generic_substitute(mem(t+1),args)
+        var b = mem(t+2)
+        if k == 26 or k == 29 { b = generic_substitute(b,args) }
+        if (k == 25 or k == 26) and not seq_scalar(a) and kind(a) != 33 {
+            fail("Use whole numbers, strings or booleans as keys or set members.")
+        }
+        if k == 24 and a != 1 and kind(a) != 33 { fail("A heap holds whole numbers.") }
+        type2(k,a,b)
+    } else { t }
+}
+
+// Each repeated T must mean the same type, including inside records,
+// tuples and nested collections. Never infer a common numeric conversion.
+fn generic_match(formal,t,args) -> Int {
+    let k = kind(formal)
+    if t == 0 { fail("A generic input needs a value.") }
+    if k == 33 {
+        var p = args
+        while p != 0 and mem(p+2) != formal { p = mem(p+5) }
+        if p == 0 { fail("This type parameter is outside its definition.") }
+        if typ(p) == 0 { poke(p+6,t) } else { need(t,typ(p)) }
+    } else if kind(t) == k and (k == 30 or (k == 31 and mem(formal+6) != 0)) {
+        if k == 31 and mem(formal+6) != mem(t+6) { need(t,formal) }
+        let field = if k == 30 { 1 } else { 7 }
+        var a = mem(formal+field)
+        var b = mem(t+field)
+        while a != 0 and b != 0 {
+            generic_match(typ(a),typ(b),args)
+            a = mem(a+5)
+            b = mem(b+5)
+        }
+        if a != b { need(t,formal) }
+    } else if k >= 20 and k <= 29 and kind(t) == k {
+        generic_match(mem(formal+1),mem(t+1),args)
+        if k == 26 or k == 29 { generic_match(mem(formal+2),mem(t+2),args) }
+        if k == 27 and not equalshape(mem(t+2),mem(formal+2)) { need(t,formal) }
+    } else { need(t,formal) }
+    0
+}
+
+fn generic_add(f) {
+    poke(f+7,mem(8))
+    poke(8,f)
+    resolve(f)
+}
+
+fn generic_specialize(base,args,values,at) -> Int {
+    let point = mem(3)
+    poke(3,at)
+    if countargs(values) != mem(base+3) { wrongarity(base,countargs(values)) }
+    var value = values
+    for i in 0 until mem(base+3) {
+        generic_match(paramtype(base,i),typ(value),args)
+        value = mem(value+5)
+    }
+    var p = args
+    while p != 0 {
+        if typ(p) == 0 { namederror(mem(p+1),"needs a type. Supply it in square brackets at the call.") }
+        p = mem(p+5)
+    }
+    var f = mem(base+45)
+    while f != 0 and not type_same_tuple(mem(f+47),args) { f = mem(f+46) }
+    if f == 0 {
+        if mem(148) >= 64 { fail("This call keeps creating new generic types. Reuse a fixed type.") }
+        let id = module_private(mem(base+8))
+        f = newfn()
+        poke(f+8,id)
+        poke(f+43,mem(base+43))
+        poke(f+47,args)
+        poke(f+46,mem(base+45))
+        poke(base+45,f)
+        poke(f+3,mem(base+3))
+        poke(f+4,generic_substitute(mem(base+4),args))
+        poke(f+5,mem(base+5))
+        for i in 0 until mem(base+3) {
+            let position = paramposition(f,i)
+            poke(position,paramname(base,i))
+            poke(position+1,generic_substitute(paramtype(base,i),args))
+        }
+        poke(148,mem(148)+1)
+        generic_add(f)
+        poke(148,mem(148)-1)
+    }
+    poke(3,point)
+    f
+}
+
+fn generic_call(base,receiver,at) -> Int {
+    let args = generic_arguments(mem(base+44),token() == 91)
+    expect(40)
+    var head = receiver
+    var tail = head
+    var count = if receiver == 0 {0} else {1}
+    while token() != 41 {
+        let arg = call_argument(base,count,-1)
+        count = count+1
+        if head == 0 { head = arg } else { linknodes(tail,arg) }
+        tail = arg
+        if not accept(44) { break }
+    }
+    expect(41)
+    let f = generic_specialize(base,args,head,at)
+    checked_call(f,head)
+}
+
+// Check unused templates with their formal type variables. They must
+// not hide an invalid body. Temporarily generated call targets are never
+// linked. Every ordinary function and concrete use is already resolved.
+fn generic_validate() {
+    let functions = mem(8)
+    var t = mem(152)
+    while t != 0 {
+        if mem(t+45) == 0 {
+            poke(t+47,mem(t+44))
+            resolve(t)
+        }
+        t = mem(t+46)
+    }
+    poke(8,functions)
+    0
+}

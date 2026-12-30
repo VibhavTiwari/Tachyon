@@ -1,0 +1,222 @@
+// A lexical alias shares the owner's slot. Only that slot participates
+// in cleanup. Binding +5 is 0 for ordinary owners, 1 for shared readers,
+// 2 for writers, 3 for moved names and 4 for local closures. +6 points
+// to an alias's owner or closure descriptor. +7 is the declaration scope.
+fn readparam(f,i) -> Bool { band(mem(f+43),shl(1,i)) != 0 }
+
+fn access(entry,write: Bool) {
+    let mode = mem(entry+5)
+    if mode == 3 { namederror(mem(entry+1),"has moved. Use the new owner instead.") }
+    if mode == 4 { fail("Call this closure here or pass it to a collection operation.") }
+    if mode == 1 and write { fail("This view is read-only. Change the owner after the view's block ends.") }
+    var b = mem(4)
+    while b != entry and b != 0 {
+        if mem(b+6) == entry and (mem(b+5) == 2 or (write and mem(b+5) == 1)) {
+            namederror(mem(entry+1),"is borrowed here. Finish the borrow's block before using it this way.")
+        }
+        b = mem(b)
+    }
+    0
+}
+
+fn named_local(entry) {
+    access(entry,false)
+    let mode = mem(entry+5)
+    if mode == 1 or mode == 2 {
+        if token() != 46 or mem(mem(3)+4) != 270 {
+            fail("This borrow cannot leave its scope. Read a field or call a method on it.")
+        }
+        if mem(mem(3)+8) == 40 or mem(mem(3)+8) == 91 {
+            let method = mem(mem(3)+5)
+            let f = mem(method+3)
+            let bound = binding(method)
+            if bound != 0 and mem(bound+5) == 4 { fail("This closure needs an owner. Read the borrowed value first.") }
+            if f != 0 {
+                if not readparam(f,0) { fail("This input needs an owner. Use a read parameter instead.") }
+            } else if not isname(method,"len") and not isname(method,"sum") and not isname(method,"at") and not isname(method,"first") and not isname(method,"last") and not isname(method,"contains") and not (mode == 2 and isname(method,"update")) {
+                fail("Read the borrowed value with a field, len(), sum(), at(), first(), last() or contains().")
+            }
+        }
+    }
+    local(mem(entry+4),mem(entry+2))
+}
+
+fn is_loan() -> Bool {
+    let p = mem(3)
+    let op = mem(p+5)
+    mem(p) == 61 and mem(p+4) == 270 and mem(p+8) == 40 and mem(op+3) == 0 and
+        (isname(op,"move") or isname(op,"borrow") or isname(op,"exclusive"))
+}
+
+fn loan(id,hint,mut) {
+    expect(61)
+    let command = name()
+    let transfer = isname(command,"move")
+    let write = isname(command,"exclusive")
+    expect(40)
+    let owner = name()
+    let b = binding(owner)
+    if b == 0 { namederror(owner,"needs a local owner first.") }
+    access(b,transfer or write)
+    if mem(b+5) != 0 { fail("Use the original owner. A borrow cannot be transferred or borrowed again.") }
+    if mem(b+2) < 15 and mem(b+2) != 3 { fail("Use an owned value like a list or a record here.") }
+    if hint >= 0 { need(mem(b+2),hint) }
+    if write and mem(b+3) == 0 { fail("Use 'var' for the buffer you want to edit.") }
+    if mut != 0 and (not transfer or mem(b+3) == 0) { fail("Bind this view with 'let'. Use exclusive(owner) for a writer.") }
+    if transfer and mem(b+7) != mem(150) and not (mem(150) == 1 and mem(b+7) == 0) {
+        fail("Move the value in the same block that created it. Borrow it in a nested block.")
+    }
+    expect(41)
+    if token() != 59 and token() != 125 and not newline() {
+        fail("Give the new owner or view its own declaration.")
+    }
+    bindname(id,mem(b+2),if write {1} else {mut})
+    let alias = mem(4)
+    poke(5,mem(5)-1)
+    poke(alias+4,mem(b+4))
+    if transfer { poke(b+5,3) }
+    else {
+        poke(alias+5,if write {2} else {1})
+        poke(alias+6,b)
+    }
+    ir(1,0,0,0,0,0)
+}
+
+// Directly forwarding a borrow is safe only to another read parameter.
+// Other uses go through the ordinary expression and escape checks.
+fn call_argument(f,index,hint) -> Int {
+    var b = 0
+    if f != 0 and index < mem(f+3) and readparam(f,index) and token() == 270 {
+        let next = mem(mem(3)+4)
+        if next == 41 or next == 44 { b = binding(value()) }
+    }
+    if b != 0 {
+        advance()
+        access(b,false)
+        local(mem(b+4),mem(b+2))
+    } else { expr(1,1,hint) }
+}
+
+// A read argument is a direct slot load. No retain at the call site,
+// no drop in the callee. Later arguments cannot reassign the owner.
+fn checked_call(f,head) -> Int {
+    if mem(f+43) != 0 {
+        var arg = head
+        var pending = false
+        for i in 0 until mem(f+3) {
+            if pending and mem(arg) != 1 and mem(arg) != 2 and mem(arg) != 14 {
+                fail("Evaluate this input in a 'let' before passing an earlier input by reference.")
+            }
+            if readparam(f,i) and managed(paramtype(f,i)) {
+                if mem(arg) != 2 { fail("Bind this input with 'let' before passing it to a read parameter.") }
+                poke(arg+6,1)
+                pending = true
+            }
+            arg = mem(arg+5)
+        }
+    }
+    ir(12,f,head,0,0,resolve(f))
+}
+
+// Cooperative cancellation uses the same Result and cleanup path as a
+// source-level early return. There is no asynchronous stack interruption.
+fn cancel_return() {
+    let f = mem(7)
+    let t = mem(f+4)
+    if kind(t) != 29 or mem(t+2) != 3 {
+        fail("Use cancel() inside a function returning Result[Value, String].")
+    }
+    advance()
+    expect(40)
+    expect(41)
+    let result = variant(symbol("Err"),textliteral(symbol("cancelled")),t)
+    poke(f+26,1)
+    let n = ir(23,result,0,0,0,t)
+    poke(n+8,1)
+    n
+}
+
+// A value must have at least one finite construction. A record or tuple
+// needs every field. An enum or Result only needs one possible case.
+// Options and collections can start empty. Propagate completed types to
+// their dependants once per edge, including mutually recursive groups.
+// Type words +8, +9 and +10 store readiness, waiters and a source token.
+fn finite_field(group,t) {
+    if t >= 256 and kind(t) >= 29 and kind(t) <= 32 and mem(t+8) == 0 {
+        let link = alloc(2)
+        poke(link,group)
+        poke(link+1,mem(t+9))
+        poke(t+9,link)
+        poke(group+1,mem(group+1)+1)
+    }
+    0
+}
+
+fn finite_ready(group,queue) {
+    let t = mem(group)
+    if mem(group+1) == 0 and mem(t+8) == 0 {
+        poke(t+8,1)
+        let node = alloc(2)
+        poke(node,t)
+        poke(node+1,mem(queue))
+        poke(queue,node)
+    }
+    0
+}
+
+fn finite_group(t,fields,queue) {
+    let group = alloc(2)
+    poke(group,t)
+    var p = fields
+    while p != 0 {
+        finite_field(group,typ(p))
+        p = mem(p+5)
+    }
+    finite_ready(group,queue)
+}
+
+fn ownership_cycles() {
+    let queue = alloc(1)
+    var t = mem(10)
+    while t != 0 {
+        let k = kind(t)
+        if k == 30 or k == 31 { finite_group(t,mem(t+1),queue) }
+        if k == 32 {
+            var part = mem(t+1)
+            while part != 0 {
+                finite_group(t,mem(part+2),queue)
+                part = mem(part+5)
+            }
+        }
+        if k == 29 {
+            for i in 1 to 2 {
+                let group = alloc(2)
+                poke(group,t)
+                finite_field(group,mem(t+i))
+                finite_ready(group,queue)
+            }
+        }
+        t = mem(t+3)
+    }
+    while mem(queue) != 0 {
+        let node = mem(queue)
+        poke(queue,mem(node+1))
+        var waiting = mem(mem(node)+9)
+        while waiting != 0 {
+            let group = mem(waiting)
+            poke(group+1,mem(group+1)-1)
+            finite_ready(group,queue)
+            waiting = mem(waiting+1)
+        }
+    }
+    t = mem(10)
+    while t != 0 {
+        if (kind(t) == 31 or kind(t) == 32) and mem(t+8) == 0 {
+            let base = if mem(t+6) == 0 { t } else { mem(t+6) }
+            poke(3,mem(base+10))
+            namederror(mem(t+4),"requires an endless chain of owned values. Add an Option or a case with no recursive field.")
+        }
+        t = mem(t+3)
+    }
+    0
+}

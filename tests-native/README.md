@@ -23,6 +23,9 @@ To uninstall, remove the copy of `pre-push` installed by setup from this clone's
 - The [allocation probe](owners) builds a temporary instrumented compiler. It checks that live block counts return to baseline after 100,000 updates, 20,000 distinct lines and 3,000 success and failure paths in each build mode.
 - The [generated tests](differential) check 10,000 small programs in both modes. Run `./tests-native/differential 315` after bootstrapping to replay a single numbered case.
 - [Projects](projects), [file handling](files) and the [orders report](orders) exercise the launcher and the native runtime. The [package test](package) rebuilds a private installation, compares digests and removes it.
+- [Collections](collections) compare indexed maps and sets at five sizes. [Backend tests](backend) exercise deep calls and worker sharing. Run `./tests-native/backend --stress` separately for the large workspace and long literal tests.
+- [Developer commands](dev) cover project creation, formatting, editor requests, debugging, packages, documentation, native adapters and generated edge cases.
+- [Host kits](hosts) and [mobile probes](../examples/mobile/check) check cross-built files and run local controls. The [platform guide](../docs/platforms.md) explains the remaining device tests.
 
 Read the [safety rules](../docs/safety.md), [benchmark procedure](../docs/compiler.md#measure-performance) and [release checks](../docs/releasing.md). Benchmarks and release rehearsals run separately from ordinary pushes.
 

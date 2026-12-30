@@ -1,0 +1,330 @@
+// case generic-id pass 4\nhello\n11\n
+type Ticket { price: Int }
+fn identity[T](x: T) -> T { x }
+fn main() {
+    print(identity(4))
+    print("hello".identity())
+    identity[Ticket](Ticket(price: 11)).price
+}
+
+// case generic-record pass 9\nTachyon\n8\n
+type Label { amount: Int }
+type Box[T] { value: T }
+fn pack[T](x: T) -> Box[T] { Box[T](value: x) }
+fn unpack[T](x: Box[T]) -> T { x.value }
+fn main() {
+    print(pack(9).unpack())
+    print(unpack(Box[String](value: "Tachyon")))
+    let label = Label(amount: 8)
+    label.pack().unpack().amount
+}
+
+// case generic-lists pass 4\nhi\n99\n
+type Item { price: Int }
+fn pair[T](left: T, right: T) -> List[T] { [left, right] }
+fn last_item[T](xs: List[T]) -> T { xs.last() }
+fn main() {
+    print(pair(1, 4).last_item())
+    print(last_item(pair("hey", "hi")))
+    last_item(pair(Item(price: 0), Item(price: 99))).price
+}
+
+// case generic-keys pass nine\n
+type Entry[K,V] { key: K, value: V }
+fn value[K,V](entry: Entry[K,V]) -> V { entry.value }
+fn main() { Entry[Int, String](key: 9, value: "nine").value() }
+
+// case generic-callback pass 7\n
+fn identity[T](x: T) -> T { x }
+fn main() { [3, 4].map(identity).sum() }
+
+// case generic-future-body pass 3\n
+fn later() -> Box[Int] { Box[Int](value: 3) }
+type Box[T] { value: T }
+fn main() { later().value }
+
+// case generic-nested pass 83\n
+type Box[T] { inner: T }
+type Bag[T] { box: Box[T] }
+fn find[T](bag: Bag[T]) -> T { bag.box.inner }
+fn main() { find(Bag[Int](box: Box[Int](inner: 83))) }
+
+// case generic-explicit-dot pass 7\n
+fn id[T](v: T) -> T { v }
+fn main() { 7.id[Int]() }
+
+// case generic-conflict reject
+fn pair[T](x: T, y: T) -> List[T] { [x, y] }
+fn main() { pair(1, "oops").len() }
+
+// case generic-record-conflict reject
+type Box[T] { item: T }
+fn combine[T](box: Box[T], other: T) { [box.item, other] }
+fn main() { combine(Box[Int](item: 3), "wrong").len() }
+
+// case generic-explicit-conflict reject
+fn id[T](x:T) -> T { x }
+fn main() { id[String](7) }
+
+// case generic-duplicate reject
+fn pair[T,T](x:T) { x }
+fn main() { pair(1) }
+
+// case generic-dormant-error reject
+fn ignored[T](x:T) { unknown_name }
+fn main() { 5 }
+
+// case generic-out-of-scope reject
+fn id[T](x:T) -> T { x }
+fn main() { let x: T = 1; x }
+
+// case generic-growing-recursion reject
+fn grow[T](x:T) -> T { grow([x]) }
+fn main() { grow(1) }
+
+// case generic-growing-type reject
+type Nested[T] { item: Nested[List[T]] }
+fn main() { 1 }
+
+// case generic-missing-type reject
+type Box[T] { item: T }
+fn main() { Box(item: 7).item }
+
+// case generic-record-mismatch reject
+type Box[T] { item: T }
+fn main() { let b: Box[String] = Box[Int](item: 4); b.item }
+
+// case generic-unit-argument reject
+fn id[T](x:T) { x }
+fn main() { id(print(7)) }
+
+// case borrow-move pass 9\n
+fn total(xs: List[Int]) { let ys = move(xs); ys.sum() }
+fn main() { let values = [4, 5]; let paid = move(values); total(paid) }
+
+// case borrow-shared pass 18\n9\n
+fn total(read xs: List[Int]) { xs.sum() }
+fn main() {
+    var xs = [1, 8]
+    if true {
+        let left = borrow(xs)
+        let right = borrow(xs)
+        print(total(left) + right.total())
+    }
+    total(xs)
+}
+
+// case borrow-mut pass 11\n6\n11\n
+fn main() {
+    var values = bytes([1, 2, 3])
+    let before = values
+    if true {
+        let edit = exclusive(values)
+        edit = edit.update(0, 6)
+        print(edit.sum())
+    }
+    print(before.sum())
+    values.sum()
+}
+
+// case borrow-generic pass 14\n
+fn first_item[T](read items: List[T]) -> T { items.first() }
+fn main() {
+    let rows = [[5, 9]]
+    let first = first_item(rows)
+    first.sum()
+}
+
+// case borrow-dead-name reject
+fn main() { let x = [1]; let y = move(x); x.len() }
+
+// case borrow-double-move reject
+fn main() { let x = [1]; let y = move(x); let z = move(x); z.sum() }
+
+// case borrow-view-escape reject
+fn wrong() { let x = [1]; let view = borrow(x); view }
+fn main() { wrong().sum() }
+
+// case borrow-read-param-escape reject
+fn wrong(read xs: List[Int]) { xs }
+fn main() { let data = [4]; wrong(data).sum() }
+
+// case borrow-view-container-escape reject
+fn main() { let x = [1]; let view = borrow(x); let values = [view]; values.len() }
+
+// case borrow-read-param-temporary reject
+fn check(read xs: List[Int]) { xs.len() }
+fn main() { check([1, 2]) }
+
+// case borrow-rebind-later-input reject
+fn inspect(read xs: List[Int], n) { xs.sum() + n }
+fn main() { var data = [1]; inspect(data, if true { data = [2]; 1 } else { 2 }) }
+
+// case borrow-owner-read-while-exclusive reject
+fn main() { var xs = [1]; let edit = exclusive(xs); xs.sum() }
+
+// case borrow-owner-write-while-shared reject
+fn main() { var xs = [1]; let a = borrow(xs); xs = [5]; a.sum() }
+
+// case borrow-duplicate-writers reject
+fn main() { var xs = [1]; let a = exclusive(xs); let b = exclusive(xs); b.sum() }
+
+// case borrow-conflicting-reader reject
+fn main() { var xs = [1]; let a = exclusive(xs); let b = borrow(xs); b.sum() }
+
+// case borrow-write-immutable reject
+fn main() { let x = [4]; let w = exclusive(x); w.sum() }
+
+// case borrow-move-view reject
+fn main() { let x = [4]; let view = borrow(x); let v = move(view); v.sum() }
+
+// case borrow-move-owner-while-shared reject
+fn main() { let x = [4]; let view = borrow(x); let v = move(x); v.sum() }
+
+// case borrow-move-from-outer-block reject
+fn main() { let x = [4]; if true { let y = move(x); print(y.sum()) }; x.sum() }
+
+// case borrow-shared-through-generic reject
+fn id[T](v: T) -> T { v }
+fn main() { let x = [4]; let r = borrow(x); r.id[List[Int]]().sum() }
+
+// case cancel-unwind pass cancelled\n
+fn stop() -> Result[Int, String] {
+    let x = [1, 2, 3]
+    if x.len() == 3 { cancel() }
+    Ok(x.sum())
+}
+fn main() { match stop() { Ok(n) => print(n), Err(e) => print(e) } }
+
+// case cancel-wrong-result reject
+fn stop() -> Result[Int, Int] { cancel() }
+fn main() { 1 }
+
+// case closure-remember pass false\n9\n99\n6\n
+fn main() {
+    var threshold = 3
+    let high = fn(x) { x > threshold }
+    threshold = 0
+    print(high(1))
+    print([3,2,1,4,5].filter(high).sum())
+    print([99,1].filter(high).sum())
+    [1,2,3].filter(fn(x) { x > threshold }).sum()
+}
+
+// case closure-accumulator pass 12\n
+fn main() { let factor = 2; [1,2,3].fold(0, fn(total, x) { total + x * factor }) }
+
+// case closure-weighted pass 54\n
+fn main() {
+    var weights = [4,5]
+    let score = fn(x) { x * weights.sum() }
+    weights = [0]
+    [1,2,3].map(score).sum()
+}
+
+// case closure-double-dot pass 14\n
+fn main() { let twice = fn(n) { n * 2 }; 7.twice() }
+
+// case closure-field pass 400\n
+type Ticket { price: Int }
+fn main() {
+    let minimum = 100
+    let paid = fn(x: Ticket) { x.price >= minimum }
+    [Ticket(price: 80), Ticket(price: 400)].filter(paid).sum(fn(x) { x.price })
+}
+
+// case closure-nonlocal-self reject
+fn main() { let f = fn(x) { f(x) }; f(42) }
+
+// case closure-borrow-capture reject
+fn main() { let xs = [1]; let v = borrow(xs); let f = fn(n) { v.sum() + n }; f(2) }
+
+// case closure-capture-locked-owner reject
+fn main() { var xs = [1]; let w = exclusive(xs); let f = fn(n) { xs.sum() + n }; f(2) }
+
+// case closure-escape reject
+fn main() { let f = fn(x) { x * x }; [f].len() }
+
+// case closure-wrong-arity reject
+fn main() { let f = fn(x) { x * x }; f(1, 2) }
+
+// case closure-copy-captured-owner pass 7\n7\n
+fn main() {
+    var xs = [3, 4]
+    let get = fn() { xs }
+    xs = [5]
+    print(get().sum())
+    get().sum()
+}
+
+// case closure-inline-copy-capture pass 3\n
+fn main() {
+    let values = [1, 2]
+    let groups = [1, 2].map(fn(n) { values })
+    groups.at(1).sum()
+}
+
+// case closure-typed-input pass hello world\n
+fn main() {
+    let prefix = "hello"
+    let greet = fn(word: String) { concat(prefix, word) }
+    greet(" world")
+}
+
+// case closure-nested-capture pass 9\n
+fn main() {
+    let count = 1
+    let combine = fn(x) {
+        let increment = fn(y) { count + y }
+        increment(x)
+    }
+    combine(8)
+}
+
+// case borrow-shadowed-reader reject
+fn main() {
+    let len = fn(x: List[Int]) { x }
+    let xs = [1]
+    let view = borrow(xs)
+    view.len().sum()
+}
+
+// case ownership-cycle-direct reject
+type Loop { child: Loop }
+fn main() { 1 }
+
+// case ownership-cycle-indirect reject
+type Left { next: Right }
+type Right { next: Tuple[Int, Left] }
+fn main() { 1 }
+
+// case ownership-cycle-result reject
+type Loop { item: Result[Loop, Loop] }
+fn main() { 1 }
+
+// case ownership-cycle-generic reject
+type Box[T] { item: T }
+type Loop { next: Box[Loop] }
+fn main() { 1 }
+
+// case ownership-cycle-no-base-case reject
+enum Tree { Fork(Tree, Tree), Branch(Tree) }
+fn main() { 1 }
+
+// case ownership-cycle-option-base pass 2\n
+type Node { amount: Int, next: Option[Node] }
+fn main() {
+    let tail = Node(amount: 1, next: None)
+    Node(amount: 2, next: Some(tail)).amount
+}
+
+// case ownership-cycle-enum-base pass 5\n
+enum Tree { Fork(Tree, Tree), Leaf(Int) }
+fn main() {
+    let root = Fork(Leaf(1), Leaf(2))
+    5
+}
+
+// case ownership-cycle-empty-list-base pass 0\n
+type Node { children: List[Node] }
+fn main() { Node(children: []).children.len() }

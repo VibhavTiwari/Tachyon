@@ -99,6 +99,16 @@ load_entry || : >"$work/previous"
 # Only the driver may prepend the zero-byte worker protocol. The complete
 # source follows the 16-byte header, padded to the next eight-byte boundary.
 request() {
+    if [ "$jobs" -gt 1 ]; then
+        # Stream the same verified graph into each worker. A producer
+        # failure must be visible even on shells without pipefail.
+        {
+            printf '\000W%02d%02d%010d' "$1" "$jobs" "$checked" &&
+                cat "$work/checked" "$2" && : >"$work/sent.$1"
+        } | "$compiler" >"$work/result.$1" 2>"$work/messages.$1" || return 1
+        [ -f "$work/sent.$1" ] || return 1
+        return 0
+    fi
     printf '\000%02d%02d%011d' "$1" "$jobs" "$length" >"$work/request.$1" || return 1
     cat "$input" >>"$work/request.$1" || return 1
     dd if=/dev/zero bs=1 count="$padding" 2>/dev/null >>"$work/request.$1" || return 1
@@ -107,6 +117,21 @@ request() {
 }
 
 if [ "$jobs" -gt 1 ]; then
+    # The front end serialises a checked graph with relative references.
+    # Only this invocation can access it. Never persist or reuse a graph.
+    printf '\000F' >"$work/front" || ordinary
+    cat "$input" >>"$work/front" || ordinary
+    "$compiler" <"$work/front" >"$work/checked" 2>"$work/log" || {
+        cat "$work/log" >&2
+        exit 1
+    }
+    if grep -Fxq 'Large checked program. Built in one process.' "$work/log"; then
+        case "$mode" in [A-Z]) cat "$work/log" >&2 ;; esac
+        cat "$work/checked"
+        exit 0
+    fi
+    checked=$(size "$work/checked")
+    cat "$work/log" >&2
     pids=
     i=1
     while [ "$i" -le "$jobs" ]; do

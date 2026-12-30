@@ -125,15 +125,27 @@ fn x86_condition(cond) {
     else if cond == 13 {14}
     else {fail("Unknown condition in x86-64 output.")}
 }
-fn x86_branch(w,i) {
-    if band(w,2147483648) != 0 {
-        // The return address remains an ordinary native code pointer.
-        x86_3(72,141,5)
-        x86_u32(9)
-        x86_save(30,0)
-    }
+fn x86_call(target) {
+    // The return address remains an ordinary native code pointer.
+    x86_3(72,141,5)
+    x86_u32(9)
+    x86_save(30,0)
     x86_byte(233)
-    x86_fix(i+sign_extend(band(w,67108863),33554432),0)
+    x86_fix(target,0)
+}
+fn x86_branch(w,i) {
+    let target = i+sign_extend(band(w,67108863),33554432)
+    if band(w,2147483648) != 0 { x86_call(target) }
+    else {
+        x86_byte(233)
+        x86_fix(target,0)
+    }
+    0
+}
+fn x86_data_pointer(target,d) {
+    x86_3(72,141,5) // lea rax,[rip+rel32]
+    x86_fix(target,1)
+    x86_save(d,0)
 }
 fn x86_address(w,i,d) {
     let target = i+sign_extend(band(shr(w,5),524287),262144)
@@ -141,9 +153,7 @@ fn x86_address(w,i,d) {
         x86_2(15,128+x86_condition(band(w,15)))
         x86_fix(target,0)
     } else {
-        x86_3(72,141,5) // lea rax,[rip+rel32]
-        x86_fix(target,1)
-        x86_save(d,0)
+        x86_data_pointer(target,d)
     }
     0
 }
@@ -203,7 +213,7 @@ fn x86_pair(w,d,n) {
 }
 fn x86_immediate(op,w,d,n) {
     let base = x86_base(n)
-    let scale = if op == 2432696320 {1} else {-1}
+    let scale = (if band(op,1073741824) == 0 {1} else {-1}) * (if band(op,4194304) == 0 {1} else {4096})
     let dst = if d == 31 {4} else {x86_reg(d)}
     let reg = if dst >= 0 {dst} else {0}
     // Using LEA preserves flags across pointer increments.

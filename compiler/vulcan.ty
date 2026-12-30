@@ -125,6 +125,64 @@ fn v_binary(n, ctx) {
     0
 }
 
+// Keep arithmetic leaves in the caller when their complete cost is one
+// checked integer operation. A repeated argument must be a simple scalar.
+// A two-input helper may take effectful arguments only in source order.
+fn v_inline_scalar(n,f,args) -> Bool {
+    let body = mem(f+1)
+    let op = if mem(body) == 4 { mem(body+1) } else { body }
+    let lhs = mem(op+2)
+    let rhs = mem(op+3)
+    if mem(f+43) != 0 or mem(f+26) != 0 or mem(op) != 9 or mem(op+5) != 0 or
+        typ(op) != 1 or mem(lhs) != 2 or mem(rhs) != 2 or typ(lhs) != 1 or typ(rhs) != 1 or
+        mem(lhs+1) != 0 or args == 0 { false }
+    else if mem(f+3) == 2 and mem(rhs+1) == 1 {
+        v_replace(n,ir(9,mem(op+1),args,mem(args+5),0,1))
+        true
+    } else if mem(f+3) == 1 and mem(rhs+1) == 0 and (mem(args) == 1 or mem(args) == 2) {
+        v_replace(n,ir(9,mem(op+1),args,args,0,1))
+        true
+    } else { false }
+}
+
+// The parser initially assumes that any source of dynamic text is live.
+// Record surviving intern operations, including folded branch replacements.
+// On a literal-only path, symbol identities already supply string equality.
+fn v_text(n) {
+    if mem(41) == 1 and mem(110) == 0 and mem(n) == 13 {
+        let id = mem(n+1)
+        if isname(id,"rt_text_literal") or isname(id,"rt_text_equal") {
+            let entry = alloc(2)
+            poke(entry,n)
+            poke(entry+1,mem(111))
+            poke(111,entry)
+        } else if (typ(n) == 3 and mem(n+3) != 1) or isname(id,"rt_input_int") or isname(id,"rt_input_bool") or
+            isname(id,"rt_read_input_int") or isname(id,"rt_read_input_bool") or isname(id,"rt_read_input_text") {
+            poke(110,1)
+        }
+    }
+    0
+}
+fn v_static_text() {
+    if mem(41) == 1 and mem(110) == 0 {
+        poke(41,0)
+        var item = mem(111)
+        while item != 0 {
+            let n = mem(item)
+            if mem(n) == 13 {
+                let args = mem(n+2)
+                if isname(mem(n+1),"rt_text_literal") {
+                    v_replace(n,ir(14,mem(args+1),0,0,0,3))
+                } else if isname(mem(n+1),"rt_text_equal") {
+                    v_replace(n,ir(9,256,args,mem(args+5),0,2))
+                }
+            }
+            item = mem(item+1)
+        }
+    }
+    0
+}
+
 // Slots are unique across the whole function. Only immutable bindings of
 // literal integers and booleans can disappear. Every other initializer,
 // including checked conversions and allocations, remains in its own scope.
@@ -161,7 +219,7 @@ fn v_visit(n, ctx) -> Int {
         }
     } else if op == 12 or op == 13 {
         v_list(b, ctx)
-        if op == 12 { v_mark(a, mem(ctx)) }
+        if op == 12 and not v_inline_scalar(n,a,b) { v_mark(a, mem(ctx)) }
     } else if op == 15 {
         v_list(a, ctx)
     } else if op == 16 or op == 23 or op == 24 {
@@ -177,8 +235,10 @@ fn v_visit(n, ctx) -> Int {
     } else if op >= 20 and op <= 22 {
         v_visit(b, ctx)
         if op == 22 { v_visit(c, ctx) }
+        v_list(if op == 22 {mem(c+5)} else {c},ctx)
         v_mark(a, mem(ctx))
     }
+    if mem(41) == 1 { v_text(n) }
     0
 }
 
@@ -191,7 +251,10 @@ fn optimize() {
         poke(pending, mem(entry + 1))
         let ctx = alloc(1 + mem(f + 2))
         poke(ctx, pending)
+        // File and text helpers include internal calls that the optimiser
+        // cannot inspect. Keep their complete lifetime support.
+        if band(mem(f+25),192) != 0 { poke(110,1) }
         v_visit(mem(f + 1), ctx)
     }
-    0
+    v_static_text()
 }

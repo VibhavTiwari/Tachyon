@@ -1,0 +1,114 @@
+# Developer commands
+
+Run these commands from the Tachyon checkout. Use directories you control. Running a program, test or adapter gives it your permissions.
+
+## Start and format a project
+
+```sh
+./bin/tachyon new tickets
+./bin/tachyon fmt tickets
+./bin/tachyon fmt --check tickets
+./bin/tachyon test tickets
+./bin/tachyon run tickets
+```
+
+The example prints `9`. The formatter handles one source file or the files in a project's `src`. It indents blocks by four spaces, keeps line boundaries and ignores braces inside strings and comments. The check option reports the first file that needs formatting without writing it.
+
+## Use an editor
+
+Configure an editor with a language server command of `/path/to/bin/tachyon lsp /path/to/project`. Communication uses standard input and output. Only the editor server requires Perl and the core JSON::PP module.
+
+The server checks unsaved buffers in a temporary project. It publishes the first compiler error with its file and position. It supports full document updates, UTF-16 positions, function completion, signature and local type hints, definition lookup and rename edits across project imports. It preserves explicit aliases when renaming the underlying export. The editor applies the edits. Check the preview before saving.
+
+Navigation uses a source index for ordinary one-line declarations. Multiline declarations, complex nested scopes, generated names and dependencies outside the project's own `src` can be missing from the index. Hover shows declared types, default parameter types and some literal types. It leaves other inferred types unspecified. Use `--check` for authoritative type checking.
+
+## Investigate a failure
+
+Save this program as `cost.ty`.
+
+```text
+fn divide(n) { 9 / n }
+fn main() {
+    let n = -7
+    let flag = true
+    let xs = [n, 7]
+    divide(xs.sum())
+}
+```
+
+| Command | What to expect |
+| --- | --- |
+| `./bin/tachyon explain cost.ty` | Check the file. Try changing `7` to `false` to see a bad type. Undo the change before continuing. |
+| `./bin/tachyon debug cost.ty cost.ty:3 n` | Stop after evaluating the declaration on line 3 and display `n = -7`. |
+| `./bin/tachyon debug cost.ty cost.ty:4 flag --production` | Report that the optimiser removed the local. |
+| `./bin/tachyon trace cost.ty` | Show the division by zero and the active calls to `divide` and `main`, including their file and function header line. |
+| `./bin/tachyon profile cost.ty` | Count successful heap allocations, including those before the error. |
+
+The last three commands in the table deliberately return failure. You can use a project directory in place of the first file. Add program arguments after `--`. A breakpoint accepts a module filename, declaration line and one Int or Bool local. It terminates the observed process on the first hit. Earlier side effects still occur. There is no interactive resume or variable editing.
+
+Tracing and profiling build a temporary, instrumented copy of the compiler. Ordinary executables have no probes. Traces show up to 32 active calls, with tail calls replacing their callers. Locations point to function headers. Profiling counts allocator requests, including reused blocks. It cannot measure live memory or elapsed time. Use the [benchmark procedure](compiler.md#measure-performance) for timings.
+
+## Publish and reuse a library offline
+
+Make a folder called `prices` with a file named `src/prices.ty`.
+
+```text
+module prices
+
+/// Double one ticket price.
+/// example double(2)
+pub fn double(x) { x * 2 }
+```
+
+```sh
+./bin/tachyon doc prices
+./bin/tachyon doc prices ticket
+./bin/tachyon publish prices prices 1.0.0 local-registry
+./bin/tachyon history prices local-registry
+printf 'prices 1.0.0\n' > tickets/dependencies.txt
+./bin/tachyon resolve tickets local-registry
+```
+
+The first argument to `publish` is the source directory. The next two give the package name and exact version. The final argument names a local registry directory. This example uses the new `tickets` project above. Put these lines in its `src/main.ty`.
+
+```text
+module main
+from prices import double
+fn main() { double(21) }
+```
+
+Run `./bin/tachyon run tickets` to get `42`. Keep `dependencies.txt` and `Tachyon.lock` with the project. The project-local `.tachyon-cache` contains verified sources for offline builds. After resolution, building needs only the locked cache. Keep a copy of that cache to reproduce an installation on a disconnected machine.
+
+- Give each dependency its own line with the name and an exact three-part version. Resolve a library's own dependencies before publishing it. Conflicting transitive versions and duplicate module names fail resolution.
+- The documentation command prints a searchable text reference for public functions. Use one-line signatures. Start each `/// example` with the function name and an opening parenthesis. Examples compile from a separate caller, so a stale or private name fails. Documentation generation never runs them.
+- Publish library modules with at least one public function per file. The registry checks the exports and examples and compares SHA-256 manifests before and after copying. Published versions are immutable. `./bin/tachyon withdraw prices 1.0.0 local-registry` blocks new resolutions. Existing locked builds keep using their verified cached contents.
+- Each build rechecks the cached files. The digests detect changes after pinning. They cannot identify a publisher. Use a trusted local registry, inspect lock changes and avoid simultaneous writers. Keep the project directory private while building.
+
+## Call a native adapter
+
+An adapter runs in a separate process. Its executable path must be supplied explicitly. The compiler never links an external library or loads a package's native code. Use the same fixed-width contract on both sides. For example, put this interface in `request.abi` and obtain the provider's declaration separately.
+
+```text
+tachyon-v1 little
+input 8 8
+field amount i64 0
+output 8 8
+field total i64 0
+```
+
+The two numbers after each record name give byte size and alignment. Each field specifies its name, type and zero-based offset. Integers use `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64` or `u64`. Floats use `f32` or `f64`. Each record must have natural alignment, no gaps and a size of 1 to 65,536 bytes. Values are little-endian. Pointers and shared ownership are forbidden.
+
+```sh
+./bin/tachyon native-check request.abi provider.abi
+./bin/tachyon native-call request.abi provider.abi ./adapter <input.bin >result.bin
+```
+
+The command checks both layouts, requires identical declarations and sends one complete record to the adapter on standard input. The adapter owns its own memory. It writes one output record and exits with zero on success. Output stays private until both the exit code and size are valid. A shell redirection can truncate an existing destination before startup, so use a new output file. This interface checks declarations and record lengths. It cannot verify the adapter implementation or sandbox it.
+
+## Generate regression cases
+
+`./bin/tachyon edges` checks both compiler modes against independent expected values for 56 boundary cases. The [case specification](../tools/dev-edges.spec) lists an operation and an inclusive input interval. A single-input regression may supply its own expected integer, such as `index 1 1 8`. Run a custom file with `./bin/tachyon edges path/to/file.spec`.
+
+The generator accepts a bounded set of operations. It never evaluates shell code from a spec. On a mismatch it tries removing the wrapper function and intermediate variable while retaining the same failing stage, output and diagnostic. The result is the smallest reproducer found by those simplifications. The generator runs locally without a model or a network service.
+
+For a fix, determine the expected result separately from the compiler, retain a regression case, then run the [complete local suite](../tests-native/README.md) with `./bin/tachyon test`. The [developer tests](../tests-native/dev) include a deliberately incorrect expectation to verify the reducer.
