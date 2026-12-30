@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")"
+case "$*" in '' ) blocks=4 ;; --large) blocks=192 ;; *) exit 2 ;; esac
+w=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-aggregate.XXXXXXXX")
+trap 'rm -rf "$w"' EXIT
+trap 'exit 1' INT TERM HUP
+./generate "$blocks" >"$w/input"
+printf 'group,count,total\n10,%s,%s\n20,%s,%s\n' "$((32768*blocks))" "$((81920*blocks))" "$((16384*blocks))" "$((180224*blocks))" >"$w/want"
+if [ "$blocks" = 192 ]; then
+    [ "$(uname -s)" = Linux ] || { echo 'The memory cap requires Linux.' >&2; exit 2; }
+    [ "$(wc -c <"$w/input")" -gt "$((4*32*1024*1024))" ]
+fi
+run() (
+    if [ "$blocks" = 192 ]; then ulimit -v 32768; fi
+    ./aggregate "$w/worker" "$@"
+)
+for mode in --dev --production; do
+    ../../bin/tachyon worker.ty "$mode" -o "$w/worker"
+    run keys.csv "$w/input" 1 >"$w/one"
+    cmp "$w/want" "$w/one"
+    run keys.csv "$w/input" 3 --interrupt >"$w/three" 2>"$w/log" || { cat "$w/log" >&2; exit 1; }
+    grep -q 'Retrying shard 2' "$w/log"
+    cmp "$w/one" "$w/three"
+    if [ "$blocks" = 4 ]; then
+        # Check SSH invocation and replay with a local transport double.
+        # No network connection or user SSH configuration is involved.
+        mkdir -p "$w/fixture"
+        cat >"$w/fixture/ssh" <<'SH'
+#!/bin/sh
+set -eu
+[ "$1" = -T ] || exit 3
+shift
+while [ "$1" = -o ]; do shift 2; done
+[ "$2" = tachyon-column-worker ] && [ "$#" = 2 ] || exit 3
+case "$1" in
+    east|west) ;;
+    south) if mkdir "$STATE/retry" 2>/dev/null; then exit 255; fi ;;
+    *) exit 3 ;;
+esac
+exec "$STATE/worker"
+SH
+        chmod 700 "$w/fixture/ssh"
+        rmdir "$w/retry" 2>/dev/null || :
+        PATH="$w/fixture:$PATH" STATE="$w" ./aggregate - keys.csv "$w/input" east west south >"$w/remote" 2>"$w/transport"
+        grep -q 'Retrying shard 2' "$w/transport"
+        cmp "$w/one" "$w/remote"
+        cat "$w/input" | run keys.csv - 3 >"$w/from-stdin"
+        cmp "$w/one" "$w/from-stdin"
+    fi
+    printf 'TYC1' >"$w/truncated"
+    cp keys.csv "$w/keys"
+    echo '1,30' >>"$w/keys"
+    perl -e 'print "TYC1",pack("q<*",1,256,7,0)' >"$w/bad"
+    for bad in truncated bad; do
+        if run keys.csv "$w/$bad" 1 >"$w/partial" 2>"$w/log"; then exit 1; fi
+        [ ! -s "$w/partial" ]
+    done
+    if run "$w/keys" "$w/input" 3 >"$w/partial" 2>"$w/log"; then exit 1; fi
+    [ ! -s "$w/partial" ]
+done
+echo "$((blocks*65536)) rows matched the reference in both modes after shard retry."
+cat "$w/three"

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Keep the optional host outside the compiler and all files private.
+set -eu
+umask 077
+export LC_ALL=C
+cd "$(dirname "$0")/../.."
+d=experimental/accelerators
+w=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-gpu.XXXXXXXX")
+trap 'rm -rf "$w"' EXIT
+trap 'exit 1' HUP INT TERM
+mkdir -p "$w/reference/src"
+printf 'entry = "main"\n' >"$w/reference/Tachyon.toml"
+cp "$d/cpu.ty" "$w/reference/src/main.ty"
+cp experimental/data/src/dense.ty "$w/reference/src/dense.ty"
+./bin/tachyon "$w/reference" --production -o "$w/cpu"
+./bin/tachyon experimental/data --production -o "$w/model"
+node "$d/adapter.mjs" "$w/cpu" "$w/model" "$w/model.tn" "$@"

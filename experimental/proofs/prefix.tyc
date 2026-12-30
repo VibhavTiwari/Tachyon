@@ -1,0 +1,5 @@
+fn prefix(xs: List[Int], n: Int) -> Slice[Int] {
+    requires n >= 0 and n <= xs.len()
+    ensures result.len() == n
+    xs.slice(0, n + 0)
+}

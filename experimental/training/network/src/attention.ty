@@ -1,0 +1,31 @@
+module attention
+
+// exp(-s) via repeated squaring, used only for a bounded two-logit softmax.
+// Keep the weights finite and in [-8,8]. Scores saturate outside [-20,20].
+fn attend(s: Float64) {
+    if s > 20.0 { return 1.0 }
+    if s < -20.0 { return 0.0 }
+    var term = 1.0 - s / 65536.0
+    for i in 0 until 16 { term = term * term }
+    1.0 / (1.0 + term)
+}
+
+/// Score the last position of a two-token sequence. Tokens are 0, 1 or 2.
+pub fn score(w: List[Float64], first: Int, last: Int) -> Float64 {
+    if w.len() != 12 or first < 0 or first > 2 or last < 0 or last > 2 { quit(1) }
+    let x = w.at(first) + w.at(3)
+    let y = w.at(last) + w.at(4)
+    let query = y * w.at(5)
+    let d = query * (x - y) * w.at(6)
+    let alpha = attend(d)
+    let context = (alpha * x + (1.0 - alpha) * y) * w.at(7)
+    let hidden = y + context
+    let gate = hidden * w.at(8) + w.at(9)
+    let residual = hidden + (if gate > 0.0 { gate * w.at(10) } else { 0.0 })
+    residual * w.at(11)
+}
+
+test "equal logits split attention evenly" {
+    assert attend(0.0) == 0.5
+    assert attend(1.0) > 0.7310 and attend(1.0) < 0.7311
+}

@@ -1,0 +1,92 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Batch;
+use IPC::Open3;
+use Fcntl qw(:flock);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+sub timestamp { clock_gettime(CLOCK_MONOTONIC) }
+
+umask 0077;
+my ($bin,$dir,$workers,$target,$drop) = @ARGV;
+die "Usage: drive BINARY RUN_DIR WORKERS STEP [KILL_AT_STEP]\n" unless
+    (@ARGV==4 || @ARGV==5) && $bin =~ m{/} && -x $bin && -d $dir && !-l $dir &&
+    $workers =~ /^[1-6]$/ && $target =~ /^[0-9]{1,5}$/ && (!defined $drop || $drop =~ /^[0-9]{1,5}$/);
+open my $lock, '>>', "$dir/lock" or die "$!\n";
+flock $lock, LOCK_EX | LOCK_NB or die "Trainer already active\n";
+my $id = Batch::identity($bin);
+my $path = "$dir/checkpoint";
+my ($step,$w);
+if (-e $path || -l $path) {
+    ($step,$w) = Batch::load($path,$id);
+} else {
+    $step = 0;
+    $w = Batch::invoke($bin, "0\n");
+    Batch::commit($dir,$id,0,$w);
+}
+die "Checkpoint is newer than requested step\n" if $step > $target;
+my $initial = $step;
+my $elapsed = timestamp();
+my $peak = 0;
+my $retries = 0;
+my @active;
+sub cleanup {
+    for my $p (@active) {
+        next unless $p->[0];
+        kill 9, $p->[0];
+        waitpid($p->[0],0);
+        $p->[0]=0;
+    }
+}
+END { cleanup() }
+$SIG{PIPE}='IGNORE';
+$SIG{INT}=$SIG{TERM}=$SIG{ALRM}=sub { die "Training interrupted\n" };
+while ($step < $target) {
+    alarm 15;
+    @active = ();
+    for my $rank (0..$workers-1) {
+        my $pid = open3(my $in, my $out, '>&STDERR', $bin, '--worker');
+        push @active, [$pid, $in, $out];
+        print $in "1\n$w$rank\n$workers\n" or die "Worker input failed\n";
+    }
+    if (defined($drop) && $step+1 == $drop) {
+        kill 9, $active[-1][0] or die "Failed to inject loss\n";
+        undef $drop;
+    }
+    my ($parts,$rss,$failed) = ('',0,0);
+    for my $p (@active) {
+        my ($pid,$in,$out) = @$p;
+        for (1..14) {
+            my $item = <$out>;
+            if (!defined $item) { $failed=1; last }
+            die "Malformed gradient\n" unless $item =~ /^-?[0-9]{1,19}\n$/;
+            $parts .= $item;
+        }
+        last if $failed;
+        if (open my $sm, '<', "/proc/$pid/smaps_rollup") {
+            while (<$sm>) { $rss += $1 if /^Rss:\s+(\d+)/ }
+        }
+    }
+    $peak = $rss if $rss > $peak;
+    for my $p (@active) {
+        my ($pid,$in,$out) = @$p;
+        print $in "7\n";
+        close $in;
+        if (waitpid($pid,0)!=$pid || $? != 0) { $failed=1 }
+        $p->[0]=0;
+    }
+    if ($failed) {
+        die "Retry budget exhausted\n" if ++$retries > 1;
+        ($step,$w)=Batch::load($path,$id);
+        next;
+    }
+    $w = Batch::invoke($bin, "2\n$w$workers\n$parts");
+    $step++;
+    Batch::commit($dir,$id,$step,$w);
+    alarm 0;
+}
+printf STDERR "workers=%d trained=%d retries=%d seconds=%.4f worker_rss_kib=%s\n",
+    $workers,$step-$initial,$retries,timestamp()-$elapsed,$peak || "unavailable";
+print Batch::invoke($bin, "3\n$w");

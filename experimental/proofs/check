@@ -1,0 +1,35 @@
+#!/usr/bin/env perl
+# Deliberately independent of the proof generator. Check the affine
+# obligations at each vertex of min <= n <= length - strict <= MAX - strict.
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Contract;
+use Math::BigInt;
+@ARGV==2 or die "Usage: tachyon proof-check SOURCE PROOF\n";
+my $p=Contract::parse($ARGV[0]);
+my $proof=Contract::read_small($ARGV[1]);
+my $upper=Math::BigInt->new('9223372036854775807');
+my $lower=-$upper-1;
+my ($x,$d,$start,$delta,$expected)=@$p{qw(min strict a b k)};
+my @points=([$x,$x+$d], [$x,$upper], [$upper-$d,$upper]);
+my (@stop,@length);
+for my $point (@points) {
+    my ($n,$len)=@$point;
+    my $end=$n+$delta;
+    my $size=$n+$expected;
+    $lower<=$_ && $_<=$upper or die "Unproved arithmetic.\n" for ($end,$size);
+    0<=$start && $start<=$end && $end<=$len or die "Unproved bounds.\n";
+    $size==$end-$start or die "Incorrect result length.\n";
+    push @stop,$end;
+    push @length,$size;
+}
+my $rule=$p->{body} eq "xs.slice($start, n + 0)" ? 'add-zero' : 'unchanged';
+$rule ne 'add-zero' || $delta==0 or die "Invalid identity.\n";
+my $checked="slice-proof-v1 $p->{hash}\n".
+    "arithmetic $stop[0] $stop[2] $length[0] $length[2]\n".
+    "bounds $start $length[0] ".($upper-$stop[2])."\n".
+    "postcondition ".($length[0]-$x)."\nrewrite $rule\n";
+$proof eq $checked or die "Proof and source disagree. Check for edits, assumptions or missing steps.\n";
+print "Verified $p->{name} ($rule)\n";

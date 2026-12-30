@@ -1,6 +1,6 @@
 # Tachyon syntax guide
 
-See [type inference](#type-inference) and [parallel work and data](#parallel-work-and-data) for the new examples.
+See [type inference](#type-inference), [parallel work and data](#parallel-work-and-data) and [experimental contracts and services](#experimental-contracts-and-services) for the new examples.
 
 See the [core language rules](language.md), [constants and text](#constants-and-text), [sorting and taking items](#sorting-and-taking-items), [generics and borrows](#generics-borrows-and-closures) and [developer commands](development.md).
 
@@ -2915,3 +2915,50 @@ work=$(mktemp -d)
 ```
 
 The program learns from a small table and tests the weights on rows it did not train on. The last command loads the saved weights and returns a number close to 13. See the [data guide](data.md) for the portable model format, gradient checks and replaying an interactive session.
+
+## Experimental contracts and services
+
+### Check a slice
+
+The `.tyc` experiment accepts a single function with two promises. `requires` describes what the caller must supply. `ensures` describes what the function must return. Use the dedicated commands below for this subset. Ordinary `.ty` source uses the core grammar.
+
+```tyc
+fn prefix(xs: List[Int], n: Int) -> Slice[Int] {
+    requires n >= 0 and n <= xs.len()
+    ensures result.len() == n
+    xs.slice(0, n + 0)
+}
+```
+
+The first `n` elements form a slice of length `n`. The included caller asks for two elements of `[11, 22, 33]`.
+
+```sh
+p=experimental/proofs
+work=$(mktemp -d)
+./bin/tachyon prove "$p/prefix.tyc" "$work/prefix.proof"
+./bin/tachyon proof-check "$p/prefix.tyc" "$work/prefix.proof"
+./bin/tachyon contracts "$p/prefix.tyc" "$p/call.ty" --production --proof "$work/prefix.proof" -o "$work/app"
+"$work/app"
+```
+
+The binary prints the length `2`, then `11` and `22` on separate lines. A failed precondition points to the call. A failed postcondition points to the result. See [proofs](proofs.md) for a false claim, timeouts and the exact grammar.
+
+### Run a parallel join
+
+```sh
+d=experimental/distributed
+work=$(mktemp -d)
+"$d/generate" 4 >"$work/input.tycol"
+./bin/tachyon "$d/worker.ty" --production -o "$work/worker"
+"$d/aggregate" "$work/worker" "$d/keys.csv" "$work/input.tycol" 3
+```
+
+Three workers join rows to a group by key and add the matching amounts. Each group prints once. The [column format and retry rules](distributed.md) explain what happens when a worker fails.
+
+### Try the other experiments
+
+- [Upgrade a counter](live.md) while it serves requests. Request IDs let a client retry an update safely within the documented history.
+- [Train a tiny transformer](training.md), resume from a checkpoint and try a versioned prediction endpoint.
+- [Compare CPU and accelerator results](accelerators.md). An explicit CPU fallback lets you see which device ran the job.
+
+These tools have separate commands and dependencies. None changes the syntax of an ordinary function.

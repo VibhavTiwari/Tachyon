@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+umask 077
+dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+cc=$dir/../../bin/tachyon
+# Unix-domain socket paths have a low, host-specific length limit.
+work=$(mktemp -d /tmp/tachyon-live.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+sed '/^    state +/i\
+    if delta == 9 { return state }
+' "$dir/v2.ty" >"$work/broken.ty"
+sed '/^    if state == -9000000001/i\
+    if state == -9000000001 and delta == 13 { return 0 }
+' "$dir/v2.ty" >"$work/badmigration.ty"
+for mode in --dev --production; do
+    mkdir "$work/$mode"
+    for v in v1 v2 broken badmigration; do
+        source=$dir/$v.ty
+        if [ -f "$work/$v.ty" ]; then source=$work/$v.ty; fi
+        "$cc" "$source" "$mode" -o "$work/$mode/$v"
+    done
+    "$dir/check" "$work/$mode"
+done

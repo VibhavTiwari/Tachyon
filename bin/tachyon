@@ -11,6 +11,8 @@ usage() {
     echo "       tachyon new | fmt | resolve | doc | publish | withdraw | history"
     echo "       tachyon lsp | explain | trace | debug | profile | native-check | native-call | edges"
     echo "       tachyon tasks PROJECT WORKER.ty [--dev | --production]"
+    echo "       tachyon prove SOURCE NEW_PROOF [TIMEOUT_MS] | proof-check SOURCE PROOF"
+    echo "       tachyon contracts SOURCE CALLER [--dev | --production] [--proof PROOF] -o OUTPUT"
     echo "       tachyon --list-targets"
     echo "Build options: --stats, --incremental, --jobs N (1 to 16)"
 }
@@ -22,6 +24,8 @@ targets() {
 case "${1-}" in
     new|fmt|resolve|doc|publish|withdraw|history|lsp|explain|trace|debug|profile|native-check|native-call|edges)
         exec "$root/tools/dev" "$@" ;;
+    prove|contracts) cmd=$1; shift; exec "$root/experimental/proofs/$cmd" "$@" ;;
+    proof-check) shift; exec "$root/experimental/proofs/check" "$@" ;;
     tasks) shift; exec "$root/experimental/tasks/run" "$@" ;;
     --list-targets) targets; exit 0 ;;
     --help|-h) usage; exit 0 ;;

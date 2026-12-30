@@ -102,10 +102,12 @@ Try [parallel workers](docs/tasks.md) and [a small CPU model](docs/data.md) from
 ./bin/tachyon run experimental/data -- group experimental/data/countries.csv <experimental/data/transactions.csv
 ```
 
+The [experimental guide](docs/syntax.md#experimental-contracts-and-services) also covers checked slice contracts, live upgrades, columnar data, transformer training and accelerator experiments. The host adapters use Perl. GPU dispatch additionally requires Node and a compatible WebGPU provider.
+
 ## Development
 
 Run `./bin/tachyon test` to rebuild the compiler and run the [local tests](tests-native/README.md). On an Apple Silicon Mac, run `./tools/setup-mac` once per clone to test commits automatically before pushing.
 
 See the [compiler overview](docs/compiler.md) for the build process, platform support and current limits. [Language proposals](docs/proposals.md) are separate from the supported syntax.
 
-See the [development roadmap](https://github.com/VibhavTiwari/Tachyon/blob/main/docs/Tachyon-Roadmap.xlsx), [P1 results](docs/p1.md), [P2 results](docs/p2.md), [compatibility policy](docs/compatibility.md), [Vulcan benchmarks](docs/vulcan.md), [platform checks](docs/platforms.md) and [release checks](docs/releasing.md).
+See the [development roadmap](https://github.com/VibhavTiwari/Tachyon/blob/main/docs/Tachyon-Roadmap.xlsx), [P1 results](docs/p1.md), [P2 results](docs/p2.md), [P3 results](docs/p3.md), [compatibility policy](docs/compatibility.md), [Vulcan benchmarks](docs/vulcan.md), [platform checks](docs/platforms.md) and [release checks](docs/releasing.md).

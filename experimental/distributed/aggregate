@@ -1,0 +1,146 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use Config;
+use File::Temp qw(tempdir);
+use POSIX qw(_exit);
+use Fcntl qw(:DEFAULT);
+use Time::HiRes qw(time sleep);
+$Config{ivsize}>=8 or die "Use a 64-bit Perl.\n";
+umask 0077;
+my ($app,$lookup,$input,@how)=@ARGV;
+my $fault=(@how && $how[-1] eq '--interrupt') ? pop @how : '';
+my $local=(@how==1 && $how[0]=~/^[13]$/);
+defined $input && ($local || @how==3) or die "Usage: aggregate WORKER KEYS.csv FILE.tycol 1|3|HOST1 HOST2 HOST3 [--interrupt]\n";
+my $jobs=$local?$how[0]:3;
+if (!$local) {
+    my %seen;
+    for my $h (@how) {
+        $h=~/\A[A-Za-z0-9][A-Za-z0-9.-]{0,127}\z/ && !$seen{$h}++ or die "Use three distinct SSH aliases.\n";
+    }
+    !$fault or die "Interrupt injection is local only.\n";
+}
+my $dir=tempdir('tachyon-columns-XXXXXXXX',TMPDIR=>1,CLEANUP=>1);
+sub read_bytes {
+    my ($file,$size)=@_;
+    my $s='';
+    while (length($s)<$size) {
+        read($file,my $part,$size-length($s)) or die "Truncated input.\n";
+        $s.=$part;
+    }
+    return $s;
+}
+sub end_of_file {
+    my ($f)=@_;
+    my $n=read($f,my $byte,1);
+    defined($n) && !$n or die "Trailing data or read failure.\n";
+}
+open my $keys,'<:raw',$lookup or die "Cannot open the lookup.\n";
+-f $keys && -s $keys <= 4096 or die "Expected a small key,group CSV file.\n";
+my @groups=(-1)x256;
+my $heading=<$keys>;
+defined($heading) && $heading eq "key,group\n" or die "Missing key,group header.\n";
+while (<$keys>) {
+    /\A([0-9]{1,3}),([0-9]{1,3})\n?\z/ && $1<256 && $2<256 && $groups[$1]==-1 or die "Invalid or repeated key.\n";
+    $groups[$1]=$2;
+}
+close $keys or die "$!\n";
+my $src;
+if ($input eq '-') {
+    open $src,'<&',\*STDIN or die "$!\n";
+} else {
+    open $src,'<:raw',$input or die "Cannot open the column file.\n";
+    -f $src or die "Use a regular file.\n";
+}
+read_bytes($src,4) eq 'TYC1' or die "Expected a TYC1 column file.\n";
+my (@shards,@rows);
+for my $i (0..$jobs-1) {
+    open my $writer,'>:raw',"$dir/$i.in" or die "$!\n";
+    print $writer pack('q<*',@groups) or die "Spill failed.\n";
+    push @shards,$writer;
+    push @rows,0;
+}
+my ($blocks,$count)=(0,0);
+while (1) {
+    my $header=read_bytes($src,8);
+    my $n=unpack('q<',$header);
+    last unless $n;
+    $n>0 && $n<=65536 && $count+$n<=1_000_000_000 or die "Invalid block length.\n";
+    my $i=$blocks++ % $jobs;
+    my $payload=read_bytes($src,16*$n);
+    print {$shards[$i]} $header,$payload or die "Spill failed.\n";
+    $count+=$n;
+    $rows[$i]+=$n;
+}
+end_of_file($src);
+close $src or die "$!\n";
+for my $fh (@shards) {
+    print $fh pack('q<',0) or die "Spill failed.\n";
+    close $fh or die "Incomplete spill.\n";
+}
+# Workers only read immutable shards. No attempt contributes until its
+# full reply and exit status have passed validation.
+my (%pending,@attempts,@sums,@counts);
+my $owner=$$;
+END {
+    if ($owner && $$==$owner) {
+        kill 'KILL',keys %pending if keys %pending;
+        waitpid($_,0) for keys %pending;
+    }
+}
+$SIG{INT}=$SIG{TERM}=$SIG{HUP}=sub { die "Job cancelled.\n" };
+sub launch {
+    my ($i)=@_;
+    my $attempt=++$attempts[$i];
+    my $pid=fork();
+    defined $pid or die "Cannot start worker.\n";
+    if (!$pid) {
+        $SIG{INT}=$SIG{TERM}=$SIG{HUP}='DEFAULT';
+        open STDIN,'<:raw',"$dir/$i.in" or _exit(126);
+        open STDOUT,'>:raw',"$dir/$i.$attempt.out" or _exit(126);
+        if ($local && $fault && $i==$jobs-1 && $attempt==1) {
+            # A test-only worker exits during its first nonempty block.
+            exec {$app} $app,'--interrupt' or _exit(126);
+        }
+        if ($local) { exec {$app} $app or _exit(126) }
+        exec 'ssh','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes',
+            '-o','ConnectTimeout=5','-o','ForwardAgent=no','-o','ClearAllForwardings=yes',
+            $how[$i],'tachyon-column-worker' or _exit(126);
+    }
+    $pending{$pid}=[$i,$attempt,time()+120];
+}
+launch($_) for 0..$jobs-1;
+while (keys %pending) {
+    my $pid=waitpid(-1,POSIX::WNOHANG());
+    if ($pid==0) {
+        for my $child (keys %pending) {
+            if (time()>$pending{$child}[2]) { kill 'KILL',$child }
+        }
+        sleep 0.005;
+        next;
+    }
+    $pid>0 or die "Lost worker status.\n";
+    my $status=$?;
+    my ($i,$attempt)=@{delete $pending{$pid}};
+    if ($status!=0) {
+        $attempt==1 or die "Shard $i failed twice.\n";
+        warn "Retrying shard $i\n";
+        launch($i);
+        next;
+    }
+    open my $result,'<:raw',"$dir/$i.$attempt.out" or die "$!\n";
+    my @data=unpack('q<*',read_bytes($result,4104));
+    end_of_file($result);
+    close $result or die "$!\n";
+    $data[512]==$rows[$i] or die "Incomplete shard $i.\n";
+    my $matched=0;
+    for my $g (0..255) {
+        my ($n,$amount)=@data[$g,256+$g];
+        $n>=0 && $n<=$rows[$i]-$matched && abs($amount)<=$n*1000000 or die "Invalid total.\n";
+        $matched+=$n;
+        $counts[$g]+=$n;
+        $sums[$g]+=$amount;
+    }
+}
+print "group,count,total\n";
+for my $g (0..255) { print "$g,$counts[$g],$sums[$g]\n" if $counts[$g] }

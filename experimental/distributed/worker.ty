@@ -1,0 +1,50 @@
+// The first 256 words map keys to groups. The next 512 are counts
+// and sums, followed by one size word and two columns of a single block.
+const HEADER = 768
+const DATA = 769
+const LIMIT = 65536
+
+fn exact(start, count) {
+    var done = 0
+    while done < count {
+        let n = readin(start+done, count-done)
+        if n <= 0 { quit(1) }
+        done = done+n
+    }
+}
+
+fn main() {
+    workspace(DATA + LIMIT*2)
+    exact(0, 2048)
+    for i in 0 until 256 {
+        if mem(i) < -1 or mem(i) > 255 { quit(1) }
+    }
+    let interrupt = match arg(0) {
+        Ok(s) => s == "--interrupt"
+        Err(_) => false
+    }
+    var rows = 0
+    while true {
+        exact(HEADER*8, 8)
+        let n = mem(HEADER)
+        if n == 0 { break }
+        if n < 0 or n > LIMIT or rows+n > 1000000000 { quit(1) }
+        exact(DATA*8, n*16)
+        for i in 0 until n {
+            let key = mem(DATA+i)
+            let amount = mem(DATA+n+i)
+            if key < 0 or key > 255 or amount < -1000000 or amount > 1000000 { quit(1) }
+            let group = mem(key)
+            if group >= 0 {
+                poke(256+group,mem(256+group)+1)
+                poke(512+group,mem(512+group)+amount)
+            }
+        }
+        if interrupt { quit(77) }
+        rows = rows+n
+    }
+    if readin(HEADER*8, 1) != 0 { quit(1) }
+    poke(HEADER, rows)
+    send(256*8, 513*8)
+    quit(0)
+}

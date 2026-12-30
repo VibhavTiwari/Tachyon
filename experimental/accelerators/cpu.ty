@@ -1,0 +1,129 @@
+module main
+from dense import initial
+from dense import step_sgd
+type Dual { value: Float64, tangent: Float64 }
+
+// Native reference for the optional device adapter. The wire format
+// uses whole thousandths to preserve exactly the same input on each path.
+fn limited(lo: Int, hi: Int) {
+    let v = input[Int]()
+    if v < lo or v > hi { quit(1) }
+    v
+}
+
+fn read_matrix(rows: Int, cols: Int) {
+    var cells: List[Float32] = []
+    for i in 0 until rows * cols {
+        cells = cells.push(Float32(Float64(limited(-1000000, 1000000)) / 1000.0))
+    }
+    cells.reshape(rows, cols)
+}
+
+fn matrix(op: String) {
+    let rows = limited(1, 64)
+    let cols = limited(1, 64)
+    let a = read_matrix(rows, cols)
+    if op == "matmul" {
+        let b = read_matrix(cols, limited(1, 64))
+        for x in a.matmul(b).flatten() { print(x) }
+    } else if op == "relu" {
+        for x in a.flatten() { print(if x > 0.0 { x } else { Float32(0) }) }
+    } else if op == "transpose" {
+        for x in a.transpose().flatten() { print(x) }
+    } else { quit(1) }
+    0
+}
+
+fn half(v: Float32) -> Float32 { Float32(Float16(v)) }
+fn activate(v: Float32) -> Float32 {
+    if v > 0.0 { half(v) } else { Float32(0) }
+}
+
+// Reuse the original CPU model for each epoch. Its unquantised trajectory
+// is separate from the final portable model emitted by the P2 trainer.
+fn full_curve() {
+    var data: List[Float64] = []
+    for i in 0 until 121 {
+        data = data.push(Float64(limited(-10,10)) / 10.0)
+        data = data.push(Float64(limited(-10,10)) / 10.0)
+        data = data.push(Float64(limited(-50,50)) / 10.0)
+    }
+    var w = initial(42)
+    for epoch in 0 until 10 {
+        for i in 0 until 121 {
+            if i % 5 == 0 { continue }
+            w = step_sgd(w, data.at(3*i), data.at(3*i+1), data.at(3*i+2), 0.03)
+        }
+        for value in w { print(value) }
+    }
+    0
+}
+
+fn mixed() {
+    let initial_scale = limited(1, 1048576)
+    var scale = Float32(initial_scale)
+    var data: List[Float32] = []
+    for i in 0 until 121 {
+        data = data.push(half(Float32(limited(-10,10)) / Float32(10)))
+        data = data.push(half(Float32(limited(-10,10)) / Float32(10)))
+        data = data.push(half(Float32(limited(-50,50)) / Float32(10)))
+    }
+    var state = 42
+    var w: List[Float32] = []
+    for j in 0 until 6 {
+        state = (state * 1664525 + 1013904223) % 4294967296
+        w = w.push(Float32(250 + (state / 256) % 500) / Float32(1000))
+    }
+    var retries = 0
+    var updates = 0
+    for epoch in 0 until 10 {
+        for i in 0 until 121 {
+            if i % 5 == 0 { continue }
+            let x = data.at(3*i)
+            let y = data.at(3*i+1)
+            let target = data.at(3*i+2)
+            let u = activate(x*half(w.at(0)) + y*half(w.at(1)))
+            let v = activate(x*half(w.at(2)) + y*half(w.at(3)))
+            let p = half(w.at(4))
+            let q = half(w.at(5))
+            let error = Float32(2) * (u*p + v*q - target)
+            let du = if u > 0.0 { error*p } else { Float32(0) }
+            let dv = if v > 0.0 { error*q } else { Float32(0) }
+            let g = [du*x,du*y,dv*x,dv*y,error*u,error*v]
+            // Check all gradients before writing any parameter. Retry
+            // the same example on overflow, all the way down to scale 1.
+            while true {
+                var fits = true
+                for value in g {
+                    let scaled = value*scale
+                    if scaled > 65504.0 or scaled < -65504.0 { fits = false }
+                }
+                if fits { break }
+                if scale <= 1.0 { quit(1) }
+                scale = scale / Float32(2)
+                if scale < 1.0 { scale = Float32(1) }
+                retries = retries + 1
+            }
+            for j in 0 until 6 {
+                let delta = Float32(0.03) * (half(g.at(j)*scale) / scale)
+                let value = w.at(j) - delta
+                if value < -1000.0 or value > 1000.0 { quit(1) }
+                w = w.update(j, value)
+            }
+            updates = updates + 1
+        }
+        for value in w { print(value) }
+    }
+    print(retries)
+    print(Int(scale))
+    print(updates)
+    0
+}
+
+fn main() {
+    let op = input()
+    if op == "train" { mixed() }
+    else if op == "curve" { full_curve() }
+    else { matrix(op) }
+    quit(0)
+}

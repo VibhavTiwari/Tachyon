@@ -1,0 +1,47 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Contract;
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+use Fcntl qw(:DEFAULT);
+
+my ($src,$out,$timeout)=@ARGV;
+(@ARGV==2 || @ARGV==3 && $timeout=~/^(?:0|[1-9][0-9]{0,5})$/)
+    or die "Usage: tachyon prove SOURCE NEW_PROOF [TIMEOUT_MS]\n";
+my $deadline=clock_gettime(CLOCK_MONOTONIC)+($timeout//1000)/1000;
+my $p=Contract::parse($src);
+my ($min,$s,$a,$b,$k)=@$p{qw(min strict a b k)};
+my $max=Math::BigInt->new('9223372036854775807');
+my $hi=$max-$s;
+my ($lo_end,$hi_end)=($min+$b,$hi+$b);
+my $unknown=0;
+my $false=0;
+my $steps="slice-proof-v1 $p->{hash}\n";
+sub claim {
+    my ($what,$ok,$witness,$lemma)=@_;
+    if (clock_gettime(CLOCK_MONOTONIC)>=$deadline || !defined $ok) {
+        print "$what unknown\n";
+        $unknown=1;
+    } elsif (!$ok) {
+        print "$what refuted ($witness)\n";
+        $false=1;
+    } else {
+        print "$what proved\n";
+        $steps.="$what $lemma\n";
+    }
+}
+my $bad_low=$lo_end < -$max-1 || $min+$k < -$max-1;
+my $safe=!$bad_low && $hi_end<=$max && $hi+$k<=$max;
+my $first="n=$min length=".($min+$s);
+claim('arithmetic',$safe,$bad_low?$first:"n=$hi length=$max","$lo_end $hi_end ".($min+$k)." ".($hi+$k));
+my $bounds=$a<=$lo_end && $b<=$s;
+claim('bounds',$safe ? $bounds : undef,$first,"$a ".($lo_end-$a)." ".($s-$b));
+claim('postcondition',$safe && $bounds ? $b-$a==$k : undef,$first,"".($b-$a));
+exit 1 if $false;
+exit 2 if $unknown;
+$steps.="rewrite ".($p->{body}=~/n \+ 0\)$/ ? 'add-zero' : 'unchanged')."\n";
+sysopen(my $f,$out,O_WRONLY|O_CREAT|O_EXCL,0600) or die "Choose a new proof path. $!\n";
+print $f $steps or die "Cannot write proof.\n";
+close $f or die "Cannot finish proof.\n";

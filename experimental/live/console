@@ -1,0 +1,34 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../tasks",$FindBin::Bin;
+use Live;
+
+my ($state,$path)=@ARGV;
+my %images;
+for my $v (1,2) {
+    my $file="$path/v$v";
+    open my $f,'<',$file or die "Read image: $!\n";
+    $images{"v$v"}=[$file,Digest::SHA->new(256)->addfile($f)->hexdigest,$v];
+}
+my $node=Live->new($state,\%images);
+$|=1;
+my $failed=0;
+while (my $line=<STDIN>) {
+    chomp $line;
+    my $answer=eval {
+        if ($line eq 'upgrade') { $node->stage('v2') }
+        elsif ($line eq 'rollback') { $node->stage('v1') }
+        elsif ($line eq 'snapshot') { $node->{log}->snapshot; 'saved' }
+        elsif ($line eq 'stats') { $node->stats }
+        else { $node->apply($line) }
+    };
+    if ($@) {
+        die $@ if $node->{log}{uncertain};
+        warn $@;
+        $failed=1;
+    } else { print "$answer\n" }
+}
+undef $node;
+exit $failed;

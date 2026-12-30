@@ -1,0 +1,12 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+@ARGV==1 && $ARGV[0]=~/\A(?:[1-9][0-9]{0,3}|10000)\z/ or die "Usage: generate BLOCKS >sample.tycol\n";
+-t STDOUT and die "Redirect the binary output to a file.\n";
+binmode STDOUT;
+# Groups 10 and 20. Key 9 never joins. The output includes refunds.
+my $block=pack('q<',65536).(pack('q<*',1,2,3,9) x 16384).(pack('q<*',7,-2,11,500) x 16384);
+print 'TYC1' or die "$!\n";
+for (1..$ARGV[0]) { print $block or die "$!\n" }
+print pack('q<',0) or die "$!\n";
+close STDOUT or die "$!\n";

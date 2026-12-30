@@ -1,0 +1,71 @@
+module main
+from attention import score
+from learn import start
+from learn import gradient
+from learn import validation
+
+fn weights() {
+    var w: List[Float64] = []
+    for i in 0 until 12 {
+        let v = input[Int]()
+        if v < -8000000 or v > 8000000 { quit(1) }
+        w = w.push(Float64(v) / 1000000.0)
+    }
+    w
+}
+fn emit(w: List[Float64]) {
+    for item in w {
+        if not (item >= -8.0 and item <= 8.0) { quit(1) }
+        print(Int(item * 1000000.0))
+    }
+    0
+}
+fn task(w: List[Float64], rank: Int, workers: Int) {
+    if workers < 1 or workers > 6 or rank < 0 or rank >= workers { quit(1) }
+    var n = 0
+    var g = [0,0,0,0,0,0,0,0,0,0,0,0]
+    for id in rank until 6 step workers {
+        let a = id / 2
+        let b = (a + 1 + id % 2) % 3
+        for k in 0 until 12 {
+            g = g.update(k, g.at(k) + gradient(w, a, b, k))
+        }
+        n = n + 1
+    }
+    print(rank)
+    print(n)
+    for x in g { print(x) }
+    0
+}
+fn reduce(w: List[Float64], workers: Int) {
+    if workers < 1 or workers > 6 { quit(1) }
+    var g = [0,0,0,0,0,0,0,0,0,0,0,0]
+    for rank in 0 until workers {
+        if input[Int]() != rank or input[Int]() != (5 - rank) / workers + 1 { quit(1) }
+        for k in 0 until 12 { g = g.update(k, g.at(k) + input[Int]()) }
+    }
+    var next: List[Float64] = []
+    for k in 0 until 12 {
+        next = next.push(w.at(k) - 0.05 * Float64(g.at(k)) / 6000000.0)
+    }
+    emit(next)
+}
+fn main() {
+    let op = input[Int]()
+    if op == 0 { emit(start()); quit(0) }
+    let w = weights()
+    if op == 1 { task(w, input[Int](), input[Int]()); if input[Int]() != 7 { quit(1) }; quit(0) }
+    if op == 2 { reduce(w, input[Int]()); quit(0) }
+    if op == 3 {
+        print(validation(w))
+        for a in 0 until 3 {
+            for b in 0 until 3 { print(score(w, a, b)) }
+        }
+        quit(0)
+    }
+    if op == 4 { print(score(w, input[Int](), input[Int]())); quit(0) }
+    quit(1)
+}
+test "a token embedding participates in learning" {
+    assert gradient(start(), 0, 1, 0) != 0
+}

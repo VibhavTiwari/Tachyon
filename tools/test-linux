@@ -35,4 +35,9 @@ echo "Native test host: $(uname -srm)"
 ./experimental/tasks/test
 echo 'Actor and worker integration passed.'
 ./experimental/data/test
+./experimental/proofs/test
+./experimental/distributed/test
+./experimental/training/test
+./experimental/live/test
+./experimental/accelerators/test
 ./tests-native/package

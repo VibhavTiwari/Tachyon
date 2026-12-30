@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+umask 077
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || { echo 'Usage: run STATE_DIRECTORY [--dev|--production]' >&2; exit 2; }
+dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+mode=${2:---dev}
+case "$mode" in --dev|--production) ;; *) exit 2 ;; esac
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-live.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+if [ ! -d "$1" ]; then mkdir "$1"; fi
+for version in v1 v2; do
+    "$dir/../../bin/tachyon" "$dir/$version.ty" "$mode" -o "$work/$version"
+done
+"$dir/console" "$1" "$work"

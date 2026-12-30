@@ -1,0 +1,73 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")"
+ty=$(CDPATH= cd ../.. && pwd -P)/bin/tachyon
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-proof.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT TERM HUP
+cp prefix.tyc prefix.proof call.ty "$work"
+cd "$work"
+reject() {
+    if "$@" >out 2>err; then echo "Unexpected success for $*" >&2; exit 1; fi
+}
+"$ty" prove prefix.tyc valid
+cmp valid prefix.proof
+"$ty" proof-check prefix.tyc valid
+for change in '2s/0 9/1 9/' '3d' 's/add-zero/unchanged/'; do
+    sed "$change" valid >bad
+    reject "$ty" proof-check prefix.tyc bad
+done
+{ cat valid; echo "assume no-overflow"; } >bad
+reject "$ty" proof-check prefix.tyc bad
+rc=0
+"$ty" prove prefix.tyc timed 0 >out || rc=$?
+[ "$rc" = 2 ] && [ ! -e timed ] && [ "$(grep -c unknown out)" = 3 ] || exit 1
+sed 's/n + 0/n + 1/' prefix.tyc >overflow.tyc
+reject "$ty" prove overflow.tyc bad1
+grep -q 'arithmetic refuted' out
+sed 's/n + 0/n - 1/' prefix.tyc >unsafe.tyc
+reject "$ty" prove unsafe.tyc bad2
+grep -q 'bounds refuted (n=0 length=0)' out
+sed 's/== n/== n - 1/' prefix.tyc >false.tyc
+reject "$ty" prove false.tyc bad3
+grep -q 'postcondition refuted' out
+sed 's/slice(0/slice(1/;s/>= 0/>= 1/;s/== n/== n - 1/' prefix.tyc >tail.tyc
+"$ty" prove tail.tyc tailproof
+"$ty" proof-check tail.tyc tailproof
+sed 's/n + 0/n + 1/;s/<= xs/< xs/;s/== n/== n + 1/' prefix.tyc >plus.tyc
+"$ty" prove plus.tyc plusproof
+"$ty" proof-check plus.tyc plusproof
+sed 's/n + 0/n/' prefix.tyc >edit.tyc
+reject "$ty" proof-check edit.tyc valid
+reject "$ty" contracts edit.tyc call.ty --proof valid -o stale
+[ ! -e stale ]
+sed 's/xs.slice(0, n + 0)/print(n)/' prefix.tyc >effect.tyc
+reject "$ty" prove effect.tyc unsafe
+grep -q 'effect.tyc:4' err
+sed 's/, 2)/, 4)/' call.ty >pre.ty
+sed 's/, 2)/, 0)/' call.ty >empty.ty
+for mode in --dev --production; do
+    "$ty" contracts prefix.tyc call.ty "$mode" --proof valid -o app >log
+    if [ "$mode" = --production ]; then grep -q 'Applied checked' log; fi
+    printf '2\n11\n22\n' >expected
+    ./app >actual
+    cmp expected actual
+    "$ty" contracts prefix.tyc call.ty "$mode" -o plain
+    ./plain >actual
+    cmp expected actual
+    "$ty" contracts prefix.tyc pre.ty "$mode" --proof valid -o app
+    reject ./app
+    grep -q '^pre.ty:2: prefix requires' out
+    "$ty" contracts false.tyc call.ty "$mode" -o app
+    reject ./app
+    grep -q '^false.tyc:4: prefix returned' out
+    "$ty" contracts unsafe.tyc empty.ty "$mode" -o app
+    reject ./app
+    grep -q 'out of bounds' err
+    "$ty" contracts plus.tyc call.ty "$mode" --proof plusproof -o app
+    ./app >actual
+    printf '3\n11\n22\n33\n' >expected
+    cmp expected actual
+done
+echo 'Contract guards, proof replay, counterexamples and the checked rewrite passed.'

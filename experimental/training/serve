@@ -1,0 +1,150 @@
+#!/usr/bin/env perl
+# Single-threaded loopback service. The owner controls the private run directory.
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::Bin;
+use Batch;
+use IO::Socket::INET;
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+sub timestamp { clock_gettime(CLOCK_MONOTONIC) }
+use File::Temp qw(tempfile);
+
+my ($bin,$dir,$port) = @ARGV;
+die "Usage: serve BINARY PRIVATE_DIR PORT|--probe\n" unless @ARGV==3 && -x $bin &&
+    $bin =~ m{/} && -d $dir && !-l $dir && ($port eq '--probe' || $port =~ /^[0-9]{1,5}$/ && $port <= 65535);
+my $probe = $port eq '--probe';
+my $id = Batch::identity($bin);
+my $listener = IO::Socket::INET->new(LocalAddr=>'127.0.0.1',LocalPort=>$probe ? 0 : $port,
+    Listen=>8,Proto=>'tcp') or die "Cannot listen on loopback\n";
+my $local = $listener->sockport;
+my ($live,$active) = ('v1', (Batch::load("$dir/v1/checkpoint",$id))[1]);
+my ($previous,$monitor);
+my $newest=1;
+my %approved = ($live=>$active);
+$|=1;
+$SIG{PIPE}='IGNORE';
+print "Listening on 127.0.0.1:$local\n";
+
+# A failed shadow run drops the candidate before a user can see a bad score.
+sub promote {
+    my ($version,$limit) = @_;
+    die "Version already published\n" if substr($version,1)<=$newest;
+    my ($step,$candidate) = Batch::load("$dir/$version/checkpoint",$id);
+    my $start = timestamp();
+    my $report = Batch::invoke($bin,"3\n$candidate");
+    my $us = int((timestamp()-$start)*1000000);
+    my ($mse,@predictions) = split /\n/, $report;
+    die "Accuracy gate rejected $version\n" unless @predictions == 9 &&
+        $mse =~ /^-?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?$/ && $mse <= 0.10;
+    die "Latency gate rejected $version\n" if $us > $limit;
+    $newest=substr($version,1);
+    $monitor=$limit;
+    $previous=$live;
+    ($live,$active)=($version,$candidate);
+    $approved{$version}=$candidate;
+    delete $approved{$_} for grep { $_ ne $previous && $_ ne $live } keys %approved;
+    print "Promoted $live at step $step, validation MSE $mse, ${us}us\n";
+}
+sub changes {
+    my $path = "$dir/change";
+    return unless -f $path && !-l $path;
+    rename $path,"$dir/current" or return;
+    open my $change, '<', "$dir/current" or return;
+    my $line = '';
+    read $change,$line,64;
+    unlink "$dir/current";
+    if ($line eq "rollback\n" && defined $previous) {
+        ($live,$previous)=($previous,$live);
+        $active=$approved{$live};
+        undef $monitor;
+        print "Rolled back to $live\n";
+    } elsif ($line =~ /\Awatch ([1-9][0-9]{0,7})\n\z/ && defined $previous) {
+        $monitor=$1;
+    } elsif ($line =~ /\A(v[1-9][0-9]{0,5}) ([1-9][0-9]{0,7})\n\z/) {
+        eval { promote($1,$2); 1 } or print "Kept $live. $@";
+    } else { print "Ignored invalid upgrade request\n" }
+}
+sub respond {
+    my ($sock,$code,$body) = @_;
+    my $n=length $body;
+    print $sock "HTTP/1.0 $code\r\nContent-Type: text/plain\r\nContent-Length: $n\r\nConnection: close\r\n\r\n$body";
+}
+sub request {
+    my ($sock) = @_;
+    my $header = '';
+    while (length($header) < 2048 && index($header,"\r\n\r\n") < 0) {
+        my $n = sysread($sock,my $chunk,256);
+        return unless $n;
+        $header .= $chunk;
+    }
+    if ($header !~ m{\AGET /(live|v[1-9][0-9]{0,5})/score/([012])/([012]) HTTP/1\.[01]\r\n} ||
+        index($header,"\r\n\r\n") < 0) {
+        respond($sock,'400 Bad Request',"Expected two token IDs.\n"); return;
+    }
+    my ($v,$a,$b) = ($1,$2,$3);
+    my $current=$v eq 'live';
+    $v=$live if $current;
+    if (!exists $approved{$v}) { respond($sock,'404 Not Found',"Version unavailable.\n"); return }
+    my $started=timestamp();
+    my $result=Batch::invoke($bin,"4\n$approved{$v}$a\n$b\n");
+    if ($current && defined $previous && defined $monitor && (timestamp()-$started)*1000000 > $monitor) {
+        delete $approved{$live};
+        $live=$previous;
+        undef $previous;
+        undef $monitor;
+        $active=$approved{$live};
+        print "Latency exceeded. Restored $live\n";
+        $v=$live;
+        $result=Batch::invoke($bin,"4\n$approved{$v}$a\n$b\n");
+    }
+    respond($sock,'200 OK',"$v $result");
+}
+
+# Exercise the actual TCP endpoint and owner-only change path.
+sub probe {
+    local $SIG{ALRM} = sub {die "Probe timed out\n"};
+    alarm 12;
+    for my $trial (['live','v1'],['live','v2','v2 2000000'],['v1','v1'],
+        ['live','v2','v3 2000000'],['live','v2','v4 1'],['live','v1','rollback'],['live','v2','rollback'],['live','v1','watch 1']) {
+        my ($route,$expected,$change)=@$trial;
+        if ($change) {
+            my ($f,$tmp)=tempfile('change.XXXXXXXX',DIR=>$dir);
+            print $f "$change\n";
+            close $f or die "$!\n";
+            rename $tmp,"$dir/change" or die "$!\n";
+        }
+        my $c=IO::Socket::INET->new(PeerAddr=>'127.0.0.1',PeerPort=>$local,Proto=>'tcp') or die "$!\n";
+        print $c "GET /$route/score/0/1 HTTP/1.0\r\n\r\n";
+        local $/;
+        my $response=<$c>;
+        my ($step,$w)=Batch::load("$dir/$expected/checkpoint",$id);
+        my $prediction=Batch::invoke($bin,"4\n${w}0\n1\n");
+        die "Incorrect version or score\n" unless $response =~ /\r\n\r\n\Q$expected $prediction\E\z/;
+    }
+    exit 0;
+}
+my $child;
+if ($probe) {
+    $child=fork();
+    die "Cannot start probe\n" unless defined $child;
+    if (!$child) { close $listener; probe() }
+    alarm 18;
+}
+my $served=0;
+while (!$probe || $served<8) {
+    my $sock=$listener->accept() or next;
+    changes();
+    $SIG{ALRM}=sub { die "Request timeout\n" };
+    alarm 3;
+    eval { request($sock) };
+    alarm 0;
+    close $sock;
+    $served++;
+    if ($probe) { $SIG{ALRM}='DEFAULT'; alarm 18 }
+}
+if ($probe) {
+    waitpid($child,0)==$child && $?==0 or die "The live probe failed\n";
+    alarm 0;
+    print "Upgrade, accuracy, latency and rollback probes passed.\n";
+}

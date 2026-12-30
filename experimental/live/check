@@ -1,0 +1,143 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../tasks",$FindBin::Bin;
+use Cluster;
+use Test::More;
+use POSIX qw(_exit);
+
+my ($dir)=@ARGV;
+my %images;
+for my $name (qw(v1 v2 broken badmigration)) {
+    my $file="$dir/$name";
+    open my $f,'<',$file or die "Cannot read $file.\n";
+    $images{$name}=[$file,Digest::SHA->new(256)->addfile($f)->hexdigest,$name eq 'v1'?1:2];
+}
+my $state="$dir/state";
+mkdir($state,0700) or die "Private directory: $!\n";
+my $log=Events->new($state);
+$log->commit($log->next_row(1,7));
+$log->snapshot;
+$log->commit($log->next_row(2,3));
+eval { Events->new($state) };
+like($@,qr/in use/,'Prevent simultaneous writers');
+undef $log;
+my $pid=fork();
+die "Cannot start test writer.\n" unless defined $pid;
+if (!$pid) {
+    my $writer=Events->new($state);
+    $writer->commit($writer->next_row(3,100),sub { kill 'KILL',$$ });
+    _exit(1);
+}
+waitpid($pid,0);
+is($?&127,9,'Writer killed after a partial, synced record');
+$log=Events->new($state);
+is($log->{state},10,'Recover committed snapshot and subsequent event');
+is($log->count,2,'No partial row survived');
+undef $log;
+open my $edit,'+<',"$state/log" or die "Cannot edit fixture.\n";
+print $edit '9';
+close $edit;
+eval { Events->new($state) };
+like($@,qr/Corrupt/,'Reject modified record');
+open $edit,'+<',"$state/log" or die "Cannot edit fixture.\n";
+print $edit '1';
+close $edit;
+open $edit,'<',"$state/log" or die "Cannot read fixture.\n";
+my $prefix=<$edit>;
+close $edit;
+truncate("$state/log",length($prefix)) or die "Cannot truncate fixture.\n";
+eval { Events->new($state) };
+like($@,qr/Missing or altered/,'Reject missing committed tail');
+
+my $data="$dir/actor";
+mkdir($data,0700) or die "Private directory: $!\n";
+my $live=Live->new($data,\%images);
+$images{forged}=[$images{v1}[0],('0'x64),1];
+$images{wrong}=[$images{v1}[0],$images{v1}[1],2];
+eval { $live->stage('forged') };
+like($@,qr/digest/,'Digest checked before launching a module');
+eval { $live->stage('wrong') };
+like($@,qr/interface/,'Reject an incompatible module');
+is($live->submit('v1 100 13'),100,'Accept the first message');
+is($live->begin,'v1','Old frame entered');
+my $old=$live->{module}{pool}{actors}{0}{pid};
+is($live->stage('v2'),'staged','Replacement waits for the boundary');
+ok(kill(0,$old),'The old worker remains alive');
+is($live->submit('v2 101 add 4'),101,'Arrivals wait during an upgrade');
+is($live->finish,13,'Old message committed once');
+is($live->{module}{encoded},27,'Migrated state stores twice the counter plus one');
+is($live->apply('v1 101 4'),17,'Retry of an accepted item executes once');
+is($live->apply('v2 100 add 13'),13,'Historical reply survives schema change');
+is($live->stage('v1'),'v1','Explicit rollback');
+is($live->apply('v1 102 -4'),13,'Restore old representation');
+$live->submit('v1 103 0');
+$live->begin;
+$live->stage('badmigration');
+$live->submit('v1 104 4');
+eval { $live->finish };
+like($@,qr/Migration failed/,'Reject invalid migration');
+is($live->apply('v1 103 0'),13,'Committed result survives a rejected upgrade');
+is($live->apply('v1 104 4'),17,'Next queued item survives rollback');
+is($live->{log}->count,5,'Five distinct committed IDs');
+eval { $live->apply('v1 105 1000000000') };
+like($@,qr/signed counter/,'Reject out-of-range projected state before admission');
+undef $live;
+$live=Live->new($data,\%images);
+is($live->apply('v2 104 add 4'),17,'Deduplicate across restarts');
+for my $id (201..264) { $live->submit("v1 $id 1") }
+eval { $live->submit('v1 265 1') };
+like($@,qr/Queue full/,'Reject excess queued work before admission');
+is($live->submit('v1 264 1'),264,'Accept a retry even at capacity');
+is($live->apply('v1 264 1'),81,'Drain accepted work in order');
+undef $live;
+my $cluster=Cluster->new($dir,\%images);
+is($cluster->rpc(0,'v1 5 4'),4,'Primary accepts an increment');
+$cluster->reconcile($_) for 1,2;
+$cluster->disconnect(2);
+eval { $cluster->rpc(2,'stats') };
+like($@,qr/disconnected/,'One isolated replica');
+is($cluster->rpc(0,'v2 2 add 7'),11,'Primary accepts a reordered ID during partition');
+is($cluster->rpc(0,'v2 5 add 4'),4,'Duplicate returns the original reply');
+eval { $cluster->rpc(0,'v1 5 8') };
+like($@,qr/Conflicting/,'Conflicting retry rejected');
+eval { $cluster->rpc(0,'v3 8 add 4') };
+like($@,qr/Use v1/,'Unknown schema rejected');
+eval { $cluster->rpc(1,'v1 42 10') };
+like($@,qr/require the primary/,'Follower cannot accept independent writes');
+$cluster->reconcile(1);
+$cluster->connect_node(2);
+like($cluster->rpc(2,'stats'),qr/^v1 1 /,'Isolated follower stayed behind');
+like($cluster->reconcile(2),qr/^v1 2 /,'Recover missed events');
+like($cluster->reconcile(2),qr/^v1 2 /,'Second reconciliation leaves two events');
+my @mixed;
+my ($status,$traces,$error)=$cluster->rollout('broken',sub {
+    my ($c,$i)=@_;
+    push @mixed,join(',',map { (split ' ',$c->rpc($_,'stats'))[0] } 0..2);
+    $c->rpc(0,$i==1?'v1 10 2':'v2 11 add 9');
+},5000000);
+is($status,'reverted','Bad rollout was stopped');
+like($error,qr/health check/,'Frame mismatch trips health gate');
+is($mixed[0],'v1,broken,v1','Healthy and candidate code live together');
+is(scalar @mixed,2,'Failure stops promotion to primary');
+like(join(' ',@$traces),qr/peak=1 p99_us=\d+ rollbacks=1/,'Collect queue, latency and failure data');
+for (0..2) {
+    like($cluster->rpc($_,'stats'),qr/^v1 4 /,'Old version restored with all accepted writes');
+}
+is($cluster->rpc(0,'v1 11 9'),22,'Retry after rollback has no duplicate effect');
+my $next=20;
+($status,$traces,$error)=$cluster->rollout('v2',sub {
+    my ($c)=@_;
+    $c->rpc(0,'v1 '.++$next.' 1');
+},5000000);
+is($status,'complete','Healthy rollout finished') or diag($error);
+like($cluster->rpc(0,'stats'),qr/^v2 7 /,'Final primary running v2');
+($status,$traces,$error)=$cluster->rollout('v1',sub {
+    my ($c)=@_;
+    $c->rpc(0,'v1 30 1');
+},0);
+is($status,'reverted','Stop when the latency budget is exceeded');
+like($cluster->rpc(1,'stats'),qr/^v2 8 /,'Latency rollback restored the live version');
+$cluster->close;
+done_testing();
