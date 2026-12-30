@@ -1,0 +1,17 @@
+// Keep a checked 8 MiB integer tensor alive until the host asks for a cell.
+// Each worker owns one tensor at a time. EOF also releases the last tensor.
+fn main() {
+    while true {
+        match read_input[Int]() {
+            Ok(value) => {
+                let data = fill(value, [1048576])
+                print(data.sum())
+                match read_input[Int]() {
+                    Ok(index) => print(data.at(index))
+                    Err(_) => quit(0)
+                }
+            }
+            Err(_) => quit(0)
+        }
+    }
+}

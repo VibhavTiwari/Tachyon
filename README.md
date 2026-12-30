@@ -108,6 +108,8 @@ The [experimental guide](docs/syntax.md#experimental-contracts-and-services) als
 
 Run `./bin/tachyon test` to rebuild the compiler and run the [local tests](tests-native/README.md). On an Apple Silicon Mac, run `./tools/setup-mac` once per clone to test commits automatically before pushing.
 
+The push hook includes a one-minute reliability check. To run the [local counter test](docs/tasks.md#check-reliability-on-your-mac) indefinitely on a Mac, use `./tools/soak-mac start`. Use `./tools/soak-mac status` to inspect it and `./tools/soak-mac stop` to turn it off, including at login.
+
 See the [compiler overview](docs/compiler.md) for the build process, platform support and current limits. [Language proposals](docs/proposals.md) are separate from the supported syntax.
 
 See the [development roadmap](https://github.com/VibhavTiwari/Tachyon/blob/main/docs/Tachyon-Roadmap.xlsx), [P1 results](docs/p1.md), [P2 results](docs/p2.md), [P3 results](docs/p3.md), [compatibility policy](docs/compatibility.md), [Vulcan benchmarks](docs/vulcan.md), [platform checks](docs/platforms.md) and [release checks](docs/releasing.md).

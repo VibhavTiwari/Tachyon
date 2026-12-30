@@ -6,6 +6,6 @@ root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
 git check-ref-format "refs/tags/$1"
 commit=$(git -C "$root" rev-parse --verify "refs/tags/$1^{commit}")
 cd "$2"
-printf '%s\n' "tachyon-stable-v1 $commit"
-"$root/tools/digest" pilot.tsv signoff.tsv review.tsv mac/results.sha256 linux/results.sha256 \
+printf '%s\n' "tachyon-stable-v2 $commit"
+"$root/tools/digest" pilot.tsv signoff.tsv review.tsv mac/soak.status mac/results.sha256 linux/results.sha256 \
     mac/dist/tachyon-macos-arm64.tar.gz linux/dist/tachyon-linux-x86_64.tar.gz

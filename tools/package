@@ -48,11 +48,12 @@ for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty \
     tools/bench tools/bench-mac tools/bootstrap tools/check-evidence tools/digest \
     tools/incremental tools/package tools/pre-push tools/project tools/rehearse \
     tools/release-check tools/rollback tools/setup-mac tools/test-incremental \
-    tools/stable-check tools/stable-manifest tools/upgrade-check tools/review-check \
-    tests-native/stability tests-native/inference \
+    tools/stable-check tools/stable-manifest tools/soak-check tools/upgrade-check tools/review-check \
+    tests-native/stability tests-native/inference tests-native/soak tests-native/soak-mac tools/soak-mac \
     experimental/data/Tachyon.toml experimental/data/src/*.ty experimental/data/*.csv \
     experimental/data/repl experimental/data/replay experimental/data/test \
-    experimental/tasks/Counter.pm experimental/tasks/Tasks.pm experimental/tasks/check \
+    experimental/tasks/Counter.pm experimental/tasks/Tasks.pm experimental/tasks/Soak.pm experimental/tasks/check \
+    experimental/tasks/stress experimental/tasks/pressure.ty \
     experimental/tasks/counter.ty experimental/tasks/drive experimental/tasks/example/Tachyon.toml \
     experimental/tasks/example/src/*.ty experimental/tasks/measure experimental/tasks/run \
     experimental/tasks/soak experimental/tasks/square.ty experimental/tasks/test \

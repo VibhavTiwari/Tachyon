@@ -1,0 +1,130 @@
+#!/bin/sh
+# Exercise the manager without using launchctl, plutil, the network, a real
+# login, or any background worker. Only the temporary directory is changed.
+set -eu
+umask 077
+root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-agent.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' INT HUP TERM
+tmp=$(CDPATH= cd -P "$tmp" && pwd)
+export HOME="$tmp/user & <owner>"
+mkdir -p "$HOME" "$tmp/tools" "$tmp/payload/tachyon/experimental/tasks"
+touch "$tmp/payload/tachyon/experimental/tasks/soak"
+chmod 700 "$tmp/payload/tachyon/experimental/tasks/soak"
+export MOCK="$tmp"
+cat >"$tmp/tools/package" <<'PKG'
+#!/bin/sh
+set -eu
+echo kit >>"$MOCK/builds"
+mkdir "$1"
+tar -czf "$1/tachyon-macos-arm64.tar.gz" -C "$MOCK/payload" tachyon
+PKG
+cat >"$tmp/lint" <<'LINT'
+#!/bin/sh
+set -eu
+[ "$1" = -lint ]
+for expected in 'user &amp; &lt;owner&gt;' '<string>forever</string>' '<string>--output</string>' \
+    '<key>KeepAlive</key><false/>' '<key>RunAtLoad</key><true/>' '<string>Background</string>'; do
+    grep -Fq "$expected" "$2"
+done
+LINT
+cat >"$tmp/ctl" <<'CTL'
+#!/bin/sh
+set -eu
+label=org.tachyonlang.local-soak
+domain=gui/$(id -u)
+case "$1" in
+    print)
+        [ "$2" = "$domain/$label" ]
+        [ -f "$MOCK/loaded" ] || exit 113
+        printf '  path = %s\n' "$(cat "$MOCK/loaded")"
+        if [ -f "$MOCK/running" ]; then echo "  pid = 1234"; fi ;;
+    bootstrap)
+        [ "$2" = "$domain" ] && [ -f "$3" ] || exit 2
+        [ ! -e "$MOCK/broken" ] || exit 5
+        echo "$3" >"$MOCK/loaded"
+        touch "$MOCK/running" ;;
+    kickstart)
+        [ "$2" = "$domain/$label" ] && [ -e "$MOCK/loaded" ] || exit 3
+        touch "$MOCK/running" ;;
+    bootout)
+        [ "$2" = "$domain/$label" ] && [ ! -e "$MOCK/broken" ] || exit 4
+        rm "$MOCK/loaded"
+        rm -f "$MOCK/running" ;;
+    *) exit 11 ;;
+esac
+CTL
+chmod +x "$tmp/tools/package" "$tmp/lint" "$tmp/ctl"
+manage() {
+    perl -e 'require $ARGV[0]; my $d=$ENV{MOCK}; manage($ARGV[1],$d,$ENV{HOME},"$d/ctl","$d/lint","tar")' \
+        "$root/tools/soak-mac" "$1"
+}
+reject() {
+    if manage "$1" >"$tmp/out" 2>&1; then echo "Unexpected success: $1" >&2; exit 1; fi
+}
+file="$HOME/Library/LaunchAgents/org.tachyonlang.local-soak.plist"
+kit="$HOME/Library/Application Support/Tachyon/CounterSoak"
+record="$HOME/Library/Logs/Tachyon/soak.status"
+reject unknown
+manage status | grep -q 'Stopped'
+manage stop >/dev/null
+[ ! -e "$HOME/Library" ]
+manage start >/dev/null
+[ -f "$file" ] && [ -x "$kit/experimental/tasks/soak" ] || exit 1
+manage start | grep -q 'Already running'
+[ "$(cat "$tmp/builds")" = kit ]
+echo 'another job' >"$tmp/loaded"
+reject stop
+reject start
+echo "$file" >"$tmp/loaded"
+manage status >"$tmp/out"
+grep -q 'Running in the background' "$tmp/out"
+grep -q 'No saved progress' "$tmp/out"
+printf 'status=running updated_unix=%s pid=1234 replies=42\n' "$(date +%s)" >"$record"
+manage status >"$tmp/out"
+grep -q 'Recent progress' "$tmp/out"
+grep -q 'replies=42' "$tmp/out"
+printf 'status=running updated_unix=%s pid=7654 replies=42\n' "$(date +%s)" >"$record"
+manage status | grep -q 'stale report'
+echo 'status=running updated_unix=1 pid=1234 replies=42' >"$record"
+manage status | grep -q 'stale report'
+rm "$tmp/running"
+manage status | grep -q 'Not running'
+manage start >/dev/null
+[ -e "$tmp/running" ]
+# A failed attempt to reload a previously installed agent preserves the kit.
+rm "$tmp/loaded" "$tmp/running"
+touch "$tmp/broken"
+reject start
+[ -f "$file" ] && [ -d "$kit" ] || exit 1
+rm "$tmp/broken"
+manage start >/dev/null
+[ "$(cat "$tmp/builds")" = kit ]
+touch "$tmp/broken"
+reject stop
+[ -f "$file" ] && [ -d "$kit" ] || exit 1
+rm "$tmp/broken"
+manage stop >/dev/null
+manage stop >/dev/null
+[ -f "$record" ] && [ ! -e "$file" ] && [ ! -e "$kit" ] && [ ! -e "$tmp/loaded" ] || exit 1
+manage status | grep -q 'stale report'
+touch "$tmp/broken"
+reject start
+[ ! -e "$file" ] && [ ! -e "$kit" ] || exit 1
+rm "$tmp/broken"
+echo user >"$file"
+reject start
+reject stop
+[ "$(cat "$file")" = user ]
+rm "$file"
+ln -s "$record" "$file"
+reject start
+reject stop
+rm "$file"
+mkdir "$kit"
+touch "$kit/unrelated"
+reject start
+reject stop
+[ -f "$kit/unrelated" ]
+echo "Local Mac job setup, status, stop, rollback and collision tests passed with mock launchd."

@@ -1,0 +1,38 @@
+#!/usr/bin/env perl
+# Check a single completed run. Never stitch together partial sessions.
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../experimental/tasks";
+use Soak;
+@ARGV==3 or die "Usage: tools/soak-check STATUS MANIFEST REVIEW_SECONDS\n";
+my ($path,$manifest,$seconds)=@ARGV;
+open my $file,'<:raw',$path or die "Missing reliability record.\n";
+-f $file && -s $file<=4096 or die "Invalid reliability record.\n";
+my $line=<$file>;
+defined($line) && eof($file) && chomp($line) or die "Expected one complete record.\n";
+my %x;
+for my $word (split / /,$line) {
+    my ($key,$value)=$word=~/\A([a-z0-9_]+)=([a-zA-Z0-9.]+)\z/;
+    defined($key) && !exists $x{$key} or die "Invalid or duplicate field.\n";
+    $x{$key}=$value;
+}
+for my $k (qw(started_unix updated_unix accepted replies faults lost pending stress_rounds minutes_saved p99_us_at_most rss_kib_start rss_kib_peak rss_kib_end)) {
+    defined($x{$k}) && $x{$k}=~/\A[0-9]+\z/ && Tasks::integer($x{$k}) or die "Invalid $k.\n";
+}
+my $duration=Soak::duration($x{duration}//'');
+($x{tachyon_soak}//'') eq '1' && ($x{status}//'') eq 'passed' && $duration>=86400 &&
+    $seconds=~/\A[1-9][0-9]*\z/ && $seconds==$duration &&
+    ($x{seconds}//'')=~/\A[0-9]+\.[0-9]{3}\z/ && $x{seconds}>=$duration &&
+    abs($x{updated_unix}-$x{started_unix}-$x{seconds})<=10 &&
+    !exists($x{reason}) && $x{p99_us_at_most}>0 && $x{rss_kib_start}>0 && $x{rss_kib_end}>0 &&
+    $x{rss_kib_peak}>=$x{rss_kib_start} && $x{rss_kib_peak}>=$x{rss_kib_end} &&
+    $x{replies}>0 && $x{accepted}==$x{replies} && !$x{lost} && !$x{pending} &&
+    $x{minutes_saved}>=int($duration/60) && $x{stress_rounds}>=int(($duration+3599)/3600) &&
+    $x{faults}==Soak::faults_due($duration,$duration)
+    or die "Incomplete reliability evidence. Run the candidate continuously for at least 24 hours.\n";
+open my $hashes,'<:raw',$manifest or die "Missing compiler manifest.\n";
+my $sha=$x{compiler_sha256}//'';
+$sha=~/\A[0-9a-f]{64}\z/ && scalar(<$hashes>) eq "$sha  build/tachyon\n"
+    or die "The reliability run used a different compiler.\n";
+print "Completed reliability run matches the reviewed duration and compiler.\n";

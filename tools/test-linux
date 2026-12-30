@@ -33,6 +33,8 @@ echo "Native test host: $(uname -srm)"
 ./tests-native/stability
 ./tools/upgrade-check .
 ./experimental/tasks/test
+./tests-native/soak-mac
+./tests-native/soak
 echo 'Actor and worker integration passed.'
 ./experimental/data/test
 ./experimental/proofs/test

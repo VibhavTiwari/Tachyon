@@ -47,6 +47,8 @@ echo "Apple signature checks passed for the compiler, examples and linker sample
 ./tests-native/stability
 ./tools/upgrade-check .
 ./experimental/tasks/test
+./tests-native/soak-mac
+./tests-native/soak
 echo 'Actor and worker integration passed.'
 ./experimental/data/test
 ./experimental/proofs/test

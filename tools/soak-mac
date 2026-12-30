@@ -1,0 +1,182 @@
+#!/usr/bin/env perl
+# Explicit opt-in only. The login job runs a private package snapshot, never
+# a checkout that could change silently between logins.
+use strict;
+use warnings;
+use Cwd qw(abs_path);
+use Fcntl qw(:DEFAULT :flock O_NOFOLLOW);
+use File::Basename qw(dirname);
+use File::Path qw(remove_tree);
+use File::Temp qw(tempdir tempfile);
+use POSIX qw(uname);
+use Time::HiRes qw(sleep);
+
+sub read_small {
+    my ($file)=@_;
+    -f $file && !-l $file && -O $file && -s $file <= 16384
+        or die "Expected a small regular file owned by you at $file.\n";
+    open my $f,'<:raw',$file or die "$file: $!\n";
+    local $/;
+    return scalar(<$f>) // '';
+}
+
+sub escape_xml {
+    my ($path)=@_;
+    $path !~ /[\x00-\x1f]/ or die "Remove control characters from the path.\n";
+    $path=~s/&/&amp;/g;
+    $path=~s/</&lt;/g;
+    $path=~s/>/&gt;/g;
+    return $path;
+}
+
+sub inspect_job {
+    my ($ctl,$target)=@_;
+    my $pid=open(my $pipe,'-|');
+    defined $pid or die "Cannot inspect the login job.\n";
+    if (!$pid) {
+        open STDERR,'>','/dev/null' or exit 1;
+        exec $ctl,'print',$target or exit 1;
+    }
+    local $/;
+    my $result=<$pipe>;
+    return close($pipe) ? $result : undef;
+}
+
+sub manage {
+    my ($cmd,$root,$home,$ctl,$lint,$tar)=@_;
+    $cmd=~/\A(start|stop|status)\z/ or die "Usage: tools/soak-mac start|status|stop\n";
+    umask 0077;
+    my $label='org.tachyonlang.local-soak';
+    my $domain="gui/$<";
+    my $job="$domain/$label";
+    my $base="$home/Library/Application Support/Tachyon";
+    my $logs="$home/Library/Logs/Tachyon";
+    my $agents="$home/Library/LaunchAgents";
+    my $plist="$agents/$label.plist";
+    my $kit="$base/CounterSoak";
+    my $output="$logs/soak.status";
+    my $marker="$kit/.managed";
+    my $runner="$kit/experimental/tasks/soak";
+    my ($exe,$report)=map { escape_xml($_) } ($runner,$output);
+    my $xml=<<"XML";
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$label</string>
+<key>ProgramArguments</key><array>
+<string>$exe</string><string>forever</string>
+<string>--output</string><string>$report</string>
+</array>
+<key>RunAtLoad</key><true/>
+<key>KeepAlive</key><false/>
+<key>ProcessType</key><string>Background</string>
+<key>Nice</key><integer>15</integer>
+<key>ExitTimeOut</key><integer>30</integer>
+</dict></plist>
+XML
+
+    for my $dir ("$home/Library","$home/Library/Application Support",$base,
+                 "$home/Library/Logs",$logs,$agents) {
+        if (!-e $dir && !-l $dir) {
+            next unless $cmd eq 'start';
+            mkdir($dir,0700) || -d $dir or die "Cannot create $dir: $!\n";
+        }
+        -d $dir && !-l $dir && -O $dir or die "Unsafe directory at $dir.\n";
+        if ($dir eq $base || $dir eq $logs) {
+            ((stat($dir))[2] & 0077)==0 or die "Use a private directory at $dir (mode 700).\n";
+        }
+    }
+    my $lock;
+    if ($cmd ne 'status' && -d $base) {
+        sysopen($lock,"$base/manager.lock",O_NOFOLLOW|O_CREAT|O_WRONLY,0600) &&
+            flock($lock,LOCK_EX|LOCK_NB) or die "Another manager is active or the lock is unsafe.\n";
+    }
+    my $installed=-e $plist || -l $plist;
+    my $fresh=!$installed;
+    !$installed || read_small($plist) eq $xml or die "Another agent owns $plist. Nothing changed.\n";
+    my $state=inspect_job($ctl,$job);
+    my $active=defined $state;
+    if ($active && (!$installed || $state !~ /^\s*path = \Q$plist\E$/m)) {
+        die "The launchd label $label is already in use. Nothing changed.\n";
+    }
+    my ($pid)=$active ? $state=~/^\s*pid = ([1-9]\d*)$/m : ();
+    my $running=defined $pid;
+    if ($cmd eq 'status') {
+        print $running ? "Running in the background.\n"
+            : $installed ? "Not running. Login job installed.\n" : "Stopped. No login job installed.\n";
+        print "Progress file: $output\n";
+        if (-e $output || -l $output) {
+            my $line=read_small($output);
+            $line=~s/[[:cntrl:]]/ /g;
+            my ($time)=$line=~/(?:^| )updated_unix=(\d+)(?: |$)/;
+            my $age=defined($time) ? time()-$time : -1;
+            my $recent=$running && $line=~/(?:^| )pid=$pid(?: |$)/ && $age>=0 && $age<=120 && $line=~/(?:^| )status=running(?: |$)/;
+            print $recent ? "Recent progress.\n" : "Historical or stale report. Check the run state above.\n";
+            print "$line\n";
+        } else { print "No saved progress yet.\n" }
+        return;
+    }
+    my $present=-e $kit || -l $kit;
+    !$present || (-d $kit && !-l $kit && -O $kit && read_small($marker) eq "$label\n")
+        or die "Unrecognised kit at $kit. Nothing changed.\n";
+    my $remove=sub {
+        unlink($plist) or die "Cannot remove $plist: $!\n" if $installed;
+        remove_tree($kit,{safe=>1}) if $present;
+        !-e $kit or die "Could not remove the private kit at $kit.\n";
+    };
+    if ($cmd eq 'stop') {
+        if ($active) {
+            # bootout requests graceful termination. Never signal a PID
+            # from a potentially stale report.
+            system($ctl,'bootout',$job)==0 or die "Unable to unload the login job.\n";
+            for (1..150) { last unless defined inspect_job($ctl,$job); sleep 0.2 }
+            !defined inspect_job($ctl,$job) or die "Still stopping. Retry stop shortly.\n";
+        }
+        $remove->();
+        print "Stopped. Saved progress is retained in $logs.\n";
+        return;
+    }
+    if ($running) { print "Already running. Use tools/soak-mac status.\n"; return }
+    if (!$installed) {
+        !$present or die "An old kit remains. Run tools/soak-mac stop first.\n";
+        my $tmp=tempdir('setup.XXXXXXXX',DIR=>$base,CLEANUP=>1);
+        my ($f,$draft)=tempfile('tachyon.XXXXXXXX',DIR=>$agents,UNLINK=>1);
+        print $f $xml or die "$!\n";
+        close $f or die "$!\n";
+        system($lint,'-lint',$draft)==0 or die "Invalid login job.\n";
+        system("$root/tools/package","$tmp/dist")==0 or die "Could not package the current checkout.\n";
+        system($tar,'-xzf',"$tmp/dist/tachyon-macos-arm64.tar.gz",'-C',$tmp)==0
+            or die "Could not unpack the kit.\n";
+        -x "$tmp/tachyon/experimental/tasks/soak" or die "Missing test launcher.\n";
+        open my $m,'>',"$tmp/tachyon/.managed" or die "$!\n";
+        print $m "$label\n" or die "$!\n";
+        close $m or die "$!\n";
+        rename("$tmp/tachyon",$kit) or die "$!\n";
+        $present=1;
+        if (!link($draft,$plist)) { $remove->(); die "Could not install $plist.\n" }
+        $installed=1;
+    }
+    -x $runner or die "Missing launcher. Stop and start again to rebuild the kit.\n";
+    if ($active) {
+        system($ctl,'kickstart',$job)==0 or die "Could not restart the loaded job.\n";
+    } elsif (system($ctl,'bootstrap',$domain,$plist)!=0) {
+        # Roll back a failed first load so the next login cannot surprise the user.
+        $remove->() if $fresh && !defined inspect_job($ctl,$job);
+        die "Could not register the job. Use a signed-in Mac session and check Background Items.\n";
+    }
+    print "Requested a background test now and at each login. Check tools/soak-mac status.\n";
+    print "Run tools/soak-mac stop to remove it.\n";
+}
+
+unless (caller) {
+    @ARGV==1 or die "Usage: tools/soak-mac start|status|stop\n";
+    my @os=uname();
+    $os[0] eq 'Darwin' && $os[4] eq 'arm64' && $<!=0
+        or die "Use your own Apple Silicon Mac login outside Rosetta, without sudo.\n";
+    my $home=abs_path((getpwuid($<))[7]);
+    defined($home) && -d $home && -O $home or die "Cannot find your home directory.\n";
+    $ENV{PATH}='/usr/bin:/bin:/usr/sbin:/sbin';
+    manage($ARGV[0],dirname(dirname(abs_path(__FILE__))),$home,
+        '/bin/launchctl','/usr/bin/plutil','/usr/bin/tar');
+}
+1;

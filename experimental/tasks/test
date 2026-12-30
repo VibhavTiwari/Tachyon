@@ -57,4 +57,4 @@ for mode in --dev --production; do
     grep -q "result is out of range" "$work/errors" || { cat "$work/errors" >&2; exit 1; }
     [ "$(wc -l <"$work/errors")" -eq 1 ] || { cat "$work/errors" >&2; exit 1; }
 done
-"$dir/soak" 1
+"$dir/soak" 1 --output "$work/smoke.status"

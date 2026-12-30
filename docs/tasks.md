@@ -48,13 +48,52 @@ Each counter gets a separate mailbox with eight places including the active mess
 
 [Counter.pm](../experimental/tasks/Counter.pm) is a host library. It accepts TCP connections on an ephemeral IPv4 loopback port. The caller drives `tick(seconds)`, which waits for worker or socket events up to the nearest deadline. A client sends signed decimal increments followed by LF. The server replies with the current sum, `busy` when submission fails or `error` when an accepted computation fails. The listener serves up to 16 clients, with at most 256 queued input bytes and one pending request per connection. Disconnect and timeout remove the client and cancel outstanding work. A completed update can survive a lost reply. Do not retry a missing response blindly. This local example has no authentication.
 
-## Reproduce the checks
+## Check reliability on your Mac
+
+Run [setup](../tools/setup-mac) once in each clone to install the local Git hook. The [Mac suite](../tools/test-mac) runs a 60-second counter test on each distinct commit being pushed. An existing Tachyon hook that calls this suite picks up the change when you push the updated commit. Push checks always finish or fail. They never install a background job.
+
+### Leave the test running
+
+From a trusted checkout, run this command as your normal user on an Apple Silicon Mac.
 
 ```sh
-./experimental/tasks/test
-./experimental/tasks/soak 86400
+./tools/soak-mac start
 ```
 
-The first command checks both modes, including a borrowed list rejection, three blocked workers, a responsive short lane, overflow, joins, mailbox pressure, actor retries, a failed actor beside a healthy one, malformed network input and a partial request that times out. It replays the same 96 admissions and two forced worker failures twice, comparing each reply with an independently computed prefix sum. It then runs a one-second production service check.
+The command installs a per-user login job and starts it at background priority. You can close Terminal. The job uses a private package built from the current checkout, including any local edits to packaged files. It starts a fresh test each time you log in. A failure stops the current run for inspection. Launching again uses the installed copy. Stop and start to pick up changes from a new checkout.
 
-The second command takes 24 hours. It checks every response against the expected sum and kills the worker seven times. Seed 731 determines the input sequence. Actual scheduling and throughput vary by host. The report includes accepted requests, replies, losses, outstanding tickets, the upper bound on the measured 99th percentile round trip and sampled combined resident memory for the adapter and worker. The samples can miss peaks and double-count shared pages. This single-client test exercises recovery under continuous traffic. A short run cannot establish a full day of reliability.
+```sh
+./tools/soak-mac status
+./tools/soak-mac stop
+```
+
+Use the first command to see the job state and last checkpoint. Use the second to stop the job and remove its login registration and private copy. Saved results stay in `~/Library/Logs/Tachyon/`. A run interrupted by a logout, reboot or stop cannot provide continuous evidence across the interruption. The job never disables Mac sleep. After an idle pause, the indefinite runner can reconnect between confirmed replies. If a request times out with an uncertain result, the run fails to avoid replaying a write. Keep the Mac awake for a timed release run.
+
+The login job runs on the Mac. It uses local CPU, memory and power. Its sockets listen only on loopback. It needs no cloud account. The counter pauses for 10 milliseconds after each reply in indefinite mode to leave time for foreground work. Its throughput is not a performance benchmark.
+
+### Choose a duration
+
+Use one command at a time in the foreground. The duration can be any positive whole number of seconds that fits in a signed 64-bit integer, or use `s`, `m`, `h` or `d`. To keep going until you stop it, use `forever`. Press Ctrl-C to save an interrupted result and stop.
+
+| Command | Use |
+| --- | --- |
+| `./experimental/tasks/soak 60` | Repeat the one-minute pre-push check. |
+| `./experimental/tasks/soak 24h` | Minimum continuous check before a major release. |
+| `./experimental/tasks/soak 7d` | Track gradual changes in memory. |
+| `./experimental/tasks/soak 30d` | Check a month of service. |
+| `./experimental/tasks/soak forever` | Run without a time limit in the current terminal. |
+
+These runs use `~/.tachyon/soak.status`. Add `--output FILE` to choose an existing private directory and a fresh filename. Only one writer can use a given path. Files are private to your user. A new run starts its clock at zero and keeps the previous snapshot as `FILE.previous`.
+
+### Read the results
+
+The runner replaces the status file atomically at startup, every minute and when the test finishes or receives a stop signal. It records elapsed time, replies, deliberate failures, losses, outstanding requests, latency, sampled memory and completed stress rounds. A sudden power loss or forced kill can leave the last `running` snapshot in place. Check the job state and update time. Only a timed run marked `passed` counts as a completed test.
+
+The tab-separated `FILE.minutes` history groups measurements by start time. At 8 MiB it rotates to `FILE.minutes.1`, retaining at most two segments. The empty `FILE.lock` file is reused. The operating system releases its lock when the process exits.
+
+- `p99_us_at_most` is the upper bound in microseconds for 99% of all reply times so far.
+- `rss_kib_start`, `rss_kib_peak` and `rss_kib_end` sample combined resident memory of the main adapter and counter. They can double-count shared pages and miss short peaks. The separate stress workers are outside this measurement.
+- Every reply must equal the running total calculated from seed 731. The test kills a worker seven times per day, compressed into shorter runs. A deliberate restart earns back one retry only after recovery is verified. An unexpected restart fails the test. The private client reuses request numbers only when all earlier work is complete.
+- The runner schedules a [stress round](../experimental/tasks/stress) at the start of checks lasting at least one minute and every hour thereafter. Separate local workers keep two 8 MiB tensors live during three bursts from 16 clients, disconnect queued clients, retry rejected requests and swap native counter versions with messages in flight. A failed round fails the run. These controlled scenarios do not simulate every possible network or system failure.
+
+For a quick functional test, `./experimental/tasks/test` checks both compiler modes, replays the same 96 requests and two failures twice, then runs a one-second production check. `./experimental/tasks/stress` runs just one stress round. See the [release checklist](compatibility.md#rehearsal-and-signing) before collecting evidence.

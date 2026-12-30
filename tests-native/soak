@@ -1,0 +1,113 @@
+#!/bin/sh
+# Validate a real minute, including a periodic checkpoint and a stress
+# round. A foreground run never registers a service on the test machine.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+export LC_ALL=C
+work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon soak.XXXXXXXX")
+pid=
+finish() {
+    if [ -n "$pid" ]; then
+        kill -TERM "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    fi
+    rm -rf "$work"
+}
+trap finish EXIT
+trap 'exit 1' INT TERM HUP
+soak=./experimental/tasks/soak
+file=$work/run
+reject() {
+    if "$@" >"$work/out" 2>"$work/err"; then
+        echo "Unexpected success: $*" >&2
+        exit 1
+    fi
+}
+perl -Iexperimental/tasks -MSoak - "$work" <<'PERL'
+use strict;
+use warnings;
+my $w=shift;
+my %valid=('60'=>60,'60s'=>60,'1m'=>60,'24h'=>86400,'86401'=>86401,
+    '7d'=>604800,'30d'=>2592000,'100d'=>8640000,'forever'=>0);
+for my $s (keys %valid) { die $s unless Soak::duration($s)==$valid{$s} }
+for my $s ('0','-1','x','01','30 d','7days','3.5','9223372036854775808','9223372036854775807d') {
+    die $s if eval { Soak::duration($s); 1 };
+}
+die unless Soak::faults_due(60,60)==7 && Soak::faults_due(86400,0)==7
+    && Soak::faults_due(604800,604800)==49 && Soak::faults_due(2592000,0)==210;
+my $pool=Tasks->new(retries=>1);
+my $s=$pool->_actor(0);
+$pool->{ticket}=2147483647;
+$s->{crashes}=1;
+die if eval { Soak::drained($pool,0); 1 };
+$pool->{pending}{1}={};
+die if eval { Soak::drained($pool,1); 1 };
+delete $pool->{pending}{1};
+Soak::drained($pool,1);
+die if $pool->{ticket} || $s->{crashes} || $pool->{budget}!=1;
+my $path="$w/history";
+my $report=Soak::writer($path);
+$report->minute(1..8);
+truncate("$path.minutes",8*1024*1024) or die $!;
+$report->minute(2..9);
+die unless -s "$path.minutes.1" == 8*1024*1024 && -s "$path.minutes" < 512;
+PERL
+reject "$soak" 0 --output "$file"
+reject "$soak" forever --output
+[ ! -e "$file" ]
+echo personal >"$work/other"
+reject "$soak" 1 --output "$work/other"
+ln -s "$work/other" "$work/link"
+reject "$soak" 1 --output "$work/link"
+[ "$(cat "$work/other")" = personal ]
+
+# A wrong worker must leave a diagnostic and must not publish a pass.
+cat >"$work/wrong" <<'SH'
+#!/bin/sh
+while read -r state && read -r delta; do echo 0; done
+SH
+chmod 700 "$work/wrong"
+reject ./experimental/tasks/measure "$work/wrong" 1 --output "$work/failed"
+grep -q 'status=failed .*reason=Counter_mismatch' "$work/failed"
+
+# An interrupted run must never become release evidence. Concurrent
+# writers cannot touch it and restarting preserves the previous run.
+"$soak" forever --output "$file" >"$work/background" 2>&1 &
+pid=$!
+n=0
+until grep -q 'status=running ' "$file" 2>/dev/null; do
+    n=$((n+1))
+    if [ "$n" -gt 300 ] || ! kill -0 "$pid" 2>/dev/null; then cat "$work/background" >&2; exit 1; fi
+    sleep 0.1
+done
+reject "$soak" 1 --output "$file"
+grep -q 'already writes' "$work/err"
+kill -TERM "$pid"
+rc=0
+wait "$pid" || rc=$?
+pid=
+[ "$rc" -ne 0 ]
+grep -Eq 'status=interrupted .*reason=TERM' "$file"
+cp "$file" "$work/saved"
+"$soak" 60 --output "$file"
+cmp "$work/saved" "$file.previous"
+perl - "$file" <<'PERL'
+use strict;
+use warnings;
+my $path=shift;
+open my $fh,'<',$path or die $!;
+my %x=map { split /=/,$_,2 } split ' ',scalar <$fh>;
+for (qw(status seconds accepted replies faults lost pending stress_rounds minutes_saved)) {
+    exists $x{$_} or die "Missing $_.\n";
+}
+die "Incomplete minute.\n" unless $x{status} eq 'passed' && $x{seconds}>=60 &&
+    $x{accepted}>0 && $x{accepted}==$x{replies} && $x{faults}==7 && !$x{lost} &&
+    !$x{pending} && $x{stress_rounds}==1 && $x{minutes_saved}==1;
+open my $history,'<',"$path.minutes" or die $!;
+my @lines=<$history>;
+die unless @lines==2;
+my @row=split /\t/,$lines[1];
+die unless @row==8 && $row[2]>=60 && $row[3]>0 && $row[3]<=$x{replies};
+PERL
+printf 'Soak duration, isolation, interruption, hourly stress and one-minute progress checks passed.\n'

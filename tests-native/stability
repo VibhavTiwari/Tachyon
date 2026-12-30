@@ -18,3 +18,22 @@ for change in '1s/0/1/' '2s/0/1/' '3s/86400/86399/' '4d' '5s/111/112/' '7s/upgra
     if "$review" "$hash" bad 2>/dev/null; then echo "Accepted review error $change" >&2; exit 1; fi
 done
 echo "Stable review rejected unsafe, missing and stale evidence."
+
+# Synthetic records exercise the evidence parser, never release sign-off.
+sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+echo "$sha  build/tachyon" >manifest
+check=$root/tools/soak-check
+for days in 1 7 30; do
+    seconds=$((days*86400))
+    echo "tachyon_soak=1 status=passed duration=${days}d seconds=$seconds.012 started_unix=100 updated_unix=$((100+seconds)) compiler_sha256=$sha p99_us_at_most=3000 rss_kib_start=10 rss_kib_end=11 rss_kib_peak=12 accepted=10 replies=10 faults=$((7*days)) lost=0 pending=0 stress_rounds=$((24*days)) minutes_saved=$((1440*days))" >record
+    "$check" record manifest "$seconds" >/dev/null
+    for edit in 's/ p99_us_at_most=3000//' 's/rss_kib_peak=12/rss_kib_peak=10/' 's/lost=0/lost=0 reason=TERM/' \
+        's/status=passed/status=interrupted/' 's/accepted=10/accepted=11/' 's/pending=0/pending=1/' \
+        's/minutes_saved=./minutes_saved=0/' 's/stress_rounds=./stress_rounds=0/' 's/faults=./faults=0/' \
+        's/duration=[0-9]*d/duration=forever/' 's/compiler_sha256=a/compiler_sha256=b/' 's/lost=0/lost=0 lost=1/'; do
+        sed "$edit" record >bad
+        if "$check" bad manifest "$seconds" 2>/dev/null; then echo "Accepted $edit" >&2; exit 1; fi
+    done
+    if "$check" record manifest 86399 2>/dev/null; then exit 1; fi
+done
+echo "Release review requires one completed run with the matching compiler."
