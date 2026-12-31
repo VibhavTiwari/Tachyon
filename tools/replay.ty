@@ -53,7 +53,10 @@ fn source(c: Case) -> String {
         "if true or 1/0 == 0 { n = n+1 }",
         "n = n + plus(mark(\"left\"),mark(\"right\"))"]
     let endings = ["n","(n / 0) + (9223372036854775807 + 1)","(9223372036854775807 + 1) + (n / 0)",
-        "if false { n + true } else { n }","let taken = move(xs)\n    xs.sum()",
+        "if false { n + true } else { n }",
+        // Even a reduced sequence with no reads must end the loan before
+        // testing reuse after a move. An unused view still owns its lock.
+        "n = n + total(borrowed)\n    let taken = move(xs)\n    xs.sum()",
         // An intentional off-by-one mutation exercises the reducer.
         "n + 1"]
     var lines = ["fn twice(x) { x*2 }","fn total(read items: List[Int]) { items.sum() }",
@@ -130,6 +133,32 @@ fn reduce(c: Case, mode: String, why: String, base: String) -> Result[Int,String
     Ok(steps.len())
 }
 
+// A shift between fast and slow host cores can move two independent
+// medians even for the same program. Inspect each adjacent pair too.
+// Division avoids doubling a potentially large CPU counter.
+fn verdict(a: List[Int], b: List[Int]) -> Int {
+    if a.len() != 9 or b.len() != 9 { return 2 }
+    var hits = 0
+    for i in 0 until 9 {
+        if a.at(i) <= 0 or b.at(i) <= 0 { return 2 }
+        if b.at(i)/2 >= a.at(i) { hits = hits+1 }
+    }
+    let baseline = a.sort_by(fn(n){n}).at(4)
+    let candidate = b.sort_by(fn(n){n}).at(4)
+    print(f"CPU medians in microseconds. Baseline {baseline}, candidate {candidate}. At least twice as slow in {hits}/9 pairs.")
+    if candidate/2 >= baseline and hits >= 8 { return 1 }
+    if candidate/2 >= baseline or hits >= 5 { return 3 }
+    0
+}
+
+test "paired evidence separates noisy medians from consistent regressions" {
+    let a = [15,15,15,15,15,32,32,32,32]
+    assert verdict(a,a) == 0
+    assert verdict(a,[15,15,15,15,32,32,32,32,32]) == 3
+    assert verdict(a,[30,30,30,30,30,64,64,64,32]) == 1
+    assert verdict(a,[30,30,30,30,30,64,64,64,0]) == 2
+}
+
 fn time_pair(quick: String, slow: String) -> Result[Int,String] {
     var a: List[Int] = []
     var b: List[Int] = []
@@ -144,10 +173,7 @@ fn time_pair(quick: String, slow: String) -> Result[Int,String] {
             b = b.push(if i%2 == 0 { y } else { x })
         }
     }
-    let baseline = a.sort_by(fn(n){n}).at(4)
-    let candidate = b.sort_by(fn(n){n}).at(4)
-    print(f"Median CPU time in microseconds over nine runs. Baseline {baseline}, candidate {candidate}.")
-    if candidate >= 2*baseline { Ok(1) } else { Ok(0) }
+    Ok(verdict(a,b))
 }
 
 fn control(dir: String, mode: String) -> Result[Int,String] {

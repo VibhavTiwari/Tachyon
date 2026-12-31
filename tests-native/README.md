@@ -17,7 +17,9 @@ To uninstall, remove the copy of `pre-push` installed by setup from this clone's
 - [Target tests](targets.ty) build each output format twice, inspect headers, check literal alignment and verify iOS relocation records. Only local executables run in the native suite.
 - The [bootstrap checks](bootstrap.ty) reproduce both checked-in drivers and reject a damaged seed without replacing the installed compiler. [Host checks](host.ty) cover redirected streams, binary reads, worker polling and cancellation.
 - The [suite driver](../tools/suite.ty) runs host checks in a fixed order. [Process tests](process.ty) check exact argument passing, child status, private and shared memory and worker slot reuse in both modes.
-- [Actor tests](../docs/actors.md) cover ordinary mailboxes, parallel batches and compact counters. The billion-counter test is opt-in because it needs over 2 GB of free memory.
+- [Actor tests](../docs/actors.md) cover ordinary mailboxes, nested restart policies, replica delivery, parallel batches and compact counters. The [isolation test](actor_isolation.ty) checks buffer copies, invalid shared messages and inherited stream frames. The billion-counter test is opt-in because it needs over 2 GB of free memory.
+- [Publisher checks](publishers.ty) create temporary Ed25519 and incompatible test keys with the host's OpenSSH tools. No credentials from a developer account are required. They check signed transitive dependencies and an offline cache.
+- [Seeded program checks](../tools/replay.ty) replay outputs, invalid input, trap order, reduction and a deliberate slowdown. See [replay a seed](../docs/development.md#replay-a-seed) for the timing protocol.
 - [Compiler proofs](../experimental/proofs/self) check the source of signed addition, subtraction and comparisons. Mutation tests must reject invalid arithmetic and guards.
 - [Incremental tests](../tools/test-incremental) compare clean and cached builds after edits and check stale, truncated and damaged entries, unsafe cache paths and parallel output.
 - [Compiler tests](internals.ty) check instruction encoding, relocations, decimal conversion and the signed Mach-O layout against fixed reference outputs.
@@ -52,7 +54,7 @@ fn main() { 1 + true }
 fn main() { 5 / 0 }
 ```
 
-Each runnable section of the [syntax guide](../docs/syntax.md) contains a Tachyon program and its expected output. Use an **Input** block before **Output** for programs that read standard input. Update [examples.tsv](examples.tsv) when a repository example changes. Run `./tests-native/prepare /tmp/tachyon-cases` with a new directory to inspect the expanded cases.
+Each runnable section of the [syntax guide](../docs/syntax.md) contains a Tachyon program and its expected output. Use an **Input** block before **Output** for programs that read standard input. Update [examples.tsv](examples.tsv) when a repository example changes. Run `./bin/tachyon run tests-native/prepare.ty --production -- "$PWD" "$PWD/build/expanded-cases"` with a new directory to inspect the expanded cases.
 
 ## Emulation
 

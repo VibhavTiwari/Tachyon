@@ -2,6 +2,10 @@
 
 Security applies to each of the 40 areas in the [roadmap](Tachyon-Roadmap.xlsx). A passing compiler check covers a specific rule. Production approval also requires evidence for the platform, deployment and data being protected.
 
+## Verify package identity
+
+A reviewed [publisher policy](development.md#pin-the-publisher) requires a matching signature for every package and pins the key in the lock. This check authenticates the selected bytes against the pinned key. It cannot decide whether an author should be trusted. An unsigned project with no publisher policy keeps its earlier local-registry behaviour. Protect the configuration, build tools and filesystem. A party that controls them can change which keys are trusted. A signed dependency still needs appropriate permissions. Release signing for the Tachyon distribution and automated key revocation remain open.
+
 ## Choose a boundary
 
 | Mechanism | What it enforces | Limit |

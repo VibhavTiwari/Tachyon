@@ -1,5 +1,9 @@
 # Implementation audit
 
+## 31 December 2026. Review of the 40 roadmap areas
+
+The [current assessment](l2.md) covers the compiler, proof checker, package signatures, actors, tooling and numerical work following `1ad3f64`. The [roadmap](Tachyon-Roadmap.xlsx) now records 18 areas at L2, 21 at L1 and one at L0. All 40 security reviews remain pending. The following sections preserve the results at earlier revisions.
+
 ## 31 December 2026. Ownership, compiler checks and module permissions
 
 **Tachyon remains pre-alpha.** This review follows revision `57b184f`. The [roadmap](Tachyon-Roadmap.xlsx) records 38 areas at L1 and two at L0. All 40 security decisions are pending. Of the 16 security controls, 13 have partial coverage and three are planned. The three are command injection, cross-site scripting and secret disclosure. A passing local regression test cannot establish production readiness.

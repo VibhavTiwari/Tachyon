@@ -1,5 +1,23 @@
 # Platform verification
 
+## Local review on 31 December 2026
+
+The [reviewed revision](https://github.com/VibhavTiwari/Tachyon/commit/86f195c2ccedf3e5bc68f4cb311f026b4eb5957f) compiled 14 standalone examples in both modes for each target. All 196 outputs matched the previous revision `1ad3f64` byte for byte. This comparison used the compiler directly, without the command wrapper. The platform checks also rebuild selected fixtures and inspect headers and relocations. The debugging column refers to Tachyon's own commands.
+
+| Target | Build | Execution on the target | Debugging on the target |
+| --- | --- | --- | --- |
+| Linux x86-64 | 28 matching ELF images | Local tests in both modes | Trace and profile passed. Debug read a local in development and diagnosed an optimised-out value in production. |
+| Linux ARM64 | 28 matching ELF images | Cross-built only. The instruction checker also verified a subset. | No ARM64 Linux host |
+| macOS ARM64 | 28 matching Mach-O images | No M5 available. The Mac driver reproduced. | No Mac session |
+| Linux RISC-V 64 | 28 matching ELF images | No RISC-V host | No RISC-V host |
+| Windows x86-64 | 28 matching PE images | No Windows host | No Windows host |
+| Android ARM64 | 28 matching ELF images | No Android device | No Android device |
+| iOS ARM64 | 28 matching Mach-O objects | No signed, linked application run | No iPhone session |
+
+WebAssembly and bare-metal targets have no compiler backend in this revision. The local run leaves native validation on the other six systems open. Earlier emulator results below concern a different revision.
+
+## Earlier platform checks
+
 The [compiler](compiler.md#platform-support) can generate seven output formats. The P1 test run used an x86-64 Linux machine. The other six targets were tested under CPU emulation. Native testing on those systems remains open.
 
 | Target | Evidence from this run | Still needed |
