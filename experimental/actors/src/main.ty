@@ -1,6 +1,7 @@
 module main
 from batches import run_batch
 from journal import recovery_check
+from sync import replication_check
 from messages import new_counter
 from messages import new_peak
 from messages import tell_counter
@@ -191,6 +192,7 @@ fn batch_scale(workers: Int) -> Result[Int, String] {
 fn run() -> Result[Int, String] {
     match arg(0) {
         Ok(option) => {
+            if option == "replicate" { return replication_check(arg(1)?) }
             if option == "recover" { return recovery_check(arg(1)?) }
             if option == "serial" { return batch_scale(1) }
             if option == "parallel" { return batch_scale(4) }
@@ -199,7 +201,7 @@ fn run() -> Result[Int, String] {
             if option == "million" { return scale(1000000) }
             if option == "stream" { return stream() }
             if option == "fanin" { return fan_in(1000000) }
-            Err("Run with no arguments or choose 'million', 'stream', 'fanin', 'serial', 'parallel', 'compact', 'billion' or 'recover NEW_DIRECTORY'.")
+            Err("Run with no arguments or choose 'million', 'stream', 'fanin', 'serial', 'parallel', 'compact', 'billion' 'recover NEW_DIRECTORY' or 'replicate NEW_DIRECTORY'.")
         }
         Err(reason) => demo()
     }

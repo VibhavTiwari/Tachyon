@@ -20,7 +20,16 @@ fn process_environment() {
 // on a new private mapping, never by modifying borrowed Tachyon strings.
 fn runtime_process() {
     if mem(157) > 2 {
+        // Slot zero belongs to synchronous process calls. A positive
+        // slot starts an ordinary tracked child without waiting for it.
+        r_label("rt_spawn_files")
+        r_cmp(4,31)
+        r_b_cond(13,".worker.error")
+        r_str(4,27,744)
+        r_b(".process.streams")
         r_label("rt_run_files")
+        r_str(31,27,744)
+        r_label(".process.streams")
         r_str(1,27,720)
         r_str(2,27,728)
         r_str(3,27,736)
@@ -28,6 +37,7 @@ fn runtime_process() {
     }
     r_label("rt_run_process")
     if mem(157) > 2 {
+        r_str(31,27,744)
         r_str(31,27,720)
         r_str(31,27,728)
         r_str(31,27,736)
@@ -58,12 +68,19 @@ fn runtime_process() {
     r_label(".process.launch")
     r_str(0,27,536)
     r_str(30,27,544)
-    r_mov_imm(0,0)
+    if mem(157) > 2 { r_ldr(0,27,744) } else { r_mov_imm(0,0) }
     r_bl("rt_worker_fork")
     r_ldr(30,27,544)
     r_cmp(0,31)
     r_b_cond(11,".worker.error")
     r_b_cond(0,".process.prepare")
+    if mem(157) > 2 {
+        r_ldr(9,27,744)
+        r_cmp(9,31)
+        r_b_cond(0,".process.wait")
+        r_ret()
+        r_label(".process.wait")
+    }
     r_mov_imm(0,0)
     r_b("rt_worker_join")
 

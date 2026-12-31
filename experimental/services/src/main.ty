@@ -1,4 +1,5 @@
 module main
+from capture import capture
 from scheduler import execute
 from scheduler import plan
 from scheduler import replay
@@ -7,7 +8,8 @@ from scheduler import run_checks
 // A request belongs to one actor. The manager owns the state at every
 // boundary. The worker receives a private copy of a single turn.
 type Loop { seed: Int, steps: Int }
-enum Work { Compute(Loop), CountLines(String), WaitMicros(Int) }
+type Snapshot { count: Int, words: List[Int] }
+enum Work { Compute(Loop), CountLines(String), WaitMicros(Int), RecordedLines(Snapshot) }
 type Plan { workers: Int, quantum: Int, deadline: Int, retries: Int, managers: Int, trace: Int }
 type Faults { leaves: Int, managers: Int }
 type Task {
@@ -16,10 +18,10 @@ type Task {
 }
 type Turn {
     actor: Int, slot: Int, ticket: Int, start: Int, end: Int,
-    status: Int, remaining: Int, value: Int, attempts: Int
+    status: Int, remaining: Int, value: Int, attempts: Int, issued_after: Int, supervisor_failures: Int
 }
 type Report {
-    tasks: List[Task], trace: List[Turn], turns: Int, stolen: Int,
+    tasks: List[Task], trace: List[Turn], inputs: List[Snapshot], turns: Int, stolen: Int,
     restarts: Int, escalated: Int, elapsed: Int, peak: Int
 }
 
@@ -58,6 +60,18 @@ fn run() -> Result[Int, String] {
     match arg(0) {
         Ok(command) => {
             if command == "bench" or command == "bench-reverse" { return measure(command == "bench-reverse") }
+            if command == "record" {
+                let saved = capture(arg(1)?, 5000000)?
+                let jobs = [RecordedLines(saved), Compute(Loop(seed: 7, steps: 1000))]
+                let options = plan(2)
+                let report = execute(jobs, options)?
+                replay(jobs, options, report)?
+                if report.tasks.first().failed { return Err("Check the line count and length.") }
+                let count = saved.count
+                let lines = report.tasks.first().value
+                print(f"Replayed {count} recorded bytes and {lines} lines without reopening the file.")
+                return Ok(0)
+            }
             if command == "read" {
                 let source = arg(1)?
                 let jobs = [CountLines(source), Compute(Loop(seed: 7, steps: 1000))]
@@ -68,7 +82,7 @@ fn run() -> Result[Int, String] {
                 print(rows.value)
                 return Ok(0)
             }
-            Err("Choose bench or read PATH.")
+            Err("Choose bench, read PATH or record PATH.")
         }
         Err(_) => run_checks()
     }

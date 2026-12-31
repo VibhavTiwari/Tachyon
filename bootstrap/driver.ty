@@ -119,15 +119,15 @@ fn project_entry(project: String) -> Result[String,String] {
     Ok(entry)
 }
 
-fn project_input(tmp: String, path: String, tests: Bool) -> Result[Int,String] {
+fn project_input(tmp: String, path: String, tests: Bool, header: Int) -> Result[Int,String] {
     // Always prefix relative paths. Directory names cannot become options.
     let dir = if textbyte(path,0) == 47 { path } else { f"./{path}" }
     let entry = project_entry(dir)?
     let src = f"{dir}/src"
     let ids = modules(src,f"{tmp}/sources")?
     if not ids.contains(entry) { return Err("The entry module is missing from src.") }
-    setbyte(1,0)
-    let at = bytes(2,if tests { "T\n" } else { "P\n" })
+    setbyte(header,0)
+    let at = bytes(header+1,if tests { "T\n" } else { "P\n" })
     var end = frame(src,entry,at)?
     for id in ids { if id != entry { end = frame(src,id,end)? } }
     Ok(end)
@@ -240,33 +240,47 @@ fn direct(tmp: String, action: String) -> Result[Int,String] {
         return Err("Use --verify, run, build, check or test.")
     }
     let source = arg(1)?
-    let mode = argument(2)
+    // Put the profile before the mode so that all arguments after an
+    // explicit mode belong to the program, even if they look like options.
+    let option = argument(2)
+    let policy = if option == "--stdio-only" { 37 }
+        else if option == "--require-permissions" { 43 }
+        else if option == "--permissions" { 33 }
+        else if option == "--isolate" { 64 } else { 0 }
+    if policy == 33 and action != "check" { return Err("Inspect permissions with check.") }
+    if policy == 64 and (target_id() != 2 or action == "check") {
+        return Err("Isolation requires a Linux x86-64 build. Use --stdio-only for checks.")
+    }
+    let index = if policy == 0 { 2 } else { 3 }
+    let mode = argument(index)
     if mode != "" and mode != "--dev" and mode != "--production" { return Err("Select --dev or --production.") }
-    if (action == "check" or action == "build") and not missing(3) { return Err("Unexpected build arguments.") }
+    if (action == "check" or action == "build") and not missing(index+1) { return Err("Unexpected build arguments.") }
     if path_kind("./build/tachyon") != 1 { bootstrap(tmp,true)? }
     var code = native_mode()
     if action == "check" { code = 99 } else if mode == "--dev" { code = code-1 }
-    setbyte(0,code)
-    var end = 1
+    let header = if policy == 0 { 1 } else { 2 }
+    if policy != 0 { setbyte(0,policy) }
+    setbyte(header-1,code)
+    var end = header
     if path_kind(source) == 2 {
-        end = project_input(tmp,source,action == "test")?
+        end = project_input(tmp,source,action == "test",header)?
     } else if action == "test" {
-        setbyte(1,0)
+        setbyte(header,0)
         let n = textlen(source)
         if n <= 3 or text_slice(source,n-3,n) != ".ty" { return Err("Test a .ty source file.") }
-        end = bytes(2,"U\n0000000000sample\n")
+        end = bytes(header+1,"U\n0000000000sample\n")
         let start = end
         end = copy_source(source,start)?
         var size = end-start
         for i in 0 until 10 {
-            setbyte(13-i,48+size%10)
+            setbyte(header+12-i,48+size%10)
             size = size/10
         }
         if end > workspace_size()-2 { return Err("Test input exceeds the build budget.") }
         setbyte(end,0)
         setbyte(end+1,0)
         end = end+2
-    } else { end = copy_source(source,1)? }
+    } else { end = copy_source(source,header)? }
     write_block(f"{tmp}/input",0,end)?
     if action == "check" { return Ok(run_files(["./build/tachyon"],f"{tmp}/input","-","")) }
     let app = f"{tmp}/app"
@@ -276,7 +290,7 @@ fn direct(tmp: String, action: String) -> Result[Int,String] {
         return Ok(run_process(["/bin/ln",app,"./build/app"]))
     }
     var command = [app]
-    var i = 3
+    var i = index+1
     while true {
         match arg(i) {
             Ok(value) => { command = command.push(value); i = i+1 }

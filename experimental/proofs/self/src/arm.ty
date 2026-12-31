@@ -1,0 +1,98 @@
+module arm
+from elf import word
+from elf import matches
+from elf import displacement
+from elf import diagnostic
+from elf import unknown
+
+fn call(pc: Int) -> Int {
+    let op = word(pc)
+    if op / 67108864 != 37 { return -1 }
+    pc + 4*displacement(op, 33554432)
+}
+
+// Decode the conditional branch, its target, stderr message and the fixed
+// Linux write/exit sequence. A jump to another error does not qualify.
+fn trap(pc: Int, size: Int, stack: Bool) -> Bool {
+    let kind = if stack { 1409286147 } else { 1409286150 }
+    let count = if stack { 3531606670 } else { 3531607086 }
+    let branch = word(pc)
+    if band(branch, 4278190111) != kind { return false }
+    let handler = pc + 4*displacement(branch / 32, 262144)
+    if handler < 4096 or handler > pc - 16 { return false }
+    if not matches(handler+4, size, [count, 3531604047]) { return false }
+    let adr = word(handler)
+    if band(adr, 2667577375) != 268435469 { return false }
+    let text = handler + 4*displacement(adr / 32, 262144) + band(adr / 536870912, 3)
+    if not diagnostic(text, size, stack) { return false }
+    let jump = word(handler+12)
+    if jump / 67108864 != 5 { return false }
+    let writer = handler + 12 + 4*displacement(jump, 33554432)
+    if writer < 4096 { return false }
+    // Verify the descriptor, retry loop, EINTR path and exit(1).
+    matches(writer, size, [
+        2853110752, 2852979681, 2853045218, 2852652016, 3531606024, 3556769793,
+        2853176296, 2973760543, 1409286211, 3405775840, 1409286498, 3944677407,
+        1409286541, 2332033453, 3942646222, 1426062881, 3531604041, 3943236095,
+        1409286336, 3531603968, 3596551104, 3531604105, 3943235615, 1426062624,
+        3531604000, 2852652016, 3531606952, 3556769793
+    ])
+}
+
+// Recognize the complete straight-line main body and its two calls to
+// the same trusted input routine. We prove the computation between input
+// and return, assuming successful entry, stack reservation and input.
+fn entry_point(size: Int) -> Int {
+    if size < 4300 or size % 4 != 0 { return -1 }
+    if not matches(0, size, [
+        1179403647, 65794, 0, 0, 11993091, 1, 4096, 0, 64, 0, 0, 0, 0, 3670080, 2, 0,
+        1, 5, 0, 0, 0, 0, 0, 0, size, 0, size, 0, 65536, 0,
+        1685382481, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0
+    ]) { return -1 }
+    if not matches(4096, size, [
+        3506619391, 2432697339, 4177548159, 4177549183, 4177531775,
+        4177532799, 4177533823, 4177534847, 4177535871, 4177536895,
+        4177537919, 4177538943, 4177539967, 3533701513, 3406365564
+    ]) { return -1 }
+    let entry = call(4156)
+    if entry < 4172 or (entry != size - 80 and entry != size - 96) { return -1 }
+    if not matches(entry, size, [3506455529, 3506454825, 3944481087]) { return -1 }
+    if not trap(entry+12, size, true) { return -1 }
+    if not matches(entry+16, size, [2847898621, 2432697341, 3506455551, 3531603968]) { return -1 }
+    let input = call(entry+32)
+    if input < 4172 or input >= entry - 32 or input != call(entry+44) { return -1 }
+    if not matches(input, size, [3506455529, 3944481087]) or not trap(input+8,size,true) { return -1 }
+    if not matches(entry+36, size, [4177527776, 3531603968]) { return -1 }
+
+    if not matches(entry+48, size, [4177528800, 4181722089]) { return -1 }
+    // Development preserves x9 + 0 and its overflow check. Production
+    // may erase both because adding zero cannot overflow.
+    if entry == size - 96 {
+        if not matches(entry+56, size, [3531603968, 2868904224]) or
+            not trap(entry+64, size, false) or word(entry+68) != 2852127721 { return -1 }
+    }
+    if word(size-24) != 4181723104 { return -1 }
+    if not matches(size-12, size, [2432713727, 2831252477, 3596551104]) { return -1 }
+    size-20
+}
+
+pub fn arm64(size: Int) -> Operation {
+    let pc = entry_point(size)
+    if pc < 0 { return unknown() }
+    let opcode = word(pc)
+    if opcode == 2868904224 or opcode == 3942646048 {
+        if not trap(pc+4,size,false) { return unknown() }
+        return Operation(code: if opcode == 2868904224 { 43 } else { 45 }, at: pc+3, mask: 64, check: pc+4)
+    }
+    // CMP x9,x0 followed by CSET x0,{eq,ne,lt,ge,le,gt}. CSET is
+    // encoded as CSINC with the inverse condition and both operands zero.
+    if opcode != 3942646079 { return unknown() }
+    let codes = [256,257,60,259,258,62]
+    let words = [2594117600,2594113504,2594154464,2594158560,2594162656,2594166752]
+    for i in 0 until codes.len() {
+        if word(pc+4) == words.at(i) {
+            return Operation(code: codes.at(i), at: pc+5, mask: 16, check: pc)
+        }
+    }
+    unknown()
+}

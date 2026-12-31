@@ -1,6 +1,44 @@
 # Implementation audit
 
-## 31 December 2026
+## 31 December 2026. Security and production readiness
+
+**Pre-alpha. No area has reached L5.** The [roadmap](Tachyon-Roadmap.xlsx) records 38 areas at L1 and two at L0. Model-assisted proofs and accelerator execution lack their defining implementation. For each of the 40 areas, the Maturity sheet keeps the original acceptance test and sets out the evidence needed for promotion. Programme 6 covers security across all areas. A local test or a successful build alone cannot establish production readiness.
+
+### Changes since d042101
+
+| Area | What the checks establish | What remains open |
+| --- | --- | --- |
+| [Security](security.md) | Entry declarations restrict checked host operations, including imports. New projects start with no grants. Both drivers can inspect host use. On Linux x86-64, an isolated program accepted input with one extra kernel filter and limits of 256 MiB address space, 10 seconds of CPU and no core files. | Older programs keep their access by default. File grants check literal paths. They cannot contain filesystem aliases. Isolation still needs external limits on wall time and output and an independent review. |
+| [Language](language.md) and [ownership](ownership.md) | Ordinary, generic and chained calls can check argument labels in order. Ambiguous subtraction across lines gets a diagnostic. Some recursive functions infer their return from the base case. Simple arithmetic may follow a read-only argument without invalidating its owner. | These tests cover particular syntax and borrow rules. General lifetime verification, recursive inference, user comprehension studies and a full debugger remain open. Shared values still use deterministic counts. |
+| [Verification](proofs.md) | Two checker builds read 32 Linux images across eight operations, two CPU architectures and two modes. Checks rejected incorrect operations and damaged inputs. The arithmetic library includes seven natural-number proofs. | The checker covers specific instruction sequences. Other optimisations, memory operations, calling conventions and most of the runtime lack a complete proof. |
+| [Actors](actors.md) | A separate local process recovered a single-writer journal after a lost acknowledgement. Tests reject stale or divergent histories. Recorded runs replay decisions. One million ordinary actors passed. A different test checked one billion two-byte counters and their final sum of 63,999,998,575. | No billion-actor workload with full mailboxes, multi-host consensus, power-loss test or production failover was demonstrated. |
+| [Data](queries.md) and [numerics](numerics.md) | A bounded invoice example checks grants and field visibility per request. The CPU voice example detected 90 of 96 synthetic signals with no detections on 96 synthetic noise frames. | The example trusts its caller identity. A real database, production network stack, speech recognition on real recordings and device execution remain open. |
+| [Self-hosting](../bootstrap/README.md) | Stages two and three matched byte for byte. Both checked-in drivers were reproduced. The [incremental build coordinator](../tools/incremental.ty) now uses Tachyon. Four concurrent builds with different worker counts matched a clean image. | The full workflow still uses 57 shell scripts, eight Perl entry points, six Perl modules and one Windows command file. Counts include interpreter lines and file extensions, excluding snippets. The Mac images still need a physical run. |
+
+### Regressions found and fixed
+
+- A temporary file writer used on its own could omit required runtime functions. The [writer tests](../tests-native/security.ty) now build and execute both variants independently in each mode.
+- When the checked graph exceeded the transfer budget, the coordinator discarded a finished image and ran the compiler again. The [large graph test](../tests-native/backend) now passes with the original one-process result and an identical clean image.
+- An expression followed by a minus on the next line could silently discard the first number. The [language tests](../tests-native/meaning.cases) cover explicit subtraction, intentional negative results and invalid breaks.
+
+### Measured performance
+
+Linux x86-64, 30 samples per row with [the same benchmark](../tools/bench) on the same shared host. Each time is in milliseconds. The edit changes one literal in a project with 512 helpers.
+
+| Build | Median at d042101 | New median | Earlier p95 | New p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Development, clean | 11 | 12 | 14 | 14 |
+| Development, one edit | 58 | 30 | 63 | 32 |
+| Production, clean | 11 | 11 | 12 | 15 |
+| Production, one edit | 56 | 28 | 60 | 30 |
+
+The production sum and tensor runs moved from 9 to 10 ms and 8 to 8.5 ms respectively. Their binaries matched the previous compiler's output byte for byte in both modes on Linux x86-64, ARM64, RISC-V and macOS ARM64. Only Linux x86-64 was timed. On another workload with 1,026 functions, one worker took 59 ms and four took 79.5 ms at the median. Incremental builds and worker counts remain opt-in. Neither a universal speedup nor a speed advantage over Rust has been established. This host lacked a Rust toolchain.
+
+### Linux checks
+
+The standard gate exercised 1,184 source cases in each of check, development and production modes and compared 10,000 generated programs. The separate stress checks processed 600,000 JSON records, repeated a failed shard in a 12,582,912-row job and streamed 10,598,400,000 bytes with an 8 MiB address-space limit. A one-minute fault run accepted 598,286 requests and returned 598,286 replies with seven injected faults. It cannot establish long-term reliability. No continuous test was left running.
+
+## Earlier implementation snapshot on 31 December 2026
 
 The release remains pre-alpha. All 40 [roadmap areas](Tachyon-Roadmap.xlsx) have work in progress. None has passed its entire acceptance criterion. The results here are local Linux x86-64 checks. A cross-built image alone does not establish that a target works.
 

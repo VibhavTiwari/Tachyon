@@ -133,6 +133,38 @@ fn decode(rows: List[String]) -> Result[Journal, String] {
     Ok(journal)
 }
 
+// Used only by the replica worker. Bound each row before allocating a
+// complete line. The workspace belongs to this child for its lifetime.
+pub fn read_replica_file(path: String) -> Result[Journal, String] {
+    if workspace_size() == 0 { workspace(512) }
+    if workspace_size() < 4096 { return Err("A replica needs 4096 private bytes.") }
+    if path_kind(path) != 1 { return Err("Use regular files in a private replica directory.") }
+    let source = open_file(path)?
+    let alphabet = "             -  0123456789       ABCDEFGHIJKLMNOPQRSTUVWXYZ      abcdefghijklmnopqrstuvwxyz"
+    var rows: List[String] = []
+    var parts: List[String] = []
+    while true {
+        let n = read_block(source, 0, 4096)
+        if n < 0 { return Err("Unable to read replica.") }
+        if n == 0 { break }
+        for i in 0 until n {
+            let c = octet(i)
+            if rows.len() >= 772 { return Err("Replica record limit exceeded.") }
+            if c == 10 {
+                rows = rows.push(parts.join(""))
+                let empty: List[String] = []
+                parts = empty
+            } else {
+                if parts.len() >= 160 { return Err("Replica line limit exceeded.") }
+                if c < 32 or c > 122 or textbyte(alphabet, c - 32) != c { return Err("Malformed replica text.") }
+                parts = parts.push(text_slice(alphabet, c - 32, c - 31))
+            }
+        }
+    }
+    if parts.len() != 0 { return Err("Missing final newline.") }
+    decode(rows)
+}
+
 pub fn restore(path: String) -> Result[Journal, String] {
     let file = open_file(path)?
     var data: List[String] = []

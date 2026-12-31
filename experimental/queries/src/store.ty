@@ -1,0 +1,93 @@
+module store
+
+fn label(text: String) -> Bool {
+    let n = textlen(text)
+    if n == 0 or n > 128 { return false }
+    for i in 0 until n {
+        let byte = textbyte(text, i)
+        if byte < 32 or byte == 127 { return false }
+    }
+    true
+}
+
+// Load only through a trusted application. Keep order strictly increasing
+// within each tenant so a page cursor cannot skip duplicate invoice IDs.
+pub fn load(rows: List[Invoice], grants: List[Grant]) -> Result[Database, String] {
+    if rows.len() > 4096 or grants.len() > 256 { return Err("Table capacity exceeded.") }
+    var policy: Map[Int, Grant] = {}
+    for grant in grants {
+        if grant.user < 1 or grant.tenant < 1 or grant.revision < 1 or policy.contains(grant.user) {
+            return Err("Invalid access policy.")
+        }
+        policy = policy.put(grant.user, grant)
+    }
+    var last: Map[Int, Int] = {}
+    for row in rows {
+        if row.tenant < 1 or row.owner < 1 or row.paise < 0 or not label(row.code) or
+            textlen(row.private_note) > 1024 or row.number <= last.get_or(row.tenant, 0) {
+            return Err("Invalid row or ordering.")
+        }
+        last = last.put(row.tenant, row.number)
+    }
+    Ok(Database(rows: rows, grants: policy))
+}
+
+pub fn revoke(db: Database, user: Int) -> Result[Database, String] {
+    if not db.grants.contains(user) { return Err("Unknown grant.") }
+    Ok(Database(..db, grants: db.grants.delete(user)))
+}
+
+fn check(db: Database, viewer: Principal, query: Query) -> Result[Bool, String] {
+    if viewer.user <= 0 or viewer.revision <= 0 or query.tenant <= 0 { return Err("Access denied.") }
+    let grant = match db.grants[viewer.user] {
+        Some(rule) => rule
+        None => { return Err("Access denied.") }
+    }
+    if grant.user != viewer.user or grant.revision != viewer.revision or grant.tenant != query.tenant {
+        return Err("Access denied.")
+    }
+    match grant.access {
+        OwnRows => { if query.amounts { return Err("Access denied.") }; Ok(false) }
+        Accounts => Ok(true)
+        Suspended => Err("Access denied.")
+    }
+}
+
+fn matches(row: Invoice, filter: Filter) -> Bool {
+    match filter {
+        AllInvoices => true
+        ByNumber(number) => row.number == number
+        ByCode(code) => row.code == code
+        Paid(value) => row.paid == value
+    }
+}
+
+// Query arguments are typed data. No string is parsed as a predicate.
+// Neither the original invoice nor the private note goes to a caller.
+pub fn select(db: Database, viewer: Principal, query: Query) -> Result[List[Hit], String] {
+    let accounts = check(db, viewer, query)?
+    if query.after < 0 or query.limit < 1 or query.limit > 100 { return Err("Invalid page.") }
+    match query.filter {
+        ByCode(code) => { if not label(code) { return Err("Invalid code.") } }
+        ByNumber(number) => { if number <= 0 { return Err("Invalid invoice number.") } }
+        _ => { 0 }
+    }
+    var out: List[Hit] = []
+    for row in db.rows {
+        if row.tenant != query.tenant or (not accounts and row.owner != viewer.user) { continue }
+        if row.number <= query.after or not matches(row, query.filter) { continue }
+        let amount = if query.amounts { Visible(row.paise) } else { Hidden }
+        out = out.push(Hit(number: row.number, paid: row.paid, amount: amount))
+        if out.len() == query.limit { break }
+    }
+    Ok(out)
+}
+
+// Keep bindings, IDs, private fields and even failure descriptions out of
+// application logs. Detailed errors are returned to the trusted caller.
+pub fn audit(result: Result[List[Hit], String]) -> String {
+    match result {
+        Ok(rows) => { let n = rows.len(); if n == 1 { "Read 1 row." } else { f"Read {n} rows." } }
+        Err(_) => "Request refused."
+    }
+}

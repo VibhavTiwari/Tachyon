@@ -176,6 +176,8 @@ fn module_visit(m,depth) -> Int {
             module_top_line()
         }
     }
+    if m == mem(132) { policy_declaration() }
+    else if word("permissions") { fail("Only the entry module can grant permissions.") }
     poke(m+6,mem(3))
     poke(m+7,stop)
     poke(135,mem(135)+stop-mem(3))
@@ -347,6 +349,8 @@ fn project_sources() {
     } else {
         lex()
         if mem(144) != 0 { omit_tests() }
+        policy_declaration()
+        poke(15,mem(3))
     }
     0
 }

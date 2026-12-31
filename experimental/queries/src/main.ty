@@ -1,0 +1,190 @@
+module main
+from store import load
+from store import select
+from store import revoke
+from store import audit
+
+// The application supplies grants and the authenticated principal.
+// Only Query fields may come from a remote request.
+enum Access { OwnRows, Accounts, Suspended }
+type Grant { user: Int, tenant: Int, revision: Int, access: Access }
+type Principal { user: Int, revision: Int }
+type Invoice {
+    tenant: Int, number: Int, owner: Int, paid: Bool, code: String,
+    paise: Int, private_note: String
+}
+type Database { rows: List[Invoice], grants: Map[Int, Grant] }
+enum Filter { AllInvoices, ByNumber(Int), ByCode(String), Paid(Bool) }
+type Query { tenant: Int, filter: Filter, amounts: Bool, after: Int, limit: Int }
+enum Price { Hidden, Visible(Int) }
+type Hit { number: Int, paid: Bool, amount: Price }
+
+fn example() -> Result[Database, String] {
+    let grants = [
+        Grant(user: 8, tenant: 1, revision: 4, access: OwnRows),
+        Grant(user: 9, tenant: 1, revision: 7, access: Accounts),
+        Grant(user: 10, tenant: 2, revision: 2, access: OwnRows),
+        Grant(user: 11, tenant: 1, revision: 2, access: Suspended)
+    ]
+    let a = Invoice(tenant: 1, number: 1, owner: 8, paid: true, code: "O'Connor", paise: 500,
+        private_note: "private delivery instructions")
+    let b = Invoice(..a, number: 2, owner: 12, code: "100%")
+    let c = Invoice(..a, number: 3, code: "team_*", paid: false, paise: 800)
+    let d = Invoice(..a, tenant: 2, owner: 10, paise: 1000)
+    load([a, d, b, c], grants)
+}
+
+fn request() -> Query { Query(tenant: 1, filter: AllInvoices, amounts: false, after: 0, limit: 10) }
+
+fn demo() -> Result[Int, String] {
+    let db = example()?
+    let viewer = Principal(user: 8, revision: 4)
+    let query = Query(..request(), filter: ByCode("O'Connor"))
+    let matches = select(db, viewer, query)?
+    print(audit(Ok(matches)))
+    for row in matches {
+        let number = row.number
+        let paid = row.paid
+        print(f"Invoice {number}, paid {paid}")
+    }
+    Ok(0)
+}
+
+fn main() {
+    match demo() {
+        Ok(code) => quit(code)
+        Err(reason) => { print(reason); quit(1) }
+    }
+}
+
+fn rejected(result: Result[List[Hit], String]) -> Bool {
+    match result {
+        Ok(_) => false
+        Err(reason) => reason == "Access denied."
+    }
+}
+
+fn count(result: Result[List[Hit], String]) -> Int {
+    match result { Ok(hits) => hits.len(), Err(_) => -1 }
+}
+
+fn checks() -> Result[Int, String] {
+    let db = example()?
+    let owner = Principal(user: 8, revision: 4)
+    let clerk = Principal(user: 9, revision: 7)
+    let base = request()
+    let personal = select(db, owner, base)?
+    if personal.len() != 2 or personal.first().number != 1 or personal.last().number != 3 {
+        return Err("Owner filtering failed.")
+    }
+    for row in personal {
+        match row.amount { Visible(_) => { return Err("Secret amount escaped.") }, Hidden => { 0 } }
+    }
+    let page = Query(..base, after: 1, limit: 1)
+    if select(db, owner, page)?.first().number != 3 { return Err("Pagination included another owner.") }
+    if count(select(db, owner, Query(..base, filter: ByNumber(2)))) != 0 { return Err("Leaked a private row.") }
+    if count(select(db, owner, Query(..base, filter: ByNumber(999)))) != 0 { return Err("Revealed a missing row.") }
+    let prices = Query(..base, amounts: true, filter: Paid(true))
+    if not rejected(select(db, owner, prices)) { return Err("Amount projection was not authorised.") }
+    let paid = select(db, clerk, prices)?
+    if paid.len() != 2 { return Err("Clerk view included another tenant.") }
+    for row in paid {
+        match row.amount {
+            Visible(amount) => { if amount != 500 { return Err("Wrong amount.") } }
+            Hidden => { return Err("Missing authorised amount.") }
+        }
+    }
+    if not rejected(select(db, clerk, Query(..base, tenant: 2))) { return Err("Tenant boundary failed.") }
+    for id in [0, 7, 11] {
+        if not rejected(select(db, Principal(user: id, revision: 2), base)) { return Err("Inactive principal accepted.") }
+    }
+    if not rejected(select(db, Principal(..owner, revision: 3), base)) { return Err("Stale session accepted.") }
+    let changed = revoke(db, owner.user)?
+    if not rejected(select(changed, owner, base)) or count(select(changed, clerk, base)) != 3 {
+        return Err("Revocation failed or affected another grant.")
+    }
+    for literal in ["%", "*", "100", "team", "o'connor", "code = 'O'Connor'"] {
+        if count(select(db, clerk, Query(..base, filter: ByCode(literal)))) != 0 { return Err("Expanded a literal.") }
+    }
+    for exact in ["O'Connor", "100%", "team_*"] {
+        if count(select(db, clerk, Query(..base, filter: ByCode(exact)))) != 1 { return Err("Failed literal equality.") }
+    }
+    if audit(Ok(paid)) != "Read 2 rows." or audit(select(changed, owner, base)) != "Request refused." {
+        return Err("Unexpected audit fields.")
+    }
+    Ok(0)
+}
+
+test "every lookup enforces tenant, user, revision, role and projection" {
+    match checks() {
+        Ok(code) => { assert code == 0 }
+        Err(problem) => { print(problem); assert false }
+    }
+}
+
+fn invalid(result: Result[Database, String]) -> Bool {
+    match result { Ok(_) => false, Err(_) => true }
+}
+
+fn limits() -> Result[Int, String] {
+    let source = example()?
+    let first = source.rows.first()
+    let grant = source.grants.at(9)
+    let user = Principal(user: 9, revision: 7)
+    let base = request()
+    if not invalid(load([first, first], [grant])) or not invalid(load([first], [grant, grant])) { return Err("Duplicate input.") }
+    let no_grants: List[Grant] = []
+    if not rejected(select(load([first], no_grants)?, user, base)) { return Err("Default access was allowed.") }
+    var code = "x"
+    for i in 0 until 7 { code = concat(code, code) }
+    let wide = concat(code, "a")
+    if not invalid(load([Invoice(..first, code: wide)], [grant])) { return Err("Oversize column.") }
+    let valid = load([Invoice(..first, code: code)], [grant])?
+    if count(select(valid, user, Query(..base, filter: ByCode(code)))) != 1 { return Err("Incorrect boundary.") }
+    for bad in [Query(..base, after: -1), Query(..base, limit: 0), Query(..base, limit: 101),
+        Query(..base, filter: ByNumber(0)), Query(..base, filter: ByCode(wide)),
+        Query(..base, filter: ByCode("a\nb"))] {
+        let result = select(source, user, bad)
+        if count(result) != -1 or audit(result) != "Request refused." { return Err("Invalid filter accepted.") }
+    }
+    Ok(0)
+}
+
+test "reject ambiguous grants, repeated keys, invalid page sizes and overlong values" {
+    match limits() {
+        Ok(code) => { assert code == 0 }
+        Err(problem) => { print(problem); assert false }
+    }
+}
+
+fn capacity() -> Result[Int, String] {
+    let source = example()?
+    let first = source.rows.first()
+    let role = source.grants.at(9)
+    var ids: List[Int] = []
+    for i in 1 to 4096 { ids = ids.push(i) }
+    let grants = ids.take(256).map(fn(n) { Grant(..role, user: n) })
+    let rows = ids.map(fn(n) { Invoice(..first, number: n) })
+    let db = load(rows, grants)?
+    if not invalid(load(rows.push(Invoice(..first, number: 4097)), grants)) or
+        not invalid(load(rows, grants.push(Grant(..role, user: 257)))) { return Err("Table size bounds failed.") }
+    let user = Principal(user: 256, revision: 7)
+    let page = Query(..request(), limit: 100)
+    let result = select(db, user, page)?
+    if result.len() != 100 or result.last().number != 100 { return Err("Results exceeded the page limit.") }
+    let last = select(db, user, Query(..page, after: 4095))?
+    if last.len() != 1 or last.first().number != 4096 or audit(Ok(last)) != "Read 1 row." {
+        return Err("Missing last item.")
+    }
+    if count(select(db, user, Query(..page, after: 9223372036854775807))) != 0 {
+        return Err("Cursor wrapped.")
+    }
+    Ok(0)
+}
+
+test "maximum table, policy, cursor and response size" {
+    match capacity() {
+        Ok(code) => { assert code == 0 }
+        Err(problem) => { print(problem); assert false }
+    }
+}

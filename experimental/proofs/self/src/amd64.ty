@@ -1,0 +1,141 @@
+module amd64
+from elf import base
+from elf import word
+from elf import matches
+from elf import displacement
+from elf import unknown
+from elf import diagnostic
+
+// The checker recognises one linked instruction layout. All variable
+// offsets are decoded from the file, bounded, and followed as data.
+fn byte_at(i: Int) { octet(base()+i) }
+
+fn nibble(ch: Int) {
+    if ch >= 48 and ch <= 57 { ch-48 }
+    else if ch >= 97 and ch <= 102 { ch-87 }
+    else { -1 }
+}
+
+fn pattern(at: Int, limit: Int, hex: String) -> Bool {
+    let n = textlen(hex)
+    if n%2 != 0 or at < 4096 or at > limit-n/2 { return false }
+    for i in 0 until n/2 {
+        let high = nibble(textbyte(hex,2*i))
+        let low = nibble(textbyte(hex,2*i+1))
+        if high < 0 or low < 0 or byte_at(at+i) != 16*high+low { return false }
+    }
+    true
+}
+
+fn relative(offset: Int) { offset+4+displacement(word(offset),2147483648) }
+
+// Validate the complete ELF header and all three program headers. The
+// executable and non-executable segments must not overlap even by a page.
+fn code_limit(size: Int) -> Int {
+    if size < 8192 { return -1 }
+    let end = word(96)
+    let data = (end+4095)/4096*4096
+    let bytes = size-data
+    if end < 4700 or bytes < 128 { return -1 }
+    if not matches(0, size, [
+        1179403647,65794,0,0,4063235,1,4096,0,64,0,0,0,0,3670080,3,0,
+        1,5,0,0,0,0,0,0,end,0,end,0,4096,0,
+        1685382481,6,0,0,0,0,0,0,0,0,0,0,4096,0,
+        1,4,data,0,data,0,data,0,bytes,0,bytes,0,4096,0
+    ]) { return -1 }
+    end
+}
+
+// This calling convention saves the address of the next instruction
+// in the link slot before the relative jump to the callee.
+fn call(at: Int, end: Int) -> Int {
+    if at > end-16 or not pattern(at,end,"488d050900000048894570e9") { return -1 }
+    relative(at+12)
+}
+
+fn start(end: Int) -> Int {
+    // Reserve and clear the generated program's initial runtime frame.
+    if not pattern(4096,end,"4881ec00010000488dac248000000048c7457800000000488da42450ffffff488d042448894558") or
+        not pattern(4135,end,"488b4558488b4d78488988a0000000488b4558488b4d78488988a8000000") { return -1 }
+    for i in 0 until 9 {
+        let at = 4165+12*i
+        if not pattern(at,end,"488b4558488b4d78488948") or byte_at(at+11) != 32+8*i { return -1 }
+    }
+    if not pattern(4273,end,"bb00000c00488b45584829d848894560") { return -1 }
+    call(4289,end)
+}
+
+// Verify the entire stderr writer through exit(1). syscalls are entered
+// after saving the guest registers, setting fd/buffer/count in the host
+// convention, and loading the syscall number into eax.
+fn writer(at: Int, end: Int) -> Bool {
+    let args = "4c895dd8488975e848897df04c8945f84c894d004c8955084c89e74c89ee4c89f2"
+    // write(2, message, length), check for error, restore saved registers.
+    if not pattern(at,end,"4d89c44989f54989fe41b904000000") or not pattern(at+15,end,args) or
+        not pattern(at+48,end,"b8010000000f05483d01f0ffff720448f7d8f84989c44c8b5dd8488b75e8488b7df04c8b45f84c8b4d004c8b5508") {
+        return false
+    }
+    // Retry partial writes and EINTR. Finish only through the error exit.
+    if not pattern(at+94,end,"0f8330000000488b4d784939cc0f8e310000004c01e64c29e70f8583ffffff") or
+        not pattern(at+125,end,"bb020000004939d80f841700000041bc00000000ff6570bb040000004939dc0f845effffff41bc01000000") {
+        return false
+    }
+    pattern(at+168,end,"41b901000000") and pattern(at+174,end,args) and pattern(at+207,end,"b83c0000000f05")
+}
+
+fn trap(pc: Int, end: Int, size: Int, stack: Bool) -> Bool {
+    let branch = if stack { "0f82" } else { "0f80" }
+    let args = if stack { "4889c6bf5400000041b802000000e9" } else { "4889c6bf6100000041b802000000e9" }
+    if pc > end-6 or not pattern(pc,end,branch) { return false }
+    let handler = relative(pc+2)
+    if handler < 4305 or handler > pc-26 or not pattern(handler,end,"488d05") { return false }
+    let text = relative(handler+3)
+    if text < (end+4095)/4096*4096 or not diagnostic(text,size,stack) { return false }
+    if not pattern(handler+7,end,args) { return false }
+    writer(relative(handler+22),end)
+}
+
+fn computation(end: Int, size: Int) -> Int {
+    let entry = start(end)
+    if entry < 4305 or entry > end-129 { return -1 }
+    // Test stack space, save link and frame pointer, reserve two inputs.
+    if not pattern(entry,end,"488d5c24f0488d5bf0488b4d604839cb0f82") or
+        not pattern(entry+22,end,"ff7570ff7568488d042448894568488d6424f041bc00000000") { return -1 }
+    let input = call(entry+47,end)
+    if input < 4305 or input > entry-32 or not pattern(input,end,"488d5c24f0488b4d604839cb0f82") or
+        not pattern(entry+63,end,"4c89242441bc00000000") or input != call(entry+73,end) { return -1 }
+    if not trap(entry+16,end,size,true) or not trap(input+12,end,size,true) { return -1 }
+    // Save b, load a. Development emits an extra checked add-zero.
+    if not pattern(entry+89,end,"4c89642408488b1c24") { return -1 }
+    var pc = entry+98
+    if pattern(pc,end,"41bc00000000") {
+        if not pattern(pc+6,end,"4c89e14989dc4901ccf5") or
+            not trap(pc+16,end,size,false) or not pattern(pc+22,end,"4c89e3") { return -1 }
+        pc = pc+25
+    }
+    if not pattern(pc,end,"4c8b642408") or not pattern(end-14,end,"488d6424108f45688f4570ff6570") { return -1 }
+    pc+5
+}
+
+pub fn x86(size: Int) -> Operation {
+    let end = code_limit(size)
+    if end < 0 { return unknown() }
+    let pc = computation(end,size)
+    if pc < 0 { return unknown() }
+    // CMP rbx,r12 followed by SETcc al, zero extension and return in r12.
+    if pc == end-26 and pattern(pc,end,"4c39e30f") and pattern(pc+5,end,"c00fb6c04989c4") {
+        let flags = [148,149,156,157,158,159]
+        let codes = [256,257,60,259,258,62]
+        for i in 0 until flags.len() {
+            if byte_at(pc+4) == flags.at(i) {
+                return Operation(code: codes.at(i), at: pc+4, mask: 1, check: pc+5)
+            }
+        }
+    }
+    // Move b into rcx and a into r12. CMC after ADD preserves signed OF.
+    if not pattern(pc,end,"4c89e14989dc49") { return unknown() }
+    let add = pc == end-30 and pattern(pc+7,end,"01ccf5")
+    let sub = pc == end-29 and pattern(pc+7,end,"29cc")
+    if not (add or sub) or not trap(end-20,end,size,false) { return unknown() }
+    Operation(code: if add { 43 } else { 45 }, at: pc+7, mask: 40, check: end-19)
+}

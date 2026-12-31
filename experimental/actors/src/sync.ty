@@ -1,0 +1,210 @@
+module sync
+from journal import save
+from journal import restore
+from journal import read_replica_file
+from replica import start_stream
+from replica import checkpoint
+from replica import admit
+from replica import advance
+from replica import describe
+from replica import open_stream
+
+fn same(first: Image, second: Image) -> Bool {
+    first.channel == second.channel and first.seq == second.seq and first.active == second.active and
+        first.backup == second.backup and first.payload == second.payload
+}
+
+fn prefix(log: Journal, through: Int) -> Result[Journal, String] {
+    if through < log.base.seq or through > log.live.seq { return Err("Missing common checkpoint.") }
+    var head = open_stream(log.base, log.capacity)?
+    for i in 0 until through - log.base.seq {
+        head = advance(admit(head, log.records.at(i).packet)?)?
+    }
+    Ok(head)
+}
+
+// Both supplied histories have already been checked by the journal reader.
+// Require a common committed state and identical decisions across every
+// overlapping position. Replaying only the tail preserves the local window.
+fn extend(local: Journal, upstream: Journal) -> Result[Journal, String] {
+    if local.live.channel != upstream.live.channel { return Err("Wrong replica channel.") }
+    if local.inbox.len() != 0 { return Err("Do not replace a writer with a replica.") }
+    if upstream.live.seq < local.live.seq { return Err("Stale replica generation.") }
+    let anchor = if local.base.seq > upstream.base.seq { local.base.seq } else { upstream.base.seq }
+    let a = prefix(local, anchor)?
+    let b = prefix(upstream, anchor)?
+    if not same(a.live, b.live) { return Err("Divergent checkpoint.") }
+    let at = upstream.base.seq
+    for distance in 0 until local.live.seq - anchor {
+        let seq = anchor + distance
+        let saved = local.records.at(seq - local.base.seq)
+        let other = upstream.records.at(seq - at)
+        if describe(saved.packet)? != describe(other.packet)? or saved.outcome != other.outcome {
+            return Err("Divergent command history.")
+        }
+    }
+    var next = local
+    for i in local.live.seq - at until upstream.records.len() {
+        let row = upstream.records.at(i)
+        next = advance(admit(next, row.packet)?)?
+        if next.records.last().outcome != row.outcome { return Err("Divergent handler decision.") }
+    }
+    if not same(next.live, upstream.live) { return Err("Replica state differs.") }
+    Ok(next)
+}
+
+fn apply(local: String, upstream: String) -> Result[Int, String] {
+    let before = read_replica_file(local)?
+    let source = read_replica_file(upstream)?
+    let updated = extend(before, source)?
+    if updated.live.seq != before.live.seq { save(local, updated)? }
+    Ok(updated.live.seq)
+}
+
+fn launch(slot: Int, local: String, upstream: String, lose_ack: Bool) -> Bool {
+    let pid = worker_fork(slot)
+    if pid == 0 {
+        match apply(local, upstream) {
+            Ok(_) => { if lose_ack { quit(23) }; quit(0) }
+            Err(reason) => quit(17)
+        }
+    }
+    pid > 0
+}
+
+// Never leave a launched child behind on timeout or sibling failure.
+// An absent acknowledgement is ambiguous. Retry against the same journal.
+fn wait_for(slot: Int, start: Int, deadline: Int) -> Int {
+    while true {
+        let now = monotonic_us()
+        if now < start or now - start >= deadline {
+            worker_cancel(slot)
+            return -1
+        }
+        let status = worker_poll(slot)
+        if status != -3 { return status }
+    }
+    -1
+}
+
+pub fn catch_up(local: String, upstream: String, budget_us: Int) -> Result[Int, String] {
+    if not workers_supported() or local == upstream or budget_us <= 0 or budget_us > 60000000 {
+        return Err("Use distinct replica paths and a deadline of 1 to 60000000 microseconds.")
+    }
+    let start = monotonic_us()
+    if start < 0 or not launch(0, local, upstream, false) { return Err("Cannot launch replica worker.") }
+    let status = wait_for(0, start, budget_us)
+    if status == 0 { return Ok(0) }
+    if status == 17 { return Err("Invalid replica history or publication failed.") }
+    Err("No acknowledgement. Reload and retry the original generation.")
+}
+
+fn commit(log: Journal, command: CounterMessage) -> Result[Journal, String] {
+    let packet = Packet(channel: log.live.channel, seq: log.live.seq + 1, message: command)
+    advance(admit(log, packet)?)
+}
+
+fn refused(result: Result[Int, String]) -> Bool {
+    match result { Ok(_) => false, Err(_) => true }
+}
+
+pub fn replication_check(directory: String) -> Result[Int, String] {
+    let source = f"{directory}/writer.tyq"
+    let a = f"{directory}/first.tyq"
+    let b = f"{directory}/second.tyq"
+    let foreign = f"{directory}/foreign.tyq"
+    if textlen(directory) == 0 or path_kind(directory) != 2 { return Err("Choose a private directory.") }
+    for path in [source, a, b, foreign] {
+        if path_kind(path) != 0 { return Err("Choose a fresh replica directory.") }
+    }
+    let empty = start_stream(13, 10, 16)?
+    save(a, empty)?
+    save(b, empty)?
+    var leader = commit(empty, Add(7))?
+    leader = commit(leader, SwitchTo(2))?
+    save(source, leader)?
+    // B is disconnected. A observes a version change with the same logical total.
+    catch_up(a, source, 5000000)?
+    let first = restore(a)?
+    if not same(first.live, leader.live) or first.live.active != 2 or first.live.payload != 35 or
+        restore(b)?.live.seq != 0 { return Err("Isolation failed.") }
+    for change in [Add(2147483647), Add(-2147483647), SwitchTo(2), Add(1), Revert, SwitchTo(99)] {
+        leader = commit(leader, change)?
+    }
+    let pending = Packet(channel: 13, seq: 9, message: Add(1000))
+    save(source, admit(leader, pending)?)?
+    // Both replicas now reconnect to a frozen publication. A exits after
+    // replacement, before the parent sees a success acknowledgement.
+    let start = monotonic_us()
+    if start < 0 or not launch(0, a, source, true) { return Err("Cannot launch first worker.") }
+    if not launch(1, b, source, false) { worker_cancel(0); return Err("Cannot launch second worker.") }
+    let status_a = wait_for(0, start, 5000000)
+    let status_b = wait_for(1, start, 5000000)
+    if status_a != 23 or status_b != 0 { return Err("Expected exactly one lost acknowledgement.") }
+    catch_up(a, source, 5000000)?
+    for path in [a, b] {
+        let follower = restore(path)?
+        if not same(follower.live, leader.live) or follower.inbox.len() != 0 or follower.live.payload != 18 or
+            follower.records.at(2).outcome != "fallback" or follower.records.last().outcome != "rejected" {
+            return Err("Committed results diverged.")
+        }
+    }
+    // Checkpoint B and resume it from an upstream retaining more history.
+    save(b, checkpoint(restore(b)?))?
+    leader = commit(leader, Add(1000))?
+    save(source, leader)?
+    catch_up(b, source, 5000000)?
+    catch_up(a, source, 5000000)?
+    save(foreign, first)?
+    if not refused(catch_up(b, foreign, 5000000)) { return Err("Accepted stale publication.") }
+    save(foreign, start_stream(21, 0, 8)?)?
+    if not refused(catch_up(a, foreign, 5000000)) { return Err("Accepted foreign publication.") }
+    // Identical payload at version 9, different rejected switch at 8.
+    let divergent = commit(commit(prefix(leader, 7)?, SwitchTo(51))?, Add(1000))?
+    if not same(divergent.live, leader.live) { return Err("Invalid conflict fixture.") }
+    save(foreign, divergent)?
+    if not refused(catch_up(a, foreign, 5000000)) { return Err("Accepted a conflicting duplicate.") }
+    var block = "A"
+    for i in 1 to 15 { block = concat(block, block) }
+    write_file(foreign, block)?
+    if not refused(catch_up(a, foreign, 5000000)) { return Err("Accepted unbounded line.") }
+    if not same(restore(a)?.live, leader.live) or not same(restore(b)?.live, leader.live) {
+        return Err("A rejected delivery changed state.")
+    }
+    print("Two replica processes reached sequence 9 and total 1018. Lost acknowledgement, migration and rollback passed.")
+    Ok(0)
+}
+
+fn blocked(result: Result[Journal, String]) -> Bool {
+    match result { Ok(_) => false, Err(_) => true }
+}
+
+fn overlap_check() -> Result[Int, String] {
+    let empty = start_stream(5, 10, 4)?
+    let first = commit(empty, Add(2))?
+    let upgraded = commit(first, SwitchTo(2))?
+    let next = commit(checkpoint(upgraded), Add(-1))?
+    if not blocked(extend(first, next)) or not blocked(extend(next, first)) {
+        return Err("Missing prefix or stale snapshot accepted.")
+    }
+    let fork = commit(commit(empty, Add(3))?, SwitchTo(2))?
+    if not blocked(extend(fork, next)) { return Err("Conflicting checkpoints accepted.") }
+    let committed = extend(upgraded, next)?
+    if committed.live.payload != 23 or committed.live.seq != 3 { return Err("Missing upgrade or delta.") }
+    let high = open_stream(Image(channel: 5, seq: 9223372036854775806, active: 1, backup: 0, payload: 8), 1)?
+    let terminal = commit(high, Add(7))?
+    let caught = extend(high, terminal)?
+    if not same(extend(caught, terminal)?.live, terminal.live) { return Err("Upper sequence limit failed.") }
+    let packet = Packet(channel: 5, seq: 1, message: Add(1))
+    if not blocked(extend(admit(empty, packet)?, first)) { return Err("Replaced a pending command.") }
+    let delayed = extend(empty, admit(empty, packet)?)?
+    if delayed.live.seq != 0 or delayed.inbox.len() != 0 { return Err("Mirrored an uncommitted packet.") }
+    Ok(0)
+}
+
+test "replica histories refuse rollback, checkpoint gaps and uncommitted replacement" {
+    match overlap_check() {
+        Ok(code) => { assert code == 0 }
+        Err(problem) => { print(problem); assert false }
+    }
+}

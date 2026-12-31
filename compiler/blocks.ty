@@ -213,6 +213,11 @@ fn blk_statement(hint) {
     } else {
         let node = expr(1, 0, blk_hint(hint))
         if token() == 61 { fail("Assign to a variable name, or use '==' to compare values.") }
+        // A leading minus could discard a complete numeric expression.
+        // A declaration, assignment or Unit statement has no such value.
+        if token() == 45 and newline() and numeric(typ(node)) {
+            fail("The previous number would be ignored. Put '-' at the end of that line to subtract, or end it with ';' to start a negative value.")
+        }
         node
     }
 }

@@ -1,0 +1,86 @@
+// Opt-in Linux x86-64 process policy. The entry stub runs before main,
+// while still single-threaded. Any setup failure exits without calling main.
+// Lower both soft and hard limits, preserving tighter inherited limits.
+fn isolated_limit(resource, ceiling, keep: String) {
+    r_mov_imm(0,resource)
+    r_add_imm(1,31,0)
+    host_syscall(454)
+    r_b_cond(2,"rt_failed")
+    r_ldr(9,31,0)
+    r_mov_imm(10,ceiling)
+    r_cmp(9,10)
+    r_b_cond(9,keep)
+    r_mov(9,10)
+    r_label(keep)
+    r_str(9,31,0)
+    r_str(9,31,8)
+    r_mov_imm(0,resource)
+    r_add_imm(1,31,0)
+    host_syscall(455)
+    r_b_cond(2,"rt_failed")
+}
+
+// Classic BPF sock_filter consists of a 16-bit opcode, two jump counts
+// and a 32-bit operand. The target is little-endian. Keep the filter on
+// the initial stack only until the kernel has copied and validated it.
+fn isolated_rule(i,opcode,yes,no,k) {
+    let low = opcode+yes*65536+no*16777216
+    r_mov_imm(9,bor(low,shl(k,32)))
+    r_str(9,31,16+i*8)
+}
+
+fn isolated_entry() {
+    r_sub_imm(31,31,256)
+    isolated_limit(9,268435456,".isolate.memory")
+    isolated_limit(0,10,".isolate.cpu")
+    isolated_limit(4,0,".isolate.core")
+    r_mov_imm(0,38)
+    r_mov_imm(1,1)
+    r_mov_imm(2,0)
+    host_syscall(453)
+    r_b_cond(2,"rt_failed")
+    let deny = 2147483648
+    let allow = 2147418112
+    isolated_rule(0,32,0,0,4)
+    isolated_rule(1,21,1,0,3221225534)
+    isolated_rule(2,6,0,0,deny)
+    isolated_rule(3,32,0,0,0)
+    // exit, exit_group, munmap.
+    isolated_rule(4,21,0,1,60)
+    isolated_rule(5,6,0,0,allow)
+    isolated_rule(6,21,0,1,231)
+    isolated_rule(7,6,0,0,allow)
+    isolated_rule(8,21,0,1,11)
+    isolated_rule(9,6,0,0,allow)
+    // read from 0 only. write to 1 or 2 only.
+    isolated_rule(10,21,0,4,0)
+    isolated_rule(11,32,0,0,16)
+    isolated_rule(12,21,0,1,0)
+    isolated_rule(13,6,0,0,allow)
+    isolated_rule(14,6,0,0,deny)
+    isolated_rule(15,21,0,5,1)
+    isolated_rule(16,32,0,0,16)
+    isolated_rule(17,21,1,0,1)
+    isolated_rule(18,21,0,1,2)
+    isolated_rule(19,6,0,0,allow)
+    isolated_rule(20,6,0,0,deny)
+    // mmap only for private anonymous read/write data. No executable
+    // mappings or file-backed storage. All other operations are denied.
+    isolated_rule(21,21,0,5,9)
+    isolated_rule(22,32,0,0,32)
+    isolated_rule(23,21,0,3,3)
+    isolated_rule(24,32,0,0,40)
+    isolated_rule(25,21,0,1,34)
+    isolated_rule(26,6,0,0,allow)
+    isolated_rule(27,6,0,0,deny)
+    r_mov_imm(9,28)
+    r_str(9,31,0)
+    r_add_imm(9,31,16)
+    r_str(9,31,8)
+    r_mov_imm(0,22)
+    r_mov_imm(1,2)
+    r_add_imm(2,31,0)
+    host_syscall(453)
+    r_b_cond(2,"rt_failed")
+    r_add_imm(31,31,256)
+}

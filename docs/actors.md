@@ -97,7 +97,7 @@ The first call reserves a shared result buffer of `8 * (33 + actor_count)` bytes
 
 Workers inherit a snapshot of the input. They write disjoint result ranges and mark completion last. The parent joins every started worker before returning a list. If a worker exits unexpectedly or omits the completion marker, the parent retries that whole range once from the original inputs. An actor error such as overflow fails the batch. The caller never receives a partial list.
 
-Use trusted, deterministic handlers without external side effects. A retry can execute a handler twice. Workers inherit open descriptors and can access the shared result mapping. A hung handler can block the join. This API has no cross-worker subscriptions, work stealing or timeout. It returns an error on targets without native workers.
+Use trusted, deterministic handlers without external side effects. A retry can execute a handler twice. Workers inherit open descriptors and can access the shared result mapping. A hung handler can block an ordinary `run_batch` join. Use `run_batch_within(workers, kind, initial, messages, repeats, budget_us)` to put a single deadline on worker waits, including one restart. The budget is 1 to 60,000,000 microseconds. Expiry cancels the outstanding children and discards partial results. Cleanup and a blocked kernel operation can outlast the deadline. Cancellation needs the default child signal disposition. This batch API has no cross-worker subscriptions or work stealing. Both forms return an error on targets without native workers.
 
 ## Keep many small counters live
 
@@ -172,17 +172,24 @@ An empty batch, full inbox or reservation returns an error before admitting any 
 ./bin/tachyon test experimental/services --dev
 ./bin/tachyon test experimental/services --production
 ./bin/tachyon run experimental/services --production -- read docs/actors.md
+./bin/tachyon run experimental/services --production -- record docs/actors.md
 ./bin/tachyon run experimental/services --production -- bench
 ```
 
 - `execute(jobs, plan(4))` takes 4 to 256 requests for four workers. Choose 1 to 32 workers, up to the job count. Each request has one logical actor. A central scheduler keeps FIFO order by home queue. An idle worker takes the oldest ready item from another queue. Each computational turn consumes at most the configured quantum and then yields. The limit is 256 slices per request. This policy applies to the fixed compute handler. It does not preempt arbitrary user functions.
 - A child publishes its result with a fresh turn number. The parent checks both the exit code and the number. It discards incomplete writes. On a crash, an isolated branch supervisor can restart that actor from its last completed slice. The root owns separate budgets for leaf retries per actor and supervisor replacements per scope. Exhaustion fails the affected request and preserves siblings. Ordinary application errors finish without a retry. The root itself is a single process.
 - A scope has a monotonic deadline of up to one minute. Expiry stops all outstanding workers and waits for them before returning an error. File reads use a private 4 KiB buffer with at most 4,096 lines and 4,096 bytes per line before LF. A final unterminated line counts. A Linux named pipe with a missing writer was cancelled and reaped in 250.8 ms with a 250 ms deadline. Process cancellation requires the default child signal disposition. An uninterruptible kernel operation can delay cleanup. The API does not yet include sockets or a remote cancellation protocol.
-- The report retains the queue high-water mark, first start and end times, final state, retries, steals and failures. Tracing stores at most 4,096 completed turns. Each has nine 64-bit fields, at most 288 KiB of field data plus allocation and container overhead. `replay(jobs, options, report)` rechecks the recorded worker order, tickets, arithmetic and retry transitions. It refuses a truncated trace or file reads without recorded input. The scheduler polls rather than sleeping. A process per turn makes short CPU jobs expensive.
+- The report retains the queue high-water mark, first start and end times, final state, retries, steals and failures. Tracing stores at most 4,096 completed turns. Each has eleven 64-bit fields, at most 352 KiB of field data plus allocation and container overhead. `replay(jobs, options, report)` reconstructs the ready queues from the launch and completion order. It checks tickets, slot occupancy, FIFO and stealing choices, arithmetic, first and last timestamps, retry decisions and supervisor budgets. It refuses incomplete histories and ordinary file reads. A replay uses a fresh time budget, checked between turns. The trace helps diagnose errors. It does not authenticate a report. The scheduler polls rather than sleeping. A process per turn makes short CPU jobs expensive.
+
+### Record a bounded file input
+
+`capture(path, budget_us)?` starts a private [recording worker](../experimental/services/src/capture.ty). Call it before any ordinary request takes the shared mapping. Pass the returned snapshot as `RecordedLines(snapshot)` to a job. Replay compares every byte and computes the line count again without opening the file. A changed file with the same line count cannot substitute for the captured input. An ordinary `CountLines(path)` job does not retain its input.
+
+Use regular files in a directory you control. A path check cannot prevent concurrent replacement. The worker limits each recording to 65,536 bytes, normalises padding and transfers owned bytes after a successful exit. This mode reserves 8,258 shared words instead of 65. Snapshots across one scope cannot exceed 1 MiB of payload. Traced reports retain the recorded bytes in memory. Do not record secrets. The caller and the linked workers share trust and inherited permissions. A worker process provides crash containment, not a sandbox.
 
 ### Fairness and tracing measurements
 
-One production actor ran 4,000,000 recurrence steps in 40 turns while 16 small actors each ran 100 steps. Each row used two warm-ups and 20 measured pairs alternating `bench` and `bench-reverse` on shared x86-64 Linux. The clock includes process launch and collection. It excludes later trace replay. Start delay is the median of each run's longest delay among the small requests.
+In an earlier nine-field trace benchmark, one production actor ran 4,000,000 recurrence steps in 40 turns while 16 small actors each ran 100 steps. Each row used two warm-ups and 20 measured pairs alternating `bench` and `bench-reverse` on shared x86-64 Linux. The clock includes process launch and collection. It excludes later trace replay. Start delay is the median of each run's longest delay among the small requests.
 
 | Workers | Untraced median | Traced median | Untraced steps/s | Small request start delay |
 | ---: | ---: | ---: | ---: | ---: |
@@ -194,7 +201,17 @@ Every request completed. The one long dependency chain limits throughput. Record
 
 ## Replicated counter and crash recovery
 
-The [replica module](../experimental/actors/src/replica.ty) uses one writer per channel. Each command has one strictly increasing sequence number. Send `Add`, `SwitchTo` or `Revert` packets. Give every item in a batch a separate number. A follower can lag while disconnected and cannot publish beyond a gap. It buffers commands within a window of 1 to 256 positions. Identical duplicates within its history are harmless. Conflicting duplicates, foreign channels and requests older than the checkpoint fail. The tests disconnect a follower for eight commands, reorder and duplicate deliveries and check the resulting state and version. The protocol test supplies packets locally. It does not establish consensus, leader election, network transport or multi-host failover.
+The [replica module](../experimental/actors/src/replica.ty) uses one writer per channel. Each command has one strictly increasing sequence number. Send `Add`, `SwitchTo` or `Revert` packets. Give every item in a batch a separate number. A follower can lag while disconnected and cannot publish beyond a gap. It buffers commands within a window of 1 to 256 positions. Identical duplicates within its history are harmless. Conflicting duplicates, foreign channels and requests older than the checkpoint fail. The tests disconnect a follower for eight commands, reorder and duplicate deliveries and check the resulting state and version. That protocol test supplies packets locally.
+
+### Catch up a separate replica process
+
+```text
+./bin/tachyon run experimental/actors --production -- replicate PATH_TO_EMPTY_DIRECTORY
+```
+
+The [file replication worker](../experimental/actors/src/sync.ty) accepts only a contiguous, verified extension of the local committed history. `catch_up(local_path, writer_path, budget_us)?` reads both files in a child, checks a shared checkpoint, compares all retained overlapping decisions and replays the missing suffix. A lagging peer outside the retained window needs a separately trusted checkpoint. An uncommitted writer inbox stays private. Rows are capped at 160 bytes before assembly, with at most 772 rows. A failed acknowledgement is ambiguous. Reload and retry the same generation.
+
+The test withholds delivery from one follower and upgrades the other. Two child processes catch up from a single writer file. One exits after publishing but before acknowledgement. A retry leaves the result unchanged. Both reach sequence 9 and total 1,018. A stale snapshot, a conflicting command with the same total, a different channel and an oversized line are rejected. The input and output files must belong to a trusted private directory with a single writer for each path. A checkpoint authenticates neither the writer nor the discarded history. These local processes use files for transport. Network partitions, consensus, leader election and multi-host failover remain open.
 
 The [journal](../experimental/actors/src/journal.ty) stores a checkpoint, up to 512 later decisions, the resulting state and the pending inbox. `accept_saved(path, journal, packet)?` returns after publication. Only then can the writer acknowledge the packet. `step_saved(path, journal)?` verifies and saves the next transition. Keep the returned journal for the next operation. A failed save does not grant permission to publish the in-memory candidate. After an uncertain response, reload and retry with the same sequence number. `restore(path)?` checks the format and checksum, replays committed transitions, validates the resulting state and reconstructs pending messages. Automatic compaction drops the old decisions after 512. A peer behind that checkpoint needs a fresh snapshot.
 

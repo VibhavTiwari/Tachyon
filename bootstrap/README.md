@@ -29,10 +29,14 @@ From the repository root on Linux, run the following commands. On Apple Silicon 
 ```text
 ./bootstrap/native-linux-x86_64 --verify
 ./bootstrap/native-linux-x86_64 check examples/chains.ty
+./bootstrap/native-linux-x86_64 check examples/report --permissions
+./bootstrap/native-linux-x86_64 test experimental/queries --stdio-only --dev
 ./bootstrap/native-linux-x86_64 run examples/chains.ty --dev
 ./bootstrap/native-linux-x86_64 test examples/report --production
 ./bootstrap/native-linux-x86_64 build examples/chains.ty --production
 ```
+
+To select a [security profile](../docs/security.md), put `--stdio-only` or `--require-permissions` before the mode. Use `--permissions` with `check` to inspect host operations. The Linux x86-64 driver also accepts `--isolate` for builds, runs and tests.
 
 The last command creates `build/app` and refuses to replace an existing file. Put program arguments immediately after the mode. The default is production. Rebuild explicitly with `--verify` after a compiler change. The direct commands accept a source file or a project with a single `entry` declaration and no external dependencies. They reject lockfiles and dependency lists. The driver uses native system utilities for listing files, permissions, comparison, hashing, installation and cleanup. It does not invoke a command interpreter.
 
@@ -69,4 +73,4 @@ Use `bin/tachyon` for everyday builds. For a direct build, send the selector fol
 | windows-x86_64 | `g` | `h` |
 | ios-arm64-object | `i` | `j` |
 
-The [incremental driver](../tools/incremental) uses a separate binary protocol for worker requests and cached code. Those files contain native instructions. Treat them as trusted build products and keep the cache private.
+The [incremental driver](../tools/incremental.ty) uses a separate binary protocol for worker requests and cached code. Those files contain native instructions. Treat them as trusted build products and keep the cache private.

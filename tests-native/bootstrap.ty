@@ -23,6 +23,15 @@ fn run() -> Result[Int,String] {
     call([driver,"test","examples/report","--dev"])?
     call([driver,"test","tools/evidence.ty","--production"])?
     call([driver,"check","examples/chains.ty"])?
+    call([driver,"check","examples/report","--permissions"])?
+    call([driver,"test","experimental/queries","--stdio-only","--dev"])?
+    refuse([driver,"check","examples/report","--require-permissions"])?
+    refuse([driver,"run","examples/chains.ty","--permissions"])?
+    refuse([driver,"check","examples/chains.ty","--isolate"])?
+    refuse([driver,"check","examples/chains.ty","--stdio-only","--require-permissions"])?
+    if target_id() == 2 {
+        call([driver,"run","examples/chains.ty","--isolate","--production"])?
+    } else { refuse([driver,"run","examples/chains.ty","--isolate","--production"])? }
     refuse([driver,"--verify","extra"])?
     refuse([driver,"check","examples/chains.ty","--production","extra"])?
     let lib = f"{dir}/bootstrap"

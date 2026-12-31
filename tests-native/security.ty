@@ -1,0 +1,143 @@
+// Black-box checks of public command paths. Run only in a fresh directory.
+fn verify(cmd: List[String], status: Int) -> Result[Int,String] {
+    let got = run_files(cmd,"-","-","-")
+    if got != status { return Err(f"Expected {status}, got {got} from {cmd.join(" ")}.") }
+    Ok(0)
+}
+
+fn report(file: String, dest: String, expected: String) -> Result[Int,String] {
+    if run_files(["./bin/tachyon","--permissions",file],"-",dest,"") != 0 {
+        return Err("Permission inspection failed.")
+    }
+    let stream = open_file(dest)?
+    if read_line(stream)? != expected { return Err("Missing or incorrect permission report.") }
+    Ok(0)
+}
+
+fn restricted(src: String, log: String, expected: String) -> Result[Int,String] {
+    if run_files(["./bin/tachyon",src,"--require-permissions","--check"],"-","-",log) != 1 {
+        return Err("Expected a restricted operation to be refused.")
+    }
+    let error = open_file(log)?
+    while true {
+        match read_line(error) {
+            Ok(row) => {
+                if textlen(row) >= textlen(expected) and text_slice(row,0,textlen(expected)) == expected { break }
+            }
+            Err(_) => { return Err(f"Missing restriction diagnostic {expected}.") }
+        }
+    }
+    Ok(0)
+}
+
+fn check(dir: String) -> Result[Int,String] {
+    if not make_directory(dir) or not make_directory(f"{dir}/src") { return Err("Use a new directory.") }
+    let app = f"{dir}/src/main.ty"
+    let library = f"{dir}/src/reader.ty"
+    let source = f"{dir}/one.ty"
+    let out = f"{dir}/out"
+    // Each writer on its own must link its text/error helpers. Another
+    // file operation in the same program could mask missing runtime code.
+    let pid = process_id()
+    let scratch = f"./build/.writers-{pid}"
+    if pid <= 0 or not make_directory(scratch) { return Err("Use a fresh writer directory.") }
+    let original = f"{scratch}/fixture"
+    for mode in ["--dev","--production"] {
+        for kind in ["write_scratch","write_scratch_block"] {
+            let code = if kind == "write_scratch" {
+                f"fn main() {{ match write_scratch(\"{original}\",\"A\") {{ Ok(n) => n, Err(_) => 0 }} }}"
+            } else {
+                f"fn main() {{ workspace(1); setbyte(0,65); match write_scratch_block(\"{original}\",0,1) {{ Ok(n) => n, Err(_) => 0 }} }}"
+            }
+            write_scratch(source,code)?
+            write_file(original,"old")?
+            verify(["./bin/tachyon","run",source,mode],0)?
+            let result = open_file(original)?
+            if read_line(result)? != "A" { return Err("Standalone scratch write failed.") }
+        }
+    }
+    verify(["/bin/rm","-rf",scratch],0)?
+    let ty = "./bin/tachyon"
+    write_file(f"{dir}/Tachyon.toml","entry = \"main\"\n")?
+    let imports = "module main\nfrom reader import access\n"
+    let body = "fn main() { access() }\n"
+    let read = "permissions { read \"README.md\" }\n"
+    let operation = "pub fn access() { path_kind(\"README.md\") }\n"
+    write_file(library,concat("module reader\n",operation))?
+    write_file(app,concat(imports,body))?
+    report(dir,f"{dir}/audit","Checked host operations read")?
+    restricted(dir,f"{dir}/import-error","Reading files needs a read permission")?
+    write_file(source,"fn main() { spawn_files([\"/bin/true\"],\"-\",\"-\",\"-\",1) }")?
+    verify([ty,source,"--check"],0)?
+    restricted(source,f"{dir}/spawn-error","A restricted build cannot run other programs")?
+    write_file(source,"permissions { read \"one\" }\nfn main() { path_kind(\"two\") }")?
+    restricted(source,f"{dir}/name-error","Use the exact quoted file name")?
+    write_file(source,"fn main() { write_file(\"report.txt\",\"\"); 1 }")?
+    verify([ty,source,"--check"],0)?
+    restricted(source,f"{dir}/write-error","Changing files needs a write permission")?
+    for mode in ["--dev","--production","--check"] {
+        verify([ty,dir,mode,"--require-permissions","-o",out],1)?
+        for bad in [
+            "permissions {}\nfn main() { run_process([\"/bin/true\"]) }",
+            "permissions { read \"./README.md\" }\nfn main() { 1 }",
+            "permissions { read \"../file\" }\nfn main() { 1 }",
+            "permissions { read \"x\\0y\" }\nfn main() { 1 }",
+            "permissions { read \"/absolute\" }\nfn main() { 1 }",
+            "permissions { read \"x\", read \"x\" }\nfn main() { 1 }",
+            "permissions { clock, clock }\nfn main() { 1 }",
+            "permissions { workers }\nfn main() { run_process([\"/bin/true\"]) }",
+            "permissions { read \"README.md\" }\nfn main() { path_kind(\"reader.ty\") }",
+            "permissions { read \"README.md\" }\nfn main() { let a = \"README.md\"; path_kind(a) }",
+            "permissions { read \"README.md\" }\nfn main() { write_file(\"README.md\",\"bad\"); 1 }",
+            "permissions { write \"file\" }\nfn main() { path_kind(\"file\") }",
+            "permissions { clock }\nfn main() { change_directory(\"dir\") }",
+            "permissions { args }\nfn unused() { worker_fork(1) }\nfn main() { 1 }",
+            "permissions { connect \"unknown\" }\nfn main() { 1 }",
+            "permissions {}\npermissions { args }\nfn main() { 1 }"
+        ] {
+            write_scratch(source,bad)?
+            verify([ty,source,mode,"-o",out],1)?
+            if path_kind(out) != 0 { return Err("Published a denied build.") }
+        }
+    }
+    write_file(app,concat(imports,concat(read,body)))?
+    verify([ty,"run",dir,"--require-permissions"],0)?
+    verify([ty,dir,"--check","--stdio-only"],1)?
+    write_file(library,concat("module reader\n",concat(read,operation)))?
+    verify([ty,dir,"--check"],1)?
+    write_file(source,"permissions { args, clock, workers, write \"report.txt\" }\nfn main() { arg(0); monotonic_us(); write_file(\"report.txt\",\"\"); process_id() }")?
+    report(source,f"{dir}/inspect","Checked host operations write args clock workers")?
+    verify([ty,source,"--isolate","--target","linux-x86_64","-o",out],1)?
+    verify([ty,source,"--isolate","--target","macos-arm64","-o",out],2)?
+    verify([ty,source,"--stdio-only","--permissions"],2)?
+    write_file(source,"permissions {}\nfn main() { input[Int]() + 5 }")?
+    let input_file = f"{dir}/data"
+    write_file(input_file,"16\n")?
+    for mode in ["--dev","--production"] {
+        verify([ty,source,mode,"--isolate","--target","linux-x86_64","-o",out],0)?
+        if target_id() == 2 {
+            let dest = f"{dir}/result{mode}"
+            if run_files([out],input_file,dest,"") != 0 { return Err("Could not start isolated program.") }
+            let file = open_file(dest)?
+            if read_line(file)? != "21" { return Err("Incorrect isolated I/O.") }
+        }
+    }
+    if target_id() == 2 {
+        write_file(source,"fn main() { workspace(8192); poke(0,7); mem(0) }")?
+        verify([ty,source,"--isolate","-o",out],0)?
+        verify([out],0)?
+        write_file(source,"fn main() { workspace(40000000) }")?
+        verify([ty,source,"--isolate","-o",out],0)?
+        verify([out],1)?
+    }
+    print("Checked exact permissions, imports, denied programs, profile conflicts and isolated images.")
+    Ok(0)
+}
+
+fn main() {
+    let dir = match arg(0) { Ok(name) => name, Err(_) => { quit(2); "" } }
+    match check(dir) {
+        Ok(code) => quit(code)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

@@ -26,6 +26,17 @@ The first build runs the [compiler included in the repository](bootstrap/README.
 
 For a [direct build](bootstrap/README.md#native-driver) from the repository root, use `./bootstrap/native-linux-x86_64 --verify` on x86-64 Linux or `./bootstrap/native-macos-arm64 --verify` on Apple Silicon. The same driver can run a source file or test a project with no external packages.
 
+## Check host access
+
+New projects start with an empty [permissions block](docs/security.md). Check an older project before running it.
+
+```text
+./bin/tachyon --permissions examples/report
+./bin/tachyon run examples/chains.ty --stdio-only
+```
+
+The first command lists host operations in the checked project. The second runs the arithmetic example with host operations disabled at compile time. On Linux x86-64, `--isolate` adds system call and resource limits.
+
 ## Build a project
 
 The [orders report](docs/projects.md) reads a CSV file, totals paid orders by date and reports invalid rows. Run its tests and try it in a fresh directory.

@@ -26,6 +26,10 @@ The first command checks the source. The second builds and runs a temporary prog
 | `--stats` | Show the function count and output size, or report a cache hit |
 | `--incremental` | Reuse unchanged functions across builds of a file or project |
 | `--jobs 4` | Split function code generation among four workers and enable caching |
+| `--permissions` | Check the source and list the categories of host operations it calls |
+| `--require-permissions` | Reject undeclared host operations even in older source files |
+| `--stdio-only` | Allow standard streams and reject file, argument, process and worker calls |
+| `--isolate` | Add Linux x86-64 system call filtering and resource limits to a standard-stream build |
 | `--list-targets` | List the output targets |
 | `--target linux-riscv64` | Build a program for a RISC-V Linux machine |
 
@@ -119,6 +123,28 @@ fn main() { add(square(double(5)), 10) }
 ```text
 110
 ```
+
+### Label the inputs
+
+```tachyon
+fn transfer(amount, from, to) {
+    f"Move {amount} from {from} to {to}"
+}
+
+fn main() {
+    print(transfer(amount: 5000, from: "Savings", to: "Current"))
+    5000.transfer(from: "Savings", to: "Current")
+}
+```
+
+**Output**
+
+```text
+Move 5000 from Savings to Current
+Move 5000 from Savings to Current
+```
+
+This example prints a description. It moves no money. Input labels help distinguish two values of the same type. Each label must match the declared name at that position. The compiler rejects swapped labels. It evaluates each input once, left to right. Plain calls still work. The dot supplies the first input. Use labels on named user functions, including generics.
 
 ## The basics
 
@@ -862,6 +888,25 @@ fn main() {
 ```text
 12
 ```
+
+### Subtract across two lines
+
+```tachyon
+fn charge(total, discount) {
+    total -
+        discount
+}
+
+fn main() { charge(100, 20) }
+```
+
+**Output**
+
+```text
+80
+```
+
+If you put the minus at the start of the second line after a complete numeric expression, the first number would be discarded. The compiler stops and shows how to fix it. Use parentheses around a multiline calculation or leave the operator at the end of the first line. A separate negative result is still valid after a declaration, assignment, print or explicit statement separator.
 
 ### Continue a chain
 
@@ -2680,6 +2725,24 @@ true
 
 The compiler works out each input and result before the program runs. It builds one version for each combination it needs. Calling `square("hello")` fails because text cannot be multiplied. A variable still has one fixed type throughout its life.
 
+### Infer a recursive result
+
+```tachyon
+fn countdown(n) {
+    if n > 0 { countdown(n - 1) } else { "Ready" }
+}
+
+fn main() { countdown(3) }
+```
+
+**Output**
+
+```text
+Ready
+```
+
+Here the last branch returns text. Tachyon can infer the recursive result even though the recursive call comes first. The rule handles simple direct recursive branches with a text or Boolean literal or a suitable local value. Use an explicit return type such as `-> String` when the result would otherwise be unclear.
+
 ### Infer a type from another input
 
 ```tachyon
@@ -3033,6 +3096,36 @@ Both commands check the same 4,096 counters after 16,777,216 turns. The first us
 
 Use `run_batch(2, counter(), [10, 20], [3, -2], 1)?` in the [actor project](actors.md). It sends 3 to the first counter and −2 to the second, once. The result is `[13, 18]`. Use `compact` for small counters with a single pending message. The optional `billion` check needs over 2 GB free and uses one thread.
 
+### Declare permissions
+
+```tachyon
+permissions {}
+
+fn main() { 6 * 7 }
+```
+
+**Output**
+
+```text
+42
+```
+
+New projects start with `permissions {}`. This permits ordinary computation and standard input and output. Adding `permissions { read "orders.csv", write "report.txt" }` permits those exact quoted names. Put the block after imports in the entry file and before functions and types. Each grant can also go on a separate line.
+
+```text
+permissions {
+    read "orders.csv"
+    write "report.txt"
+    args
+    clock
+    workers
+}
+```
+
+`args` permits program arguments, `clock` the elapsed-time clock, and `workers` worker and shared-memory calls. A restricted program cannot start an external executable. All imported functions share the entry permissions. File permissions check literal spellings only. Use a trusted working directory. A symbolic link can point somewhere else.
+
+Use `./bin/tachyon --permissions examples/report` to inspect an older project. A source file with no block keeps its old behaviour unless you pass a restrictive flag. See [security](security.md) for enforcement, limits and examples.
+
 ### Limit a program to standard streams
 
 ```text
@@ -3045,11 +3138,23 @@ This prints `110`. The compiler rejects file, argument, worker and process opera
 
 `run_process(["./bin/tachyon", "--list-targets"])` starts that executable, waits and returns its exit code. Each string stays one argument, including any spaces. Pass an absolute path or a path beginning with `./`. Use only trusted programs. A child inherits the environment, standard streams and access to the user's files. See [host processes](files.md#host-processes) for errors and limits.
 
+### Apply operating system limits
+
+```text
+./bin/tachyon run examples/chains.ty --isolate --production
+```
+
+On Linux x86-64 the program prints `110`. Before starting, the binary installs a system call filter and caps its CPU time and address space. Setup failure stops the program. The compiler rejects other targets for this option. This mode does not limit the time spent waiting for input.
+
 ### Keep a worker from blocking the parent
 
 `worker_poll(2)` checks slot 2 without waiting. A result of −3 means the child is still running. Measure elapsed time with `monotonic_us()`. If the deadline passes, `worker_cancel(2)` asks the operating system to kill that child and collects its status. A signal gives −2. A completed child can still return its own exit code. Check for −1 before reusing the slot.
 
 `run_files(["/bin/cat"], "in.bin", "out.bin", "errors.txt")` copies the input bytes to a new output file. Each output name must be new. `read_block` and `write_block` handle raw data in a checked workspace. See [binary files and directories](files.md#binary-files-and-directories) for the exact arguments and failure behaviour.
+
+### Select only authorised invoices
+
+`./bin/tachyon run experimental/queries --production --stdio-only` selects rows using a typed filter and an authenticated identity supplied by the application. The [example](queries.md) checks each request, redacts private fields and rejects stale permissions. It uses an in-memory store.
 
 ### Exchange binary data with another program
 
@@ -3073,6 +3178,10 @@ Run the [worker example](../experimental/tasks/example/src/main.ty) with the exa
 
 The coordinator calls `spawn(9)?` to start a job. It can send two messages to a counter while that job runs. `parallel_map(moved)?` sends the numbers 3, 1 and 2 to workers, then returns their squares in the same order. `await(task)?` returns 81. The two counter replies are 7 and 12. The question mark forwards a failure to the caller. Read-only borrows cannot outlive a job's caller. Use owned inputs.
 
+### Record input and verify a replica
+
+Run `./bin/tachyon run experimental/services --production -- record docs/actors.md` to record bounded file data and check the scheduling decisions during replay. Run `./bin/tachyon run experimental/actors --production -- replicate DIRECTORY` with an empty directory to test two local worker processes. The [actor guide](actors.md) explains what happens when a reply disappears after the replica has committed.
+
 ### Recover after a worker stops
 
 In an empty directory, run `./bin/tachyon run experimental/actors --production -- recover DIRECTORY`. The test interrupts a writer, reads the saved work and finishes the remaining messages. The [actor guide](actors.md) explains which failures the log can handle.
@@ -3080,6 +3189,10 @@ In an empty directory, run `./bin/tachyon run experimental/actors --production -
 ### Check a training step
 
 Run `./bin/tachyon run experimental/numerics --production -- check`. This [CPU example](numerics.md) checks that changing a model weight by a tiny amount changes the answer by the predicted amount. Use `train build/step.txt` and then `resume build/step.txt` in place of `check` to save and replay a training run.
+
+### Classify a stream of audio frames
+
+Run `./bin/tachyon run experimental/numerics --production -- voices` for a [synthetic CPU test](numerics.md). The `detect` command accepts little-endian signed 16-bit samples at 8 kHz and emits one byte per 20 ms frame. The test distinguishes periodic signals from noise. It does not transcribe speech.
 
 ### Train and reload a small model
 
@@ -3114,7 +3227,7 @@ The first proof covers every natural number by induction. The second says that i
 
 Tachyon reads the optimiser's source and checks the rules for addition, subtraction and six comparisons across every pair of signed 64-bit integers. A symbolic proof covers many values at once. It also checks when a calculation must report overflow. The [proof guide](proofs.md) lists the assumptions and the parts of the compiler that remain unverified.
 
-To check the generated binary too, follow the [ARM64 example](proofs.md). The checker reads the machine instructions and checks the result and overflow path for two small arithmetic programs. This covers a narrow part of the compiler.
+To check generated binaries, follow the [image checks](proofs.md). The checker reads 32 Linux binaries covering eight operations on ARM64 and x86-64 in development and production modes. It checks the result and the arithmetic overflow paths for these small programs. The rest of the compiler still needs independent verification.
 
 ### Check a slice
 

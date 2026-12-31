@@ -1,0 +1,107 @@
+module capture
+
+// The usual result area is 65 words. A recording scope opts into one
+// more private transfer area of 8,193 shared words. Only slot 0 writes
+// it. Copy bytes after successful child exit, never while it is running.
+const TOTAL = 8258
+const LIMIT = 65536
+
+pub fn reserve(record: Bool) -> Result[Int, String] {
+    if not workers_supported() { return Err("No process support on this target.") }
+    let n = if record { TOTAL } else { 65 }
+    if shared_words(0) == 0 {
+        if shared_words(n) != n { return Err("Cannot allocate results.") }
+        shared_store(0, -71001)
+    }
+    let size = shared_words(0)
+    if (size != TOTAL and size != 65) or shared_load(0) != -71001 { return Err("Shared words are already in use.") }
+    if size < n { return Err("Capture the file before starting work in this process.") }
+    Ok(n)
+}
+
+fn read_once(path: String) -> Result[Int, String] {
+    if path_kind(path) != 1 { return Err("Use a regular file.") }
+    let source = open_file(path)?
+    if workspace_size() == 0 { workspace(8193) }
+    if workspace_size() < LIMIT + 8 { return Err("Insufficient recording space.") }
+    var count = 0
+    while count <= LIMIT {
+        let n = read_block(source, count, LIMIT + 1 - count)
+        if n < 0 { return Err("Cannot read snapshot.") }
+        if n == 0 { break }
+        count = count + n
+    }
+    if count > LIMIT { return Err("One snapshot cannot exceed 65536 bytes.") }
+    let length = (count + 7) / 8
+    for i in count until length*8 { setbyte(i, 0) }
+    for i in 0 until length { shared_store(66 + i, mem(i)) }
+    shared_store(65, count)
+    Ok(0)
+}
+
+pub fn capture(path: String, deadline: Int) -> Result[Snapshot, String] {
+    if deadline < 1 or deadline > 60000000 { return Err("Use a recording budget of 1 to 60000000 microseconds.") }
+    reserve(true)?
+    let start = monotonic_us()
+    if start < 0 { return Err("Clock unavailable.") }
+    shared_store(65, -1)
+    let pid = worker_fork(0)
+    if pid < 0 { return Err("Cannot start the recording worker.") }
+    if pid == 0 {
+        match read_once(path) {
+            Ok(status) => quit(status)
+            Err(reason) => quit(17)
+        }
+    }
+    while true {
+        let now = monotonic_us()
+        if now < start or now - start >= deadline {
+            if worker_cancel(0) == -1 { return Err("Could not confirm recording cancellation.") }
+            return Err("Recording deadline expired.")
+        }
+        let status = worker_poll(0)
+        if status == -3 { continue }
+        if status != 0 { return Err("Cannot record this file within 65536 bytes.") }
+        break
+    }
+    let count = shared_load(65)
+    if count < 0 or count > LIMIT { return Err("Incomplete capture.") }
+    var words: List[Int] = []
+    for i in 0 until (count + 7) / 8 {
+        words = words.push(shared_load(66 + i))
+        shared_store(66 + i, 0)
+    }
+    shared_store(65, -1)
+    Ok(Snapshot(count: count, words: words))
+}
+
+pub fn valid(data: Snapshot) -> Bool {
+    if data.count < 0 or data.count > LIMIT or data.words.len() != (data.count + 7) / 8 { return false }
+    if data.count % 8 != 0 and shr(data.words.last(), (data.count % 8)*8) != 0 { return false }
+    true
+}
+
+pub fn lines(data: Snapshot) -> Result[Int, String] {
+    if not valid(data) { return Err("Malformed snapshot.") }
+    var rows = 0
+    var column = 0
+    for i in 0 until data.count {
+        if rows == 4096 { return Err("Input has too many lines.") }
+        let byte = band(shr(data.words.at(i/8), i%8*8), 255)
+        if byte == 10 {
+            rows = rows + 1
+            column = 0
+        } else {
+            column = column + 1
+            if column > 4096 { return Err("Input line too long.") }
+        }
+    }
+    if column > 0 { rows = rows + 1 }
+    Ok(rows)
+}
+
+pub fn equal(a: Snapshot, b: Snapshot) -> Bool {
+    if not valid(a) or not valid(b) or a.count != b.count { return false }
+    for i in 0 until a.words.len() { if a.words.at(i) != b.words.at(i) { return false } }
+    true
+}

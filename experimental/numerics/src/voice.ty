@@ -1,0 +1,150 @@
+module voice
+
+// A 20 ms block of signed PCM at 8 kHz. The classifier uses normalised
+// correlation between neighbours, after removing the block's DC level.
+// Even the loose bound 20000 * 159 * 65535^2 fits a signed 64-bit value.
+fn feature(read samples: List[Int], at: Int) -> Result[Int, String] {
+    var sum = 0
+    for i in at until at + 160 {
+        let x = samples.at(i)
+        if x < -32768 or x > 32767 { return Err("Expected signed 16-bit samples.") }
+        sum = sum + x
+    }
+    let centre = sum/160
+    var prev = samples.at(at) - centre
+    var dot = 0
+    var scale = 0
+    for i in at+1 until at+160 {
+        let next = samples.at(i) - centre
+        dot = dot + prev*next
+        scale = scale + prev*prev + next*next
+        prev = next
+    }
+    if scale == 0 { return Ok(0) }
+    Ok((dot*20000)/scale)
+}
+
+// Seeded, synthetic triangular wave plus noise, or noise alone. The
+// validation set uses different seeds, unseen periods and stronger noise.
+fn make_frame(index: Int, periodic: Bool, validation: Bool) -> List[Int] {
+    var state = 193*index + (if validation { 71719 } else { 517 })
+    let period = 32 + 4*(index%13) + (if validation { 2 } else { 0 })
+    let amplitude = 4500 + (index*499)%8001
+    let noise = (if validation { 3500 } else { 1700 }) + (index*811)%3600
+    var last = 0
+    var data: List[Int] = []
+    for j in 0 until 160 {
+        state = (state*48271+1)%2147483647
+        let raw = state%(2*noise+1) - noise
+        let phase = (j + index*5)%period
+        let edge = if phase <= period/2 { phase } else { period - phase }
+        let tone = 4*amplitude*edge/period-amplitude
+        let sample = if periodic { tone+raw } else if index%2 == 0 { (raw*3+last)/4 } else { raw }
+        data = data.push(sample)
+        last = raw
+    }
+    data
+}
+
+// Fit a nearest-centroid decision in one dimension. The midpoint is
+// determined from 64 pairs, entirely before opening the held-out set.
+pub fn fit() -> Result[Int, String] {
+    var on = 0
+    var off = 0
+    for i in 0 until 64 {
+        let signal = make_frame(i, true, false)
+        let background = make_frame(i, false, false)
+        on = on + feature(signal, 0)?
+        off = off + feature(background, 0)?
+    }
+    if on <= off { return Err("Cannot separate the training centroids.") }
+    Ok((on + off)/128)
+}
+
+// The caller gets either all decisions for the batch or an error.
+pub fn classify(read samples: List[Int], threshold: Int) -> Result[List[Int], String] {
+    if samples.len() == 0 or samples.len() > 1280 or samples.len()%160 != 0 {
+        return Err("Use one to eight complete 160-sample frames.")
+    }
+    if threshold <= 0 or threshold >= 10000 { return Err("Invalid correlation threshold.") }
+    var out: List[Int] = []
+    for offset in 0 until samples.len() step 160 {
+        let score = feature(samples, offset)?
+        out = out.push(if score > threshold { 1 } else { 0 })
+    }
+    Ok(out)
+}
+
+pub fn evaluate() -> Result[Int, String] {
+    let cutoff = fit()?
+    var hits = 0
+    var false_alarms = 0
+    for i in 0 until 96 {
+        let signal = make_frame(i, true, true)
+        let background = make_frame(i, false, true)
+        hits = hits + classify(signal, cutoff)?.first()
+        false_alarms = false_alarms + classify(background, cutoff)?.first()
+    }
+    print(f"CPU midpoint {cutoff}/10000. Held out 96 synthetic waves and 96 noise frames. Hits {hits}, false alarms {false_alarms}.")
+    if hits < 72 or false_alarms > 12 { return Err("Synthetic classifier regression.") }
+    Ok(0)
+}
+
+pub fn detect() -> Int {
+    let threshold = match fit() { Ok(n) => n, Err(_) => { return 1 } }
+    if workspace_size() != 0 or workspace(40) != 320 { return 1 }
+    for frame in 0 until 4096 {
+        var have = 0
+        while have < 320 {
+            let count = readin(have, 320-have)
+            if count == 0 { return if have == 0 { 0 } else { 2 } }
+            have = have + count
+        }
+        var samples: List[Int] = []
+        for i in 0 until 320 step 2 {
+            let value = octet(i) + 256*octet(i+1)
+            samples = samples.push(if value < 32768 { value } else { value-65536 })
+        }
+        match classify(samples, threshold) {
+            Ok(decisions) => { setbyte(0, decisions.first()); send(0, 1) }
+            Err(_) => { return 2 }
+        }
+    }
+    if readin(0,1) == 0 { 0 } else { 2 }
+}
+
+fn invalid(result: Result[List[Int], String]) -> Bool {
+    match result { Ok(_) => false, Err(_) => true }
+}
+
+fn controls() -> Result[Int, String] {
+    let cutoff = fit()?
+    var data: List[Int] = []
+    if not invalid(classify(data, cutoff)) { return Err("Empty batch accepted.") }
+    for frame in 0 until 8 {
+        for i in 0 until 160 {
+            let period = if frame%2 == 0 { 2 } else { 40 }
+            data = data.push(if i%period < period/2 { -32768 } else { 32767 })
+        }
+    }
+    let decisions = classify(data, cutoff)?
+    if decisions.len() != 8 { return Err("Incorrect result length.") }
+    for i in 0 until decisions.len() {
+        if decisions.at(i) != i%2 { return Err("Unexpected batch decision.") }
+    }
+    let short = list(data.take(159))
+    let long = data.push(1)
+    let low = data.update(1279, -32769)
+    let high = data.update(0, 32768)
+    if not invalid(classify(short, cutoff)) or not invalid(classify(long, cutoff)) or
+        not invalid(classify(low, cutoff)) or not invalid(classify(high, cutoff)) or
+        not invalid(classify(data, 0)) { return Err("Accepted invalid classifier input.") }
+    evaluate()
+}
+
+test "CPU voiced-frame controls, held-out signals, sample bounds and batch boundaries" {
+    match controls() {
+        Ok(code) => { assert code == 0 }
+        Err(reason) => { print(reason); assert false }
+    }
+}

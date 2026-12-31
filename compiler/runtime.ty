@@ -7,6 +7,7 @@ fn runtime_frame_size() { if mem(157) > 2 {752} else if mem(157) == 2 {720} else
 fn runtime_base_0() {
 
     r_label("entry")
+    if policy_has(8) { isolated_entry() }
     if mem(40) == 5 { ios_enter() }
     if mem(29) != 0 {
         r_mov_imm(23, 0)
@@ -2494,6 +2495,7 @@ fn runtime() {
     if band(groups,262144) != 0 and worker_host() { poke(156,1) }
     if band(groups,16777216) != 0 { poke(39,2) }
     if band(groups,67108864) != 0 { poke(39,mem(39)+4) }
+    if band(groups,134217728) != 0 { poke(39,mem(39)+8) }
     if band(groups,32768) != 0 { poke(151,1) }
     if mem(41) == 1 { poke(28,1) }
     runtime_base_0()

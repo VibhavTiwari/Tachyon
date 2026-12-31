@@ -3,6 +3,8 @@ from lowering import image
 from bdd import setup
 from source import verify
 
+// The decoded operation identifies two distinct byte mutations for replay.
+type Operation { code: Int, at: Int, mask: Int, check: Int }
 type Signal { bits: List[Int], valid: Int }
 
 fn check(path: String) -> Result[String, String] {

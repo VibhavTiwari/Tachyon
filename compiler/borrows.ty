@@ -120,9 +120,34 @@ fn loan(id,hint,mut) {
     ir(1,0,0,0,0,0)
 }
 
+// Labels assert the meaning of a position. Never permute expressions,
+// even when each argument type is identical. Nothing is emitted at run time.
+fn check_label(f,index) {
+    if f == 0 { fail("Use labels on a named function with declared inputs.") }
+    if index >= mem(f+3) { wrongarity(f,index+1) }
+    let at = mem(3)
+    let expected = parameter_label(f,index)
+    let actual = field_spelling(name())
+    if actual != expected {
+        location(mem(at+2))
+        report("Input ")
+        reportint(index+1)
+        report(" is '")
+        warn(mem(expected+1),mem(expected+2))
+        report("'. You wrote '")
+        warn(mem(actual+1),mem(actual+2))
+        report("'. Keep inputs in the order shown in the function.\n")
+        quit(1)
+    }
+    expect(58)
+    if token() == 41 or token() == 44 { namederror(expected,"needs a value after its label.") }
+    0
+}
+
 // Directly forwarding a borrow is safe only to another read parameter.
 // Other uses go through the ordinary expression and escape checks.
 fn call_argument(f,index,hint) -> Int {
+    if token() == 270 and mem(mem(3)+4) == 58 { check_label(f,index) }
     var b = 0
     if f != 0 and index < mem(f+3) and readparam(f,index) and token() == 270 {
         let next = mem(mem(3)+4)
@@ -135,6 +160,18 @@ fn call_argument(f,index,hint) -> Int {
     } else { expr(1,1,hint) }
 }
 
+// A scalar calculation cannot rebind a slot. Stay conservative for calls,
+// branches, borrowed field loads, early exits and unusually deep trees.
+fn stable_argument(node,depth) -> Bool {
+    let op = mem(node)
+    if op == 1 or op == 2 or op == 14 { true }
+    else if depth == 0 { false }
+    else if op == 10 or op == 11 { stable_argument(mem(node+1),depth-1) }
+    else if op == 9 {
+        stable_argument(mem(node+2),depth-1) and stable_argument(mem(node+3),depth-1)
+    } else { false }
+}
+
 // A read argument is a direct slot load. No retain at the call site,
 // no drop in the callee. Later arguments cannot reassign the owner.
 fn checked_call(f,head) -> Int {
@@ -142,7 +179,7 @@ fn checked_call(f,head) -> Int {
         var arg = head
         var pending = false
         for i in 0 until mem(f+3) {
-            if pending and mem(arg) != 1 and mem(arg) != 2 and mem(arg) != 14 {
+            if pending and not stable_argument(arg,64) {
                 fail("Evaluate this input in a 'let' before passing an earlier input by reference.")
             }
             if readparam(f,i) and managed(paramtype(f,i)) {

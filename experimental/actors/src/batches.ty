@@ -69,20 +69,38 @@ fn launch(slot: Int, workers: Int, kind: Int, read initial: List[Int], read mess
     pid > 0
 }
 
+// A deadline controls child waits. Do not touch a slot once polling has
+// consumed its exit. Only the caller's own started slots are cancellable.
+fn collect(slot: Int, deadline: Int) -> Int {
+    if deadline == 0 { return worker_join(slot) }
+    while true {
+        let now = monotonic_us()
+        if now < 0 or now >= deadline {
+            if worker_cancel(slot) == -1 { return -1 }
+            return -4
+        }
+        let status = worker_poll(slot)
+        if status != -3 { return status }
+    }
+    -1
+}
+
 // A dead process can leave a prefix in the result mapping. Replay its
 // complete, pure batch once from the parent's immutable input. A worker
 // reporting an application error (17) has already given a final answer.
-fn finish(slot: Int, workers: Int, kind: Int, read initial: List[Int], read messages: List[Int], repeats: Int) -> Bool {
-    let status = worker_join(slot)
-    if status == 17 or status == -1 { return false }
-    if status == 0 and shared_load(slot + 1) == 1 { return true }
-    if not launch(slot, workers, kind, initial, messages, repeats) { return false }
-    worker_join(slot) == 0 and shared_load(slot + 1) == 1
+fn finish(slot: Int, workers: Int, kind: Int, read initial: List[Int], read messages: List[Int], repeats: Int, deadline: Int) -> Int {
+    let status = collect(slot, deadline)
+    if status == 17 or status == -1 or status == -4 { return status }
+    if status == 0 and shared_load(slot + 1) == 1 { return 0 }
+    if not launch(slot, workers, kind, initial, messages, repeats) { return -1 }
+    let final = collect(slot, deadline)
+    if final == 0 and shared_load(slot + 1) != 1 { return 17 }
+    final
 }
 
 // Launch every partition before waiting. Join all started workers,
 // including after a later launch or a sibling computation fails.
-pub fn run_batch(workers: Int, kind: Int, read initial: List[Int], read messages: List[Int], repeats: Int) -> Result[List[Int], String] {
+fn batch(workers: Int, kind: Int, read initial: List[Int], read messages: List[Int], repeats: Int, deadline: Int) -> Result[List[Int], String] {
     let size = initial.len()
     if workers <= 0 or workers > 32 or workers > size { return Err("Choose 1 to 32 workers, up to the actor count.") }
     if not valid(kind, 1, 0) { return Err("Unknown actor kind.") }
@@ -96,14 +114,34 @@ pub fn run_batch(workers: Int, kind: Int, read initial: List[Int], read messages
         started = started + 1
     }
     var complete = true
+    var expired = false
     for slot in 0 until started {
-        if not finish(slot, workers, kind, initial, messages, repeats) { complete = false }
+        if expired or (started < workers and deadline > 0) {
+            if worker_cancel(slot) == -1 { complete = false }
+        } else {
+            let status = finish(slot, workers, kind, initial, messages, repeats, deadline)
+            if status == -4 { expired = true }
+            else if status != 0 { complete = false }
+        }
     }
+    if expired and complete { return Err("Batch deadline expired.") }
     if started != workers { return Err("Cannot start all workers.") }
     if not complete { return Err("A worker or actor failed. No results returned.") }
     var results: List[Int] = []
     for i in 0 until size { results = results.push(shared_load(33 + i)) }
     Ok(results)
+}
+
+pub fn run_batch(workers: Int, kind: Int, read initial: List[Int], read messages: List[Int], repeats: Int) -> Result[List[Int], String] {
+    batch(workers, kind, initial, messages, repeats, 0)
+}
+
+pub fn run_batch_within(workers: Int, kind: Int, read initial: List[Int], read messages: List[Int], repeats: Int, budget_us: Int) -> Result[List[Int], String] {
+    if budget_us <= 0 or budget_us > 60000000 { return Err("Choose a worker deadline within one minute.") }
+    let start = monotonic_us()
+    if start < 0 or start > 9223372036854775807 - budget_us { return Err("Clock unavailable.") }
+    let deadline = start + budget_us
+    batch(workers, kind, initial, messages, repeats, deadline)
 }
 
 fn agrees(result: Result[List[Int], String], expected: List[Int]) -> Bool {
@@ -151,6 +189,18 @@ test "sharded scheduling and recovery from an incomplete worker" {
         assert worker_join(1) == 19
         // Workers must have been reaped after both failures.
         assert agrees(run_batch(2, counter(), starts, input, 1), [10, -4, 11, 6, 5])
+        assert rejected(run_batch_within(2, counter(), starts, input, 1, 0))
+        assert rejected(run_batch_within(2, counter(), starts, input, 1, 60000001))
+        let busy_slot = worker_fork(1)
+        if busy_slot == 0 { quit(29) }
+        assert busy_slot > 0
+        assert rejected(run_batch_within(3, counter(), starts, input, 1000000000, 100000))
+        assert worker_join(1) == 29
+        match run_batch_within(3, counter(), starts, input, 1000000000, 10000) {
+            Ok(_) => { assert false }
+            Err(reason) => { assert reason == "Batch deadline expired." }
+        }
+        assert agrees(run_batch_within(3, counter(), starts, input, 1, 5000000), [10, -4, 11, 6, 5])
         for code in [0, 23] {
             shared_store(1, 0)
             let pid = worker_fork(0)
@@ -159,7 +209,7 @@ test "sharded scheduling and recovery from an incomplete worker" {
                 quit(code)
             }
             assert pid > 0
-            assert finish(0, 1, counter(), starts, input, 1)
+            assert finish(0, 1, counter(), starts, input, 1, 0) == 0
             assert shared_load(33) == 10
             assert shared_load(37) == 5
         }

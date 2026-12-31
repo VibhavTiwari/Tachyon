@@ -4,13 +4,17 @@ fn checked_program(mode) {
     // A '%' selector requests the checked standard-stream profile.
     // Apply it before resolving any user functions, including imports.
     var selected = mode
-    if mode == 37 {
+    if mode == 37 or mode == 43 or mode == 33 or mode == 64 {
         if mem(2) >= mem(12) { fail("Choose a compiler mode after the standard-stream flag.") }
-        poke(158,1)
+        if mode == 37 or mode == 64 { poke(158,1) }
+        if mode == 43 { policy_start(2) }
+        if mode == 33 { policy_start(4) }
+        if mode == 64 { policy_start(8) }
         selected = octet(mem(2))
         poke(2,mem(2)+1)
     }
     targetmode(selected)
+    if policy_has(8) and mem(40) != 2 { fail("Isolation currently requires the Linux x86-64 target.") }
     project_sources()
     declarations()
     resolve_all()
@@ -18,6 +22,7 @@ fn checked_program(mode) {
     let result = mem(mem(17)+4)
     if kind(result) == 28 { fail("This lookup may find nothing. Match Some(value) and None or use get_or.") }
     if result > 14 { fail("Return one number, text or boolean from main. Print the items of a collection in a loop.") }
+    if policy_has(4) { policy_report(); quit(0) }
     if mem(11) == 99 { quit(0) }
     let production = mem(11) == 112
     if production { optimize() }

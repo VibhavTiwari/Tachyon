@@ -72,13 +72,17 @@ pub fn verify_rule(op: Int, guard: String, result: String, left: String, right: 
 
 // Compare the actual signed comparisons with the sign of a-b corrected
 // for signed overflow. A zero difference is exact even modulo 2^64.
-pub fn verify_comparisons(expressions: List[String]) -> String {
-    if expressions.len() != 8 { return "Expected two shortcuts and six comparisons." }
+pub fn comparison_flags() -> List[Int] {
     let delta = reference(45, operand(0), operand(1))
     let less = different(delta.bits.at(63), flip(delta.valid))
     let equal = zero(delta)
     let greater = flip(either(less, equal))
-    let expected = [less, greater, equal, flip(equal), flip(greater), flip(less)]
+    [less, greater, equal, flip(equal), flip(greater), flip(less)]
+}
+
+pub fn verify_comparisons(expressions: List[String]) -> String {
+    if expressions.len() != 8 { return "Expected two shortcuts and six comparisons." }
+    let expected = comparison_flags()
     let codes = [60, 62, 256, 257, 258, 259]
     for i in 0 until codes.len() {
         let op = codes.at(i)

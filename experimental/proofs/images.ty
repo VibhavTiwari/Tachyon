@@ -1,0 +1,95 @@
+// Compile one fixture per operator and verify all target/optimisation
+// combinations. Never execute a cross-built or modified test image.
+fn sample(op: String) -> String {
+    let start = "fn main() {\n    let a = input[Int]()\n    let b = input[Int]()\n    "
+    concat(start,concat(f"(a + 0) {op} b","\n}\n"))
+}
+
+fn load(path: String) -> Result[Int,String] {
+    let file = open_file(path)?
+    var size = 0
+    while size < 65536 {
+        let count = read_block(file,size,65536-size)
+        if count < 0 { return Err("Failed to read compiler output.") }
+        if count == 0 { return Ok(size) }
+        size = size+count
+    }
+    Err("Oversized fixture.")
+}
+
+fn reject_damage(command: List[String], path: String, temp: String, arm: Bool) -> Result[Int,String] {
+    let n = load(path)?
+    if n < 4300 { return Err("Expected an ELF with a code segment.") }
+    // Header class, CPU, entry point, executable permissions, code size,
+    // first instruction, dispatch, stack check, input slots and return.
+    let end = octet(96)+256*octet(97)
+    let entry = if arm { n-80 } else { end-133 }
+    if entry < 4300 or end > n { return Err("Unexpected executable bounds.") }
+    let call = if arm { 4156 } else { 4301 }
+    let guard = if arm { entry+13 } else { entry+18 }
+    let save = if arm { entry+36 } else { entry+63 }
+    for at in [4,18,24,68,96,4096,call,guard,save,end-1] {
+        let old = octet(at)
+        setbyte(at,bxor(old,1))
+        write_block(temp,0,n)?
+        setbyte(at,old)
+        if run_files(command,temp,"-","-") != 1 { return Err(f"Accepted a changed byte at {at}.") }
+    }
+    for size in [0,63,4096,n-1,n+1,65536] {
+        write_block(temp,0,size)?
+        if run_files(command,temp,"-","-") != 1 { return Err(f"Accepted an altered length of {size}.") }
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let dir = arg(0)?
+    if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Supply a new absolute test directory.") }
+    let ops = ["+","-","<",">","==","!=","<=",">="]
+    for i in 0 until ops.len() {
+        write_file(f"{dir}/source-{i}.ty",sample(ops.at(i)))?
+    }
+    for mode in ["--dev","--production"] {
+        let checker = f"{dir}/checker{mode}"
+        if run_process(["./bin/tachyon","experimental/proofs/self",mode,"-o",checker]) != 0 {
+            return Err("Could not compile the image checker.")
+        }
+    }
+    var total = 0
+    for target in ["linux-arm64","linux-x86_64"] {
+        for mode in ["--dev","--production"] {
+            for i in 0 until ops.len() {
+                let code = f"{dir}/source-{i}.ty"
+                let other = f"{dir}/source-{bxor(i,1)}.ty"
+                let path = f"{dir}/binary"
+                if run_process(["./bin/tachyon",code,mode,"--target",target,"-o",path]) != 0 {
+                    return Err(f"Cannot compile {code} for {target}.")
+                }
+                for profile in ["--dev","--production"] {
+                    let checker = f"{dir}/checker{profile}"
+                    let command = [checker,"image",code]
+                    if run_files(command,path,"-","") != 0 {
+                        return Err(f"Failed {target} {mode} {code} with checker {profile}.")
+                    }
+                    if run_files([checker,"image",other],path,"-","-") != 1 {
+                        return Err(f"Accepted a different operation for {target} {mode} {code}.")
+                    }
+                    if mode == "--production" and i == 0 {
+                        reject_damage(command,path,f"{dir}/modified",target == "linux-arm64")?
+                    }
+                }
+                total = total+1
+            }
+        }
+    }
+    print(f"Verified {total} Linux images in both checker modes. Mismatched operations and damaged inputs failed.")
+    Ok(0)
+}
+
+fn main() {
+    workspace(8192)
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

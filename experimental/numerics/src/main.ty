@@ -1,4 +1,6 @@
 module main
+from voice import evaluate
+from voice import detect
 from packed import packed_checks
 from sparse import sparse_checks
 from training import launch_training
@@ -48,10 +50,15 @@ fn run() -> Result[Int, String] {
         }
     }
     if operation == "train" or operation == "resume" { return launch_training(operation) }
+    if operation == "voices" or operation == "detect" {
+        match arg(1) { Ok(_) => { return Err("No extra inputs expected.") }, Err(problem) => { if problem != "argument" { return Err(problem) } } }
+        if operation == "voices" { return evaluate() }
+        return Ok(detect())
+    }
     if operation == "frames" { return Ok(frame_service()) }
     if operation == "benchmark" { frame_benchmark()?; return Ok(0) }
     if operation == "check" { return check_all() }
-    Err("Choose check, train, resume, frames or benchmark.")
+    Err("Choose check, train, resume, frames, benchmark, voices or detect.")
 }
 
 fn main() {

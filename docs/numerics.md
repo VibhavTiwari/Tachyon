@@ -47,3 +47,18 @@ Each 16-byte frame holds signed INT8 values. The [service](../experimental/numer
 The fixed projection sizes are 16 → 8 → 8 → 4. The 144-byte workspace holds 112 bytes of packed weights and two 16-byte activation slots. The kernel reuses a slot only after its last read. It makes no per-frame heap allocations. The workspace excludes the executable, stack, process and I/O buffers.
 
 A Linux x86-64 production run processed 100,000 synthetic frames in 113,155 μs. The largest measured single kernel interval was 189 μs. The total includes frame generation, clock reads and score checks. External I/O was excluded. These measurements provide no hard latency guarantee. No GPU, matched Rust, recognition accuracy or M5 benchmark was run.
+
+## Bounded PCM stream and synthetic controls
+
+The [CPU classifier](../experimental/numerics/src/voice.ty) separates synthetic periodic waves from two kinds of noise. It tests a training and inference path using short audio frames. It has no microphone input, vocabulary or labelled speech data.
+
+```text
+./bin/tachyon run experimental/numerics --production -- voices
+./bin/tachyon run experimental/numerics --production -- detect <samples.pcm >decisions.bin
+```
+
+Each input frame contains 160 mono samples of signed little-endian PCM16 at 8 kHz, or 20 ms. Supply raw samples without a container header. The classifier removes the mean and measures normalised correlation between adjacent samples using bounded integer arithmetic. It sets its decision threshold halfway between two training centroids. Both commands train locally on 64 pairs generated from fixed seeds.
+
+The held-out set uses separate seeds, unseen wave periods and stronger noise. Both Linux modes computed a threshold of 4,858 / 10,000. Of 96 noisy triangular waves, 90 passed. Of 96 white or filtered noise frames, none passed. These results describe only the generated data. Real speech, silence detection under changing conditions, transcription and device latency remain untested.
+
+`classify(samples, threshold)` accepts one to eight complete frames and returns one decision per frame. Invalid samples or a partial frame fail the whole batch. The `detect` command reads a single frame at a time, reuses a 320-byte input workspace and emits one binary byte, 1 for a score above the threshold or 0 otherwise. The workspace figure excludes temporary lists, training, stack and runtime storage. The command stops after 4,096 frames. A truncated final frame or input beyond the cap returns status 2. Earlier complete frames remain on the output stream. Close standard input to signal completion.

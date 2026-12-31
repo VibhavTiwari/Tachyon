@@ -16,7 +16,9 @@ usage() {
     echo "       tachyon prove SOURCE NEW_PROOF [TIMEOUT_MS] | proof-check SOURCE PROOF"
     echo "       tachyon contracts SOURCE CALLER [--dev | --production] [--proof PROOF] -o OUTPUT"
     echo "       tachyon --list-targets"
-    echo "Build options: --stdio-only, --stats, --incremental, --jobs N (1 to 16)"
+    echo "       tachyon --permissions SOURCE.ty|PROJECT"
+    echo "       choose --require-permissions, --stdio-only or --isolate"
+    echo "Build options: --stats, --incremental, --jobs N (1 to 16)"
 }
 invalid() { echo "$*" >&2; usage >&2; exit 2; }
 fail() { echo "$*" >&2; exit 1; }
@@ -53,7 +55,7 @@ bootstrap_native() (
 )
 if [ "${1-}" = bootstrap ]; then shift; bootstrap_native "$@"; exit $?; fi
 run=no
-stdio_only=no
+policy=
 testing=no
 filter=
 case "${1-}" in
@@ -92,7 +94,14 @@ while [ "$#" -gt 0 ]; do
                 *) mode=p ;;
             esac ;;
         --stats) stats=yes ;;
-        --stdio-only) stdio_only=yes ;;
+        --stdio-only|--require-permissions|--permissions|--isolate)
+            [ -z "$policy" ] || invalid "Choose one permission profile."
+            case "$1" in
+                --stdio-only) policy=% ;;
+                --require-permissions) policy=+ ;;
+                --permissions) policy='!' ;;
+                --isolate) policy=@ ;;
+            esac ;;
         --incremental) jobs=${jobs:-1} ;;
         --target|--jobs|-o|--output)
             [ "$#" -ge 2 ] || invalid "Give $1 a value."
@@ -123,6 +132,13 @@ else
 fi
 if [ "$testing" = yes ]; then
     if [ -d "$source_file" ]; then format=T; else format=U; fi
+fi
+if [ "$policy" = '!' ]; then
+    [ "$run" = no ] && [ "$explicit" = no ] && [ -z "$mode" ] || invalid "Inspect permissions without running or building."
+    mode=c
+fi
+if [ "$policy" = @ ]; then
+    [ "$target" = linux-x86_64 ] && [ "$mode" != c ] || invalid "Build with --isolate for linux-x86_64. Use --stdio-only for a source check."
 fi
 case "$jobs" in ''|[1-9]|1[0-6]) ;; *) invalid "Choose 1 to 16 jobs." ;; esac
 case "$target" in
@@ -165,12 +181,10 @@ done
 tmp=$(mktemp -d "$parent/.tachyon.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-if [ "$stdio_only" = yes ]; then
-    [ -z "$jobs" ] || invalid "Use --stdio-only without --jobs or --incremental. This profile checks every build."
-    printf '%%%s' "$mode" >"$tmp/input"
-else
-    printf '%s' "$mode" >"$tmp/input"
+if [ -n "$policy" ] && [ -n "$jobs" ]; then
+    invalid "Permission profiles check every build. Omit --jobs and --incremental."
 fi
+printf '%s%s' "$policy" "$mode" >"$tmp/input"
 if [ -n "$format" ]; then
     "$root/tools/project" "$format" "$source_file" "$filter" "$output" >>"$tmp/input"
 else
@@ -178,7 +192,16 @@ else
 fi
 status=0
 if [ -n "$jobs" ]; then
-    "$root/tools/incremental" "$compiler" "$tmp/input" "$source_file" "$jobs" >"$tmp/program" 2>"$tmp/messages" || status=$?
+    helper="$root/build/incremental"
+    if [ ! -x "$helper" ] || [ "$compiler" -nt "$helper" ] || [ "$root/tools/incremental.ty" -nt "$helper" ]; then
+        "$root/bin/tachyon" "$root/tools/incremental.ty" --production -o "$helper"
+    fi
+    case "$source_file" in /*) key=$source_file ;; *) key=$PWD/$source_file ;; esac
+    if ! "$helper" "$compiler" "$tmp" "$key" "$jobs" "${HOME-}" >"$tmp/program" 2>"$tmp/messages"; then
+        # A cache failure or invalid program cannot publish a partial result.
+        # Retry from the unmodified compiler input for the original diagnostic.
+        "$compiler" <"$tmp/input" >"$tmp/program" 2>"$tmp/messages" || status=$?
+    fi
 else
     "$compiler" <"$tmp/input" >"$tmp/program" 2>"$tmp/messages" || status=$?
 fi
@@ -191,6 +214,7 @@ if [ "$status" != 0 ]; then
     cat "$tmp/messages" >&2
     exit "$status"
 fi
+if [ "$policy" = '!' ]; then cat "$tmp/messages"; exit 0; fi
 if [ -s "$tmp/messages" ]; then cat "$tmp/messages" >&2; fi
 if [ "$mode" != c ]; then
     [ -s "$tmp/program" ] || fail "The compiler produced no output."

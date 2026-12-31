@@ -276,6 +276,7 @@ fn generic_call(base,receiver,at,hint) -> Int {
         generic_match(result,hint,args)
     }
     let f = generic_target(base,args,head,at)
+    infer_recursive_result(f,hint)
     checked_call(f,head)
 }
 

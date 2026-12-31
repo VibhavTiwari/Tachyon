@@ -1,0 +1,140 @@
+// Word 16 points at build policy state. A null pointer keeps legacy
+// compilations out of the policy path. Flags 1 declaration, 2 require,
+// 4 inspect, 8 isolate. The next words hold grants, uses and path nodes.
+fn policy_start(flags) {
+    let state = alloc(4)
+    poke(16,state)
+    poke(state,flags)
+    0
+}
+
+fn policy_has(mask) -> Bool {
+    mem(16) != 0 and band(mem(mem(16)),mask) != 0
+}
+
+// Grants use the exact decoded literal. Only plain relative names are
+// accepted. This is a source rule, not filesystem or symlink confinement.
+fn policy_path(id) {
+    let start = mem(id+1)
+    let n = mem(id+2)
+    if n == 0 or n > 4096 { fail("Use a short relative file path.") }
+    var segment = 0
+    for i in 0 to n {
+        let c = if i == n {47} else {octet(start+i)}
+        if c == 47 {
+            if i == segment or (i-segment == 1 and octet(start+segment) == 46) or
+                (i-segment == 2 and octet(start+segment) == 46 and octet(start+segment+1) == 46) {
+                fail("Use an exact relative file name without empty, '.' or '..' parts.")
+            }
+            segment = i+1
+        } else if c < 32 or c == 127 or c == 92 or c == 58 or c == 42 or c == 63 {
+            fail("Use a plain file name without controls, wildcards or drive letters.")
+        }
+    }
+    0
+}
+
+fn policy_find(bit,id) -> Bool {
+    var p = mem(mem(16)+3)
+    while p != 0 {
+        if mem(p+1) == bit and mem(p+2) == id { break }
+        p = mem(p)
+    }
+    p != 0
+}
+
+fn policy_declaration() {
+    if word("permissions") { policy_parse() }
+    0
+}
+
+fn policy_parse() {
+    if mem(16) == 0 { policy_start(0) }
+    let state = mem(16)
+    poke(state,bor(mem(state),1))
+    advance()
+    expect(123)
+    var count = 0
+    while token() != 125 {
+        if count == 256 { fail("Keep the permission list within 256 entries.") }
+        count = count+1
+        let bit = if word("read") {1} else if word("write") {2}
+            else if word("args") {4} else if word("clock") {8}
+            else if word("workers") {16} else {0}
+        if bit == 0 { fail("Choose read, write, args, clock or workers. External programs cannot be granted access here.") }
+        advance()
+        if bit <= 2 {
+            if token() != 273 { fail("Give read or write one exact file name in quotes.") }
+            let id = value()
+            policy_path(id)
+            if policy_find(bit,id) { fail("This file already has that permission.") }
+            let node = alloc(3)
+            poke(node,mem(state+3))
+            poke(node+1,bit)
+            poke(node+2,id)
+            poke(state+3,node)
+            advance()
+        } else if band(mem(state+1),bit) != 0 { fail("This permission is already listed.") }
+        poke(state+1,bor(mem(state+1),bit))
+        if token() != 125 and not accept(44) and not newline() { fail("List each permission on its own line or add a comma.") }
+    }
+    advance()
+    if word("permissions") { fail("Keep all permissions in one block.") }
+    if mem(158) != 0 and mem(state+1) != 0 { fail("This build only allows standard streams. Remove the extra permissions.") }
+    0
+}
+
+fn policy_require(bit, path) {
+    let state = mem(16)
+    poke(state+2,bor(mem(state+2),bit))
+    if policy_has(3) { policy_check(bit,path,state) }
+    0
+}
+
+fn policy_check(bit,path,state) {
+    if band(mem(state+1),bit) == 0 {
+        if bit == 1 { fail("Reading files needs a read permission in the entry file.") }
+        if bit == 2 { fail("Changing files needs a write permission in the entry file.") }
+        if bit == 4 { fail("Reading arguments needs args in the permissions block.") }
+        if bit == 8 { fail("Reading the clock needs clock in the permissions block.") }
+        if bit == 16 { fail("Starting or inspecting workers needs workers in the permissions block.") }
+        fail("A restricted build cannot run other programs or change directories.")
+    }
+    if path != 0 {
+        var text = path
+        if mem(text) == 13 and isname(mem(text+1),"rt_text_literal") { text = mem(text+2) }
+        if mem(text) != 14 or not policy_find(bit,mem(text+1)) {
+            fail("Use the exact quoted file name allowed in permissions. A variable path cannot be checked here.")
+        }
+    }
+    0
+}
+
+fn policy_call(id,args) {
+    if isname(id,"open_file") or isname(id,"path_kind") { policy_require(1,args) }
+    else if isname(id,"read_line") or isname(id,"read_block") { policy_require(1,0) }
+    else if isname(id,"write_file") or isname(id,"write_block") or isname(id,"write_scratch") or isname(id,"write_scratch_block") or isname(id,"make_directory") {
+        policy_require(2,args)
+    } else if isname(id,"arg") { policy_require(4,0) }
+    else if isname(id,"monotonic_us") { policy_require(8,0) }
+    else if isname(id,"worker_fork") or isname(id,"worker_join") or isname(id,"worker_cancel") or isname(id,"worker_poll") or
+            isname(id,"shared_words") or isname(id,"shared_load") or isname(id,"shared_store") or isname(id,"workers_supported") or isname(id,"process_id") {
+        policy_require(16,0)
+    } else if isname(id,"spawn_files") or isname(id,"run_files") or isname(id,"run_process") or isname(id,"time_process") { policy_require(32,0) }
+    else if isname(id,"change_directory") { policy_require(64,0) }
+    else { 0 }
+}
+
+fn policy_report() {
+    let mask = mem(mem(16)+2)
+    report("Checked host operations")
+    if mask == 0 { report(" none") }
+    if band(mask,1) != 0 { report(" read") }
+    if band(mask,2) != 0 { report(" write") }
+    if band(mask,4) != 0 { report(" args") }
+    if band(mask,8) != 0 { report(" clock") }
+    if band(mask,16) != 0 { report(" workers") }
+    if band(mask,32) != 0 { report(" external-process") }
+    if band(mask,64) != 0 { report(" change-directory") }
+    report("\n")
+}

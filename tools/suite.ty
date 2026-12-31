@@ -16,10 +16,17 @@ fn additions(temp: String) {
         for project in ["services","numerics","json"] {
             check(["./bin/tachyon","test",f"experimental/{project}",mode])
         }
+        check(["./bin/tachyon","test","experimental/queries",mode,"--stdio-only"])
+        check(["./bin/tachyon","run","experimental/numerics",mode,"--","voices"])
         let journal = f"{temp}/journal{mode}"
         if not make_directory(journal) { quit(1) }
         check(["./bin/tachyon","run","experimental/actors",mode,"--","recover",journal])
+        let replica = f"{temp}/replica{mode}"
+        if not make_directory(replica) { quit(1) }
+        check(["./bin/tachyon","run","experimental/actors",mode,"--","replicate",replica])
+        check(["./bin/tachyon","run","experimental/services",mode,"--","record","docs/actors.md"])
     }
+    check(["./bin/tachyon","run","experimental/proofs/images.ty","--production","--",f"{temp}/images"])
     check(["./bin/tachyon","run","experimental/proofs/kernel","--production","--","bench"])
     let kernel = f"{temp}/kernel"
     check(["./bin/tachyon","experimental/proofs/kernel","--production","-o",kernel])
@@ -66,7 +73,7 @@ fn main() {
     }
     check(["./tests-native/hosts"])
     check(["./examples/mobile/check"])
-    for group in ["bootstrap","profile","buffers","projects","inference","collections","orders","stability"] {
+    for group in ["bootstrap","cache","profile","security","buffers","projects","inference","collections","orders","stability"] {
         check(["./bin/tachyon","run",f"tests-native/{group}.ty","--production","--",f"{temp}/{group}"])
     }
     check(["/bin/rm","-rf",temp])

@@ -1,0 +1,138 @@
+// Use one fresh private home per run. Only compare bytes from the cache.
+// Never execute an edited binary or an entry that failed verification.
+fn same(a: String, b: String) -> Result[Int,String] {
+    if run_process(["/usr/bin/cmp",a,b]) != 0 { return Err(f"Mismatch between {a} and {b}.") }
+    Ok(0)
+}
+
+fn slots(dir: String) -> Result[Int,String] {
+    let copy = ["/bin/cat"]
+    let file = f"{dir}/original"
+    let result = f"{dir}/copy"
+    write_file(file,"round trip\n")?
+    for i in [-1,0,32] {
+        if spawn_files(copy,file,"-","-",i) != -1 { return Err("Invalid child slot was accepted.") }
+    }
+    if spawn_files(copy,file,result,"-",31) <= 0 { return Err("Could not start child.") }
+    // An exited child still owns the slot until reaped. Running a
+    // synchronous command in the meantime must leave that slot alone.
+    if run_process(["/usr/bin/cmp",file,file]) != 0 or spawn_files(copy,file,"-","-",31) != -1 {
+        return Err("An outstanding child lost its slot.")
+    }
+    if worker_join(31) != 0 or worker_join(31) != -1 { return Err("Expected exactly one successful wait.") }
+    same(file,result)?
+    if spawn_files(copy,file,result,"-",31) <= 0 or worker_join(31) != 126 {
+        return Err("Expected the child to refuse an existing output.")
+    }
+    if spawn_files([f"{dir}/nonexistent"],"-","-","-",31) <= 0 or worker_join(31) != 127 {
+        return Err("The child did not report missing program status.")
+    }
+    if spawn_files(copy,file,"-","-",31) <= 0 or worker_join(31) != 0 { return Err("Could not reuse the child slot.") }
+    same(file,result)
+}
+
+fn command(dir: String, lane: Int, jobs: Int) -> List[String] {
+    ["/usr/bin/env",f"HOME={dir}","./bin/tachyon",f"{dir}/app.ty","--production","--stats",
+        "--jobs",f"{jobs}","-o",f"{dir}/image-{lane}"]
+}
+
+fn race(dir: String, round: Int, value: Int) -> Result[Int,String] {
+    let file = f"{dir}/app.ty"
+    write_file(file,f"fn cost(n) {{ n * 3 + {value} }}\nfn main() {{ cost(11) }}\n")?
+    if run_process(["./bin/tachyon",file,"--production","-o",f"{dir}/clean"]) != 0 {
+        return Err("Could not compile reference image.")
+    }
+    for lane in 1 to 4 {
+        if spawn_files(command(dir,lane,lane),"-","-",f"{dir}/race-{round}-{lane}",lane) <= 0 {
+            return Err(f"Could not start build {lane}.")
+        }
+    }
+    for lane in 1 to 4 {
+        if worker_join(lane) != 0 { return Err(f"Concurrent build {lane} failed.") }
+        same(f"{dir}/clean",f"{dir}/image-{lane}")?
+    }
+    Ok(0)
+}
+
+fn one_entry(dir: String) -> Result[String,String] {
+    let cache = f"{dir}/.tachyon-cache"
+    let index = f"{dir}/index"
+    if run_files(["/bin/ls","-1",cache],"-",index,"") != 0 { return Err("No private cache directory.") }
+    let stream = open_file(index)?
+    let name = read_line(stream)?
+    if textlen(name) != 70 or text_slice(name,64,70) != ".cache" { return Err("Invalid cache key.") }
+    for i in 0 until 64 {
+        let c = textbyte(name,i)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) { return Err("Non-hex cache key.") }
+    }
+    match read_line(stream) {
+        Ok(_) => { return Err("Competing builds left more than one entry.") }
+        Err(problem) => { if problem != "eof" { return Err(problem) } }
+    }
+    Ok(f"{cache}/{name}")
+}
+
+fn check(dir: String, label: String, hit: Bool) -> Result[Int,String] {
+    let log = f"{dir}/log-{label}"
+    if run_files(command(dir,0,1),"-","-",log) != 0 { return Err(f"Build failed at {label}.") }
+    same(f"{dir}/image-0",f"{dir}/clean")?
+    let file = open_file(log)?
+    let first = read_line(file)?
+    if (first == "Reused the executable for identical compiler input.") != hit {
+        return Err(f"Unexpected cache result at {label}.")
+    }
+    Ok(0)
+}
+
+fn snapshot(path: String) -> Result[Int,String] {
+    let file = open_file(path)?
+    var n = 0
+    while n < workspace_size()-1 {
+        let count = read_block(file,n,workspace_size()-1-n)
+        if count == 0 { return Ok(n) }
+        if count < 0 { return Err("Cannot inspect cache entry.") }
+        n = n+count
+    }
+    Err("Unexpectedly large fixture.")
+}
+
+fn exercise() -> Result[Int,String] {
+    let dir = arg(0)?
+    if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Use a new absolute test directory.") }
+    slots(dir)?
+    race(dir,1,5)?
+    check(dir,"first",true)?
+    let path = one_entry(dir)?
+    let n = snapshot(path)?
+    if n < 100 { return Err("Cache entry is missing its image.") }
+    // A stale but intact record for an equal-length input must miss.
+    race(dir,2,8)?
+    check(dir,"second",true)?
+    write_block(path,0,n)?
+    check(dir,"stale",false)?
+    check(dir,"replaced",true)?
+    let size = snapshot(path)?
+    for at in [0,65,78,size-1] {
+        let byte = octet(at)
+        setbyte(at,bxor(byte,1))
+        write_block(path,0,size)?
+        setbyte(at,byte)
+        check(dir,f"changed{at}",false)?
+        check(dir,f"repaired{at}",true)?
+    }
+    for len in [0,64,77,78,size/2,size-1,size+1] {
+        write_block(path,0,len)?
+        check(dir,f"length{len}",false)?
+        check(dir,f"repaired-length{len}",true)?
+    }
+    print("Concurrent publication, slot reuse, stale snapshots, corruption and truncation passed.")
+    Ok(0)
+}
+
+fn main() {
+    workspace(131072)
+    match exercise() {
+        Ok(code) => quit(code)
+        Err(reason) => { print(reason); quit(1) }
+    }
+}

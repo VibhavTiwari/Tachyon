@@ -1,0 +1,170 @@
+// case labels-ordered-transfer pass 567\n423\n
+fn transfer(amount, from, to) { amount * 100 + from * 10 + to }
+fn main() {
+    print(transfer(amount: 5, from: 6, to: 7))
+    4.transfer(from: 2, to: 3)
+}
+
+// case labels-expression-order pass 7\n6\n5\n765\n
+fn once(x) { print(x); x }
+fn combine(a, b, c) { a * 100 + b * 10 + c }
+fn main() { once(7).combine(b: once(6), c: once(5)) }
+
+// case labels-mixed-and-generic pass 11\nyes\n
+fn pick[T](a: T, b: T, choose: Bool) -> T { if choose { a } else { b } }
+fn main() {
+    print(pick(11, b: 12, choose: true))
+    pick[String](a: "no", b: "yes", choose: false)
+}
+
+// case labels-generic-borrow pass 9\n
+fn choose[T](read xs: List[T], index: Int) -> T { xs.at(index) }
+fn main() {
+    let values = [4,9]
+    let v = borrow(values)
+    choose(xs: v, index: 2 - 1)
+}
+
+// case labels-out-of-order reject
+fn transfer(amount, from, to) { amount + from + to }
+fn main() { transfer(amount: 5, to: 6, from: 7) }
+
+// case labels-excess reject
+fn id(a) { a }
+fn main() { id(a: 1, bad: 2) }
+
+// case labels-duplicate reject
+fn add(x,y) { x+y }
+fn main() { add(x: 1,x: 2) }
+
+// case labels-dot-receiver reject
+fn add(x,y) { x+y }
+fn main() { 3.add(x: 4) }
+
+// case labels-type-error reject
+fn id(s: String) { s }
+fn main() { id(s: 3) }
+
+// case labels-missing-value reject
+fn id(s: String) { s }
+fn main() { id(s:) }
+
+// case labels-no-builtin-label reject
+fn main() { input(label: "test") }
+
+// case labels-generic-wrong reject
+fn pair[T](first: T, second: T) { second }
+fn main() { pair[Int](first: 1, wrong: 2) }
+
+// case minus-discard-name reject
+fn charge(total,discount) {
+    total
+    - discount
+}
+fn main() { charge(100,20) }
+
+// case minus-discard-expression reject
+fn main() {
+    7 + 4 // discount
+    - 2
+}
+
+// case minus-discard-decimal reject
+fn main() {
+    3.5
+    -1.25
+}
+
+// case minus-discard-function reject
+fn price() { 80 }
+fn main() {
+    price()
+    - 10
+}
+
+// case minus-continuation-explicit pass 80\n80\n-20\n
+fn charge(total,discount) {
+    total -
+        discount
+}
+fn main() {
+    print(charge(100,20))
+    print((100
+        -20))
+    100;
+    -20
+}
+
+// case minus-negative-after-void pass 3\n-14\n
+fn main() {
+    let x = 14
+    print(3)
+    -x
+}
+
+// case recursion-base-case-last pass yes\ntrue\n
+fn walk(n) { if n > 0 { walk(n-1) } else { "yes" } }
+fn test(n) { if n > 0 { test(n-1) } else { true } }
+fn main() { print(walk(100)); test(100) }
+
+// case recursion-reverse-polymorphic pass true\nword\n7\n
+fn descend(n,x) { if n > 0 { descend(n-1,x) } else { x } }
+fn main() {
+    print(descend(2,true))
+    print(descend(2,["word"]).first())
+    descend(2,7)
+}
+
+// case recursion-base-case-last-generic pass yes\ntrue\n
+fn loop[T](n: Int, x: T) { if n > 0 { loop[T](n-1,x) } else { x } }
+fn main() { print(loop(100,"yes")); loop[Bool](100,true) }
+
+// case recursion-generic-base-case-first pass yes\n
+fn loop[T](n: Int, x: T) { if n == 0 { x } else { loop[T](n-1,x) } }
+fn main() { loop[String](100,"yes") }
+
+// case recursion-reverse-wrong-type reject
+fn bad(n) { if n > 0 { bad(n-1) + 1 } else { true } }
+fn main() { bad(1) }
+
+// case loan-stable-operand pass 15\n7\n
+fn add(read xs: List[Int], n, include: Bool) { if include { xs.sum() + n } else { xs.sum() } }
+fn main() {
+    let data = [3,4]
+    let reader = borrow(data)
+    let x = 7
+    print(add(xs: reader, n: 4*(x-5), include: (x > 0 and not false)))
+    reader.add(n: -x, include: x == 6)
+}
+
+// case loan-operand-rebind-hidden reject
+fn add(read xs: List[Int], n) { xs.sum() + n }
+fn main() {
+    var xs = [1]
+    add(xs: xs, n: 1 + (if true { xs = [2]; 1 } else { 2 }))
+}
+
+// case loan-move-named-input reject
+fn add(read xs: List[Int], n) { xs.sum() + n }
+fn main() {
+    let xs = [1]
+    let moved = move(xs)
+    add(xs: xs, n: 4)
+}
+
+// case loan-after-move-labelled reject
+fn total(read xs: List[Int]) { xs.sum() }
+fn main() {
+    let xs = [7]
+    let view = borrow(xs)
+    print(total(xs: view))
+    let moved = move(xs)
+    total(xs: view)
+}
+
+// case loan-stable-check-effects overflow
+fn total(read xs: List[Int], n) { xs.sum() }
+fn main() {
+    let xs = [1]
+    total(xs: xs,n: 9223372036854775807 + 1)
+}

@@ -79,6 +79,40 @@ fn signature() {
     f
 }
 
+// Imported functions can replace name tokens with module-private symbols.
+// For a labelled call compare the spellings in the two source files. Walk
+// the declaration only on this path, leaving unlabelled calls unchanged.
+fn parameter_label(f,index) {
+    if mem(137) == 0 or mem(137) == 83 { paramname(f,index) }
+    else { project_parameter_label(f,index) }
+}
+
+fn project_parameter_label(f,index) {
+    let end = mem(f+5)
+    var p = end
+    while p > mem(15) and mem(p) != 300 { p = p-4 }
+    while p < end and mem(p) != 40 { p = p+4 }
+    p = p+4
+    var depth = 0
+    var remaining = index
+    while p < end and remaining > 0 {
+        let k = mem(p)
+        if k == 91 or k == 40 { depth = depth+1 }
+        if k == 93 or k == 41 { depth = depth-1 }
+        if k == 44 and depth == 0 { remaining = remaining-1 }
+        p = p+4
+    }
+    if readparam(f,index) { p = p+4 }
+    if p >= end or mem(p) != 270 or mem(p+1) != paramname(f,index) {
+        fail("I couldn't find this input name in the declaration.")
+    }
+    let saved = mem(3)
+    poke(3,p+4)
+    let id = field_spelling(mem(p+1))
+    poke(3,saved)
+    id
+}
+
 fn declarations() {
     predeclare()
     var last = 0

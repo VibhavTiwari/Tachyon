@@ -19,6 +19,8 @@ fn file_keywords() {
     poke(symbol("byte_count")+9,-15)
     poke(symbol("write_block")+9,-16)
     poke(symbol("read_block")+9,-17)
+    poke(symbol("write_scratch")+9,-18)
+    poke(symbol("write_scratch_block")+9,-19)
 }
 
 fn file_name(id) { mem(id+9) < 0 }
@@ -464,7 +466,7 @@ fn file_dispose() {
 // Stack slots hold the live paths, input string, descriptor, transfer
 // cursor and counts. Only the final rename publishes the new contents.
 fn file_writer() {
-    // Only disposable text fixtures may skip the disk durability barrier.
+    // Only explicitly disposable data may skip the disk durability barrier.
     // Preserve the same private temp, complete write, close and rename.
     if mem(39) > 4 {
         r_label("rt_write_scratch")
@@ -476,7 +478,16 @@ fn file_writer() {
         r_b(".write.path")
     }
     if band(mem(39),2) != 0 {
+        if mem(39) > 8 {
+            r_label("rt_write_scratch_block")
+            r_mov_imm(12,1)
+            r_b(".write.block")
+        }
         r_label("rt_write_block")
+        if mem(39) > 8 {
+            r_mov_imm(12,0)
+            r_label(".write.block")
+        }
         r_cmp(1,23)
         r_b_cond(8,"err_bounds")
         r_sub(10,23,1)
@@ -488,7 +499,10 @@ fn file_writer() {
         r_str(2,31,48)
         r_str(31,31,24)
         r_str(31,31,304)
-        r_b(".write.durable")
+        if mem(39) > 8 {
+            r_str(12,31,312)
+            r_b(".write.path")
+        } else { r_b(".write.durable") }
     }
     r_label("rt_write_file")
     r_mov_imm(2,0)

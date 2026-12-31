@@ -38,7 +38,7 @@ fn ifexpr(hint) -> Int {
     let condition = expr(1,0,-1)
     if token() == 61 { fail("Use '==' to compare two values.") }
     need(typ(condition),2)
-    let yes = parseblock(hint)
+    let yes = parseblock(if hint == -1 { recursive_arm_context() } else { hint })
     var no = 0
     var t = 0
     if accept(304) {

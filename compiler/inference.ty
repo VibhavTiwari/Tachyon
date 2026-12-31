@@ -99,3 +99,48 @@ fn infer_recursive_result(f,hint) {
     }
     0
 }
+
+// When an unresolved call is the first arm, a simple base case on the
+// other side can supply its type. Only inspect a direct call in tail
+// position. Do not evaluate either arm or change the order of effects.
+
+fn after_group(p,left,right) {
+    var depth = 1
+    var cursor = p+4
+    while depth > 0 {
+        let k = mem(cursor)
+        if k == 0 { break }
+        if k == left { depth = depth+1 }
+        if k == right { depth = depth-1 }
+        cursor = cursor+4
+    }
+    cursor
+}
+
+fn recursive_arm_context() {
+    let p = mem(3)
+    var t = -1
+    if mem(p) == 123 and mem(p+4) == 270 {
+        let base = mem(mem(p+5)+3)
+        if base != 0 and mem(base+5) == mem(mem(7)+5) {
+            var at = p+8
+            if mem(at) == 91 { at = after_group(at,91,93) }
+            if mem(at) == 40 {
+                let q = after_group(at,40,41)
+                if mem(q) == 125 and mem(q+4) == 304 and mem(q+8) == 123 and mem(q+12) != 0 and mem(q+16) == 125 {
+                    let k = mem(q+12)
+                    if k == 310 or k == 311 { t = 2 }
+                    if k == 273 { t = 3 }
+                    if k == 270 {
+                        let entry = binding(mem(q+13))
+                        if entry != 0 and mem(entry+5) == 0 {
+                            let actual = mem(entry+2)
+                            if not numeric(actual) and kind(actual) != 27 { t = actual }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    t
+}

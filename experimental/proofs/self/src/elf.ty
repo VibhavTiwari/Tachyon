@@ -1,0 +1,36 @@
+module elf
+
+// A reserved tail of the proof workspace holds the ELF input. No addresses
+// or instructions from the file are executed. Offsets count bytes.
+pub fn base() { 2359296 * 8 }
+pub fn word(i: Int) -> Int {
+    let n = base() + i
+    octet(n) + octet(n+1)*256 + octet(n+2)*65536 + octet(n+3)*16777216
+}
+
+pub fn matches(at: Int, limit: Int, words: List[Int]) -> Bool {
+    if at < 0 or at > limit - 4*words.len() or at % 4 != 0 { return false }
+    for i in 0 until words.len() {
+        if word(at + i*4) != words.at(i) { return false }
+    }
+    true
+}
+
+pub fn displacement(n: Int, sign: Int) -> Int {
+    let low = n % (2*sign)
+    if low >= sign { low - 2*sign } else { low }
+}
+
+pub fn unknown() -> Operation {
+    Operation(code: 0, at: 0, mask: 0, check: 0)
+}
+
+pub fn diagnostic(offset: Int, end: Int, stack: Bool) -> Bool {
+    let message = if stack { "Too many calls are waiting to finish. Check when the function stops calling itself.\n" }
+        else { "The result is out of range. Keep each step between -9223372036854775808 and 9223372036854775807.\n" }
+    if offset < 4096 or offset > end-textlen(message) { return false }
+    for i in 0 until textlen(message) {
+        if octet(base()+offset+i) != textbyte(message, i) { return false }
+    }
+    true
+}

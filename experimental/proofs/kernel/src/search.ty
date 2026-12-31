@@ -32,8 +32,7 @@ fn then_do(a: List[String], b: List[String], op: String) -> List[String] {
     out.push(op)
 }
 
-// Apply one natural-number rule. Induction is only attempted for the
-// two left identities, and the kernel checks the side conditions.
+// Try definitions and direct proofs of the two left identities first.
 fn arithmetic(x: String, y: String, depth: Int) -> List[String] {
     if x == y { return [concat("refl ", show(x))] }
     let tag = textbyte(x, 0)
@@ -112,6 +111,20 @@ fn close(goal: String, names: List[String]) -> List[String] {
     []
 }
 
+fn free_names(terms: String, names: List[String]) -> String {
+    let occupied = concat(terms, names.join(""))
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    var fresh = ""
+    for k in 0 until textlen(letters) {
+        let name = text_slice(letters,k,k+1)
+        if occupied.split(name).len() == 1 {
+            fresh = concat(fresh,name)
+            if textlen(fresh) == 2 { break }
+        }
+    }
+    fresh
+}
+
 // Match ((a+b)+c) = (a+(b+c)) structurally. Prove the more general
 // statement with a fresh final variable, then substitute the actual term.
 // Keep the rewrite hole distinct from the induction variable and operands.
@@ -123,18 +136,10 @@ fn associate(left: String, right: String, names: List[String]) -> List[String] {
     let b = text_slice(left, i, j)
     let c = text_slice(left, j, textlen(left))
     if right != f"+{a}+{b}{c}" { return [] }
-    let occupied = concat(left, names.join(""))
-    let letters = "abcdefghijklmnopqrstuvwxyz"
-    var z = ""
-    var hole = ""
-    for k in 0 until textlen(letters) {
-        let name = text_slice(letters, k, k + 1)
-        if occupied.split(name).len() == 1 {
-            if z == "" { z = name }
-            else { hole = name; break }
-        }
-    }
-    if hole == "" { return [] }
+    let fresh = free_names(left, names)
+    if textlen(fresh) < 2 { return [] }
+    let z = text_slice(fresh,0,1)
+    let hole = text_slice(fresh,1,2)
     let x = show(a)
     let y = show(b)
     let xy = f"({x} + {y})"
@@ -146,6 +151,83 @@ fn associate(left: String, right: String, names: List[String]) -> List[String] {
         f"add-succ {x}, {yz}", "symm", "trans", f"add-succ {y}, {z}", "symm",
         f"refl {x} + succ{yz}", f"rewrite {hole}, {x} + succ{yz} = {x} + {hole}",
         "trans", "intro", f"induct {z}, {claim}", f"specialize {z}, {show(c)}"]
+}
+
+// Move successor out of the left operand using the definition on the
+// right. The induction variable must be fresh in all active hypotheses.
+fn successor_left(x: String, y: String, t: String) -> List[String] {
+    let claim = f"succ({x}) + {t} = succ({x} + {t})"
+    return [f"add-zero succ({x})", f"add-zero {x}", "succ", "symm", "trans",
+        f"assume {claim}", f"add-succ succ({x}), {t}", f"hyp {claim}", "succ", "trans",
+        f"add-succ {x}, {t}", "succ", "symm", "trans", "intro",
+        f"induct {t}, {claim}", f"specialize {t}, {y}"]
+}
+
+// x + z = z + x. The successor step needs a nested induction on the
+// argument of succ(z) + x, carried out under the outer hypothesis.
+fn commute(x: String, y: String, z: String, t: String) -> List[String] {
+    let claim = f"{x} + {z} = {z} + {x}"
+    let zero = arithmetic(f"+0{t}",t,1).push(f"specialize {t}, {x}")
+    let base = then_do([f"add-zero {x}"],zero.push("symm"),"trans")
+    let start = base.push(f"assume {claim}").push(f"add-succ {x}, {z}").push(f"hyp {claim}").push("succ").push("trans")
+    let step = then_do(start,successor_left(z,x,t).push("symm"),"trans")
+    step.push("intro").push(f"induct {z}, {claim}").push(f"specialize {z}, {y}")
+}
+
+// x*(y+z) = x*y + x*z. The auxiliary associativity proof is generated
+// within the assumption, so its fresh names must exclude z as well.
+fn distribute(a: String, b: String, c: String, z: String, h: String, names: List[String]) -> List[String] {
+    let x = show(a)
+    let y = show(b)
+    let xy = f"({x} * {y})"
+    let xz = f"({x} * {z})"
+    let yz = f"({y} + {z})"
+    let claim = f"{x} * {yz} = {xy} + {xz}"
+    let assoc = associate(f"++*{a}{b}*{a}{z}{a}",f"+*{a}{b}+*{a}{z}{a}",names.push(claim))
+    if assoc.len() == 0 { return [] }
+    let left = f"{x} * ({y} + succ({z}))"
+    let mid = f"({x} * {yz}) + {x}"
+    let right = f"{xy} + ({xz} + {x})"
+    let prefix = [
+        f"add-zero {y}", f"refl {x} * ({y} + 0)", f"rewrite {h}, {x} * ({y} + 0) = {x} * {h}",
+        f"add-zero {xy}", "symm", "trans", f"mul-zero {x}", "symm", f"refl {xy} + 0",
+        f"rewrite {h}, {xy} + 0 = {xy} + {h}", "trans",
+        f"assume {claim}", f"add-succ {y}, {z}", f"refl {left}", f"rewrite {h}, {left} = {x} * {h}",
+        f"mul-succ {x}, {yz}", "trans", f"hyp {claim}", f"refl {mid}", f"rewrite {h}, {mid} = {h} + {x}", "trans"
+    ]
+    let finish = [f"mul-succ {x}, {z}", "symm", f"refl {right}", f"rewrite {h}, {right} = {xy} + {h}"]
+    let proof = then_do(then_do(prefix,assoc,"trans"),finish,"trans")
+    proof.push("intro").push(f"induct {z}, {claim}").push(f"specialize {z}, {show(c)}")
+}
+
+fn induction(left: String, right: String, names: List[String]) -> List[String] {
+    let tag = textbyte(left,0)
+    if tag != 43 and tag != 42 { return [] }
+    let i = end_of(left,1,true)
+    let a = text_slice(left,1,i)
+    let b = text_slice(left,i,textlen(left))
+    let fresh = free_names(left,names)
+    if textlen(fresh) != 2 { return [] }
+    let z = text_slice(fresh,0,1)
+    let h = text_slice(fresh,1,2)
+    if tag == 43 and right == f"+{b}{a}" { return commute(show(a),show(b),z,h) }
+    if tag == 43 and textbyte(a,0) == 126 {
+        let x = text_slice(a,1,textlen(a))
+        if right == f"~+{x}{b}" { return successor_left(show(x),show(b),z) }
+    }
+    if a == "0" and tag == 43 and b == right {
+        return arithmetic(f"+0{z}",z,1).push(f"specialize {z}, {show(b)}")
+    }
+    if a == "0" and tag == 42 and right == "0" {
+        return arithmetic(f"*0{z}","0",1).push(f"specialize {z}, {show(b)}")
+    }
+    if tag == 42 and textbyte(b,0) == 43 {
+        let j = end_of(b,1,true)
+        let y = text_slice(b,1,j)
+        let t = text_slice(b,j,textlen(b))
+        if right == f"+*{a}{y}*{a}{t}" { return distribute(a,y,t,z,h,names) }
+    }
+    []
 }
 
 fn solve(goal: String, names: List[String], fuel: Int) -> List[String] {
@@ -165,6 +247,10 @@ fn solve(goal: String, names: List[String], fuel: Int) -> List[String] {
         if forward.len() > 0 { return forward }
         let reverse = arithmetic(b, a, 12)
         if reverse.len() > 0 { return reverse.push("symm") }
+        let direct = induction(a,b,names)
+        if direct.len() > 0 { return direct }
+        let backwards = induction(b,a,names)
+        if backwards.len() > 0 { return backwards.push("symm") }
     } else if tag == 62 {
         let body = solve(b, names.push(a), fuel - 1)
         if body.len() > 0 { return then_do([concat("assume ", show(a))], body, "intro") }
@@ -262,6 +348,30 @@ test "associativity uses fresh variables and can specialise compound operands in
     }
     for goal in ["(x + y) + z = x + (y + t)", "(a + b) + c = a * (b + c)",
         "(x + y) + z = x + (z + z)", "x + (y + z) = (x + z) + z"] {
+        match search(goal) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+}
+
+test "nested induction derives addition exchange and multiplication over a sum" {
+    for goal in ["x + y = y + x", "a = b -> a + b = b + a", "p * q + succ(z) = succ(z) + p * q",
+        "succ(n) + y = succ(n + y)", "0 + (x * y) = x * y", "0 * (x + y) = 0",
+        "x * (y + z) = x * y + x * z", "a = 0 -> x * y + x * z = x * (y + z)",
+        "succ(x) * (a * b + z) = succ(x) * (a * b) + succ(x) * z"] {
+        match search(goal) {
+            Ok(script) => {
+                let lines = script.split("\n")
+                assert checked(goal, lines)
+                assert not checked(goal, lines.pop())
+                assert not checked(goal, lines.update(0,"hyp A"))
+            }
+            Err(_) => { print(goal); assert false }
+        }
+    }
+    for goal in ["x + y = x * y", "x + y = y + z", "succ(x) + y = x + y",
+        "x * (y + z) = x * y + z", "x * (y + z) = x * y + x * y"] {
         match search(goal) {
             Ok(_) => { assert false }
             Err(_) => { assert true }

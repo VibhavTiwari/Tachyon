@@ -1,0 +1,297 @@
+// The caller owns a fresh private work directory and an immutable input.
+// Only the host compiler's owner-controlled cache is trusted.
+// Failure anywhere before publication asks the launcher for a clean build.
+const LIMIT = 67108864
+const BASE = 78
+const OLD = 67108960
+const WORK = 134217856
+
+type Build {
+    compiler: String
+    temp: String
+    home: String
+    source: String
+    jobs: Int
+    size: Int
+    stats: Bool
+}
+
+fn load(path: String, at: Int, limit: Int) -> Result[Int,String] {
+    if path_kind(path) != 1 { return Err("missing file") }
+    let file = open_file(path)?
+    var n = 0
+    while n <= limit {
+        let count = read_block(file,at+n,limit+1-n)
+        if count < 0 { return Err("read") }
+        if count == 0 { return Ok(n) }
+        n = n+count
+    }
+    Err("size")
+}
+
+fn line(path: String) -> Result[String,String] {
+    let file = open_file(path)?
+    read_line(file)
+}
+
+fn capture(cmd: List[String], input_name: String, record: String) -> Result[String,String] {
+    if run_files(cmd,input_name,record,"-") != 0 { return Err("tool") }
+    line(record)
+}
+
+fn metadata(path: String, log: String) -> Result[String,String] {
+    let cmd = if target_id() == 0 { ["/usr/bin/stat","-f","%u:%Lp",path] }
+        else { ["/usr/bin/stat","-c","%u:%a",path] }
+    capture(cmd,"-",log)
+}
+
+fn digest(path: String, log: String) -> Result[String,String] {
+    let mac = target_id() == 0
+    let cmd = if mac { ["/usr/bin/openssl","dgst","-sha256"] } else { ["/usr/bin/sha256sum"] }
+    let row = capture(cmd,path,log)?
+    if textlen(row) < 64 { return Err("hash") }
+    let start = if mac { textlen(row)-64 } else { 0 }
+    let hash = text_slice(row,start,start+64)
+    for i in 0 until 64 {
+        let c = textbyte(hash,i)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) { return Err("hash") }
+    }
+    Ok(hash)
+}
+
+fn private_root(b: Build, owner: String) -> Result[String,String] {
+    let home = b.home
+    if textbyte(home,0) != 47 or path_kind(home) != 2 { return Err("home") }
+    let info = metadata(home,f"{b.temp}/home-mode")?.split(":")
+    if info.len() != 2 or info.first() != owner { return Err("owner") }
+    let mode = info.last()
+    if textlen(mode) != 3 { return Err("home mode") }
+    for i in 1 to 2 {
+        let c = textbyte(mode,i)
+        if c != 48 and c != 49 and c != 52 and c != 53 { return Err("home permissions") }
+    }
+    let root = f"{home}/.tachyon-cache"
+    if path_kind(root) == 0 { make_directory(root) }
+    if path_kind(root) != 2 or metadata(root,f"{b.temp}/root-mode")? != f"{owner}:700" {
+        return Err("cache permissions")
+    }
+    Ok(root)
+}
+
+fn entry_path(b: Build, root: String) -> Result[String,String] {
+    let compiler_id = digest(b.compiler,f"{b.temp}/compiler-id")?
+    let key = f"{b.temp}/key"
+    let at = WORK
+    let prefix = f"Tachyon-1\n{compiler_id}\n"
+    if textlen(b.source) > 65536 { return Err("source name") }
+    let n = textlen(prefix)
+    for i in 0 until n { setbyte(at+i,textbyte(prefix,i)) }
+    setbyte(at+n,octet(BASE))
+    setbyte(at+n+1,10)
+    for i in 0 until textlen(b.source) { setbyte(at+n+2+i,textbyte(b.source,i)) }
+    write_scratch_block(key,at,n+2+textlen(b.source))?
+    let hash = digest(key,f"{b.temp}/key-id")?
+    Ok(f"{root}/{hash}.cache")
+}
+
+fn decimal(at: Int) -> Int {
+    if octet(at+12) != 10 { return -1 }
+    var value = 0
+    for i in 0 until 12 {
+        let c = octet(at+i)
+        if c < 48 or c > 57 { return -1 }
+        value = value*10+c-48
+    }
+    value
+}
+
+fn number(at: Int, length: Int, n: Int) {
+    var x = n
+    for i in 1 to length {
+        setbyte(at+length-i,48+x%10)
+        x = x/10
+    }
+    0
+}
+
+fn bundle(at: Int, length: Int) -> Int {
+    if length < 15 { return -1 }
+    let n = decimal(at)
+    if n <= 0 or n%8 != 0 or n+13 >= length { return -1 }
+    n
+}
+
+fn matches(n: Int) -> Bool {
+    var i = 0
+    while i < n and (BASE+i)%8 != 0 {
+        if octet(BASE+i) != octet(OLD+BASE+i) { return false }
+        i = i+1
+    }
+    while i+8 <= n {
+        if mem((BASE+i)/8) != mem((OLD+BASE+i)/8) { return false }
+        i = i+8
+    }
+    while i < n {
+        if octet(BASE+i) != octet(OLD+BASE+i) { return false }
+        i = i+1
+    }
+    true
+}
+
+// Keep the validated snapshot private. Never reopen a cache path after
+// checking the contents. A matching source reuses the complete image.
+fn previous(b: Build, entry: String, owner: String) -> Result[Int,String] {
+    if path_kind(entry) != 1 or metadata(entry,f"{b.temp}/entry-mode")? != f"{owner}:600" { return Err("entry") }
+    let size = load(entry,OLD,LIMIT)?
+    if size <= BASE+14 or octet(OLD+64) != 10 { return Err("header") }
+    let n = decimal(OLD+65)
+    if n <= 0 or BASE+n >= size { return Err("length") }
+    let start = OLD+BASE+n
+    let length = size-BASE-n
+    let count = bundle(start,length)
+    if count < 0 { return Err("bundle") }
+    let file = f"{b.temp}/snapshot"
+    write_scratch_block(file,OLD+65,size-65)?
+    let hash = digest(file,f"{b.temp}/snapshot-id")?
+    for i in 0 until 64 { if octet(OLD+i) != textbyte(hash,i) { return Err("checksum") } }
+    if n == b.size and matches(n) {
+        if b.stats {
+            let note = "Reused the executable for identical compiler input.\n"
+            for i in 0 until textlen(note) { setbyte(i,textbyte(note,i)) }
+            warn(0,textlen(note))
+        }
+        send(start+13+count,length-13-count)
+        quit(0)
+    }
+    write_scratch_block(f"{b.temp}/prior",start+13,count)?
+    Ok(count)
+}
+
+fn serial(b: Build, prior: Int) -> Result[Int,String] {
+    let offset = BASE-16
+    let end = BASE+b.size
+    let padded = end+8-b.size%8
+    setbyte(offset,0)
+    number(offset+1,4,1)
+    number(offset+5,11,b.size)
+    for i in end until padded { setbyte(i,0) }
+    if prior > 0 and load(f"{b.temp}/prior",padded,prior)? != prior { return Err("prior") }
+    let request = f"{b.temp}/request"
+    write_scratch_block(request,offset,padded+prior-offset)?
+    if run_files([b.compiler],request,f"{b.temp}/out",f"{b.temp}/stats") != 0 { return Err("compile") }
+    Ok(0)
+}
+
+fn launch(b: Build, length: Int, job: Int) -> Result[Int,String] {
+    number(OLD+2,2,job)
+    let path = f"{b.temp}/request{job}"
+    write_scratch_block(path,OLD,length)?
+    if spawn_files([b.compiler],path,f"{b.temp}/worker{job}","-",job) <= 0 { return Err("launch") }
+    Ok(0)
+}
+
+fn parallel(b: Build, prior: Int) -> Result[Int,String] {
+    let front = f"{b.temp}/front"
+    setbyte(BASE-2,0)
+    setbyte(BASE-1,70)
+    write_scratch_block(front,BASE-2,b.size+2)?
+    if run_files([b.compiler],front,f"{b.temp}/graph",f"{b.temp}/front-log") != 0 { return Err("check") }
+    let log = load(f"{b.temp}/front-log",WORK,4096)?
+    if log > 0 {
+        let first = line(f"{b.temp}/front-log")?
+        if first == "Large checked program. Built in one process." {
+            // For a graph beyond the transfer budget the front end has
+            // already linked a complete image. Never cache it as a graph.
+            let bytes = load(f"{b.temp}/graph",OLD,LIMIT)?
+            if bytes == 0 { return Err("empty image") }
+            if b.stats { warn(WORK,log) }
+            send(OLD,bytes)
+            quit(0)
+        }
+        if first != "Parsed and checked once for all workers." { return Err("graph status") }
+        warn(WORK,log)
+    }
+    let size = load(f"{b.temp}/graph",OLD+16,LIMIT)?
+    if size <= 0 or size%8 != 0 { return Err("graph length") }
+    setbyte(OLD,0)
+    setbyte(OLD+1,87)
+    number(OLD+4,2,b.jobs)
+    number(OLD+6,10,size)
+    let end = OLD+16+size
+    if prior > 0 and load(f"{b.temp}/prior",end,prior)? != prior { return Err("prior") }
+    var live = 0
+    for i in 1 to b.jobs {
+        match launch(b,16+size+prior,i) {
+            Ok(_) => { live = i }
+            Err(_) => { break }
+        }
+    }
+    var ok = live == b.jobs
+    for i in 1 to live { if worker_join(i) != 0 { ok = false } }
+    if not ok { return Err("worker") }
+    var cursor = end
+    for i in 1 to b.jobs {
+        cursor = cursor+load(f"{b.temp}/worker{i}",cursor,LIMIT-(cursor-end))?
+    }
+    number(OLD+2,2,0)
+    let merged = f"{b.temp}/merged"
+    write_scratch_block(merged,OLD,cursor-OLD)?
+    if run_files([b.compiler],merged,f"{b.temp}/out",f"{b.temp}/stats") != 0 { return Err("link") }
+    Ok(0)
+}
+
+fn publish(b: Build, entry: String, size: Int) -> Result[Int,String] {
+    let total = BASE+b.size+size
+    if total > LIMIT { return Err("large entry") }
+    number(65,12,b.size)
+    setbyte(77,10)
+    let path = f"{b.temp}/body"
+    write_scratch_block(path,65,total-65)?
+    let hash = digest(path,f"{b.temp}/new-id")?
+    for i in 0 until 64 { setbyte(i,textbyte(hash,i)) }
+    setbyte(64,10)
+    // write_block stages a private file next to the entry and renames
+    // only after a complete write. It refuses links and directories.
+    write_block(entry,0,total)
+}
+
+fn build() -> Result[Int,String] {
+    let compiler = arg(0)?
+    let tmp = arg(1)?
+    let source = arg(2)?
+    let jobs = arg(3)?
+    let home = arg(4)?
+    let count = textlen(jobs)
+    if count < 1 or count > 2 or textbyte(source,0) != 47 { return Err("arguments") }
+    var n = 0
+    for i in 0 until count {
+        let digit = textbyte(jobs,i)-48
+        if digit < 0 or digit > 9 { return Err("jobs") }
+        n = 10*n+digit
+    }
+    if n < 1 or n > 16 { return Err("jobs") }
+    let size = load(f"{tmp}/input",BASE,LIMIT-BASE)?
+    if size < 1 { return Err("empty source") }
+    let b = Build(compiler: compiler, temp: tmp, home: home, source: source, jobs: n, size: size, stats: octet(BASE) < 97)
+    let owner = capture(["/usr/bin/id","-u"],"-",f"{tmp}/owner")?
+    let root = private_root(b,owner)?
+    let entry = entry_path(b,root)?
+    let prior = match previous(b,entry,owner) { Ok(length) => length, Err(_) => 0 }
+    if n == 1 { serial(b,prior)? } else { parallel(b,prior)? }
+    let result = load(f"{tmp}/out",BASE+size,LIMIT)?
+    let count_bytes = bundle(BASE+size,result)
+    if count_bytes < 0 { return Err("result") }
+    let stats = load(f"{tmp}/stats",WORK,65536)?
+    publish(b,entry,result)
+    if stats > 0 { warn(WORK,stats) }
+    send(BASE+size+13+count_bytes,result-13-count_bytes)
+    Ok(0)
+}
+
+fn main() {
+    workspace(25165864)
+    match build() {
+        Ok(code) => quit(code)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

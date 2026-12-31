@@ -29,7 +29,7 @@ fn run() -> Result[Int,String] {
         var n = 0
         for expr in ["path_kind(\".\")","arg(0)","write_file(\"bad\",\"\")","open_file(\".\")",
             "make_directory(\"bad\")","change_directory(\".\")","worker_fork(0)","worker_poll(0)",
-            "run_process([\"/bin/true\"])","run_files([\"/bin/true\"],\"\",\"\",\"\")","shared_words(1)","write_scratch(\"bad\",\"\")"] {
+            "run_process([\"/bin/true\"])","run_files([\"/bin/true\"],\"\",\"\",\"\")","shared_words(1)","write_scratch_block(\"bad\",0,0)","write_scratch(\"bad\",\"\")"] {
             write_file(file,f"fn main() {{ let forbidden = {expr}; 1 }}\n")?
             compile(file,f"{dir}/{mode}-{n}",mode)?
             n = n+1

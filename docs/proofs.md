@@ -138,13 +138,19 @@ This proof assumes well-formed compiler sources with unique declarations, correc
 ./bin/tachyon run experimental/proofs/kernel --production -- library
 ```
 
-The [search procedure](../experimental/proofs/kernel/src/search.ty) tries assumptions, implication, conjunction, disjunction, arithmetic simplification and two induction patterns. It prints ordinary proof steps only after the original parser and kernel accept them. Save those lines in a new file to use them with `tachyon theorem`. Failure means the tactic found no proof within its budget. A valid statement can still fail.
+The [search procedure](../experimental/proofs/kernel/src/search.ty) tries assumptions, implication, conjunction, disjunction, arithmetic simplification and induction. It prints ordinary proof steps only after the original parser and kernel accept them. Save those lines in a new file to use them with `tachyon theorem`. Failure means the tactic found no proof within its budget. A valid statement can still fail.
 
 Search proved all 30 statements in the fixed development set. The kernel replayed every result. These goals exercise the supported rules. They do not estimate performance on unseen mathematics. Search accepts up to 128 internal symbols, 12 recursive levels and 96 processed facts per local context.
 
 For addition, the tactic recognises either direction of `(x + y) + z = x + (y + z)`. It proves the equality by induction on a fresh variable, then substitutes the actual last term. All three terms may be expressions. Try `search 'a * t + (succ(b) + z) = (a * t + succ(b)) + z'` and compare the generated steps with the [handwritten proof](../experimental/proofs/associative.proof). The tactic needs two unused lowercase letters. If it runs out of names, it leaves the goal open.
 
-The [mathematics examples](../experimental/proofs/kernel/src/library.ty) replay three general proofs for natural numbers. Two cover zero identities and the third proves that the discrete function `x + n` increases by one each step. Three other checks exhaust finite domains directly in Tachyon. Interior is idempotent for all subsets of all 29 labelled three-point topologies. Inclusion and exclusion agree for all 256 pairs of events with four outcome weights 1, 2, 3 and 4. Manhattan distance satisfies the triangle inequality on all 15,625 triples of a five-by-five grid. Finite enumeration trusts its own definitions and checker. These checks do not prove analogues for arbitrary spaces.
+Nested induction also proves `x + y = y + x` and `x * (y + z) = x * y + x * z`. Exchange uses a second induction to move the successor out of the left summand. The multiplication proof uses associativity inside its induction step. The variables may stand for compound terms. The tactic checks for unused variable names, then the kernel checks every assumption and substitution.
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- search 'x * (y + z) = x * y + x * z'
+```
+
+The [mathematics examples](../experimental/proofs/kernel/src/library.ty) replay seven general proofs for natural numbers. These cover two zero identities, a successor on each side of addition, associativity, commutativity and multiplication over a sum. Three other checks exhaust finite domains directly in Tachyon. Interior is idempotent for all subsets of all 29 labelled three-point topologies. Inclusion and exclusion agree for all 256 pairs of events with four outcome weights 1, 2, 3 and 4. Manhattan distance satisfies the triangle inequality on all 15,625 triples of a five-by-five grid. Finite enumeration trusts its own definitions and checker. These checks do not prove analogues for arbitrary spaces.
 
 ### Check an outside suggestion
 
@@ -187,13 +193,17 @@ The [model checker](../experimental/proofs/kernel/src/protocol.ty) explores ever
 
 Use `model deadlock`, `model race` or `model reorder` to get a shortest failing trace and nonzero status. The last variation commits write 2 before write 1 after recovery. These are proofs of small transition systems. No correspondence with general actor machine code or a consensus implementation is assumed.
 
-## Check a source transformation against ARM64 instructions
+## Check a source transformation against ARM64 or x86-64 instructions
 
 ```text
 ./bin/tachyon experimental/proofs/add.ty --production --target linux-arm64 -o build/add-arm64
 ./bin/tachyon run experimental/proofs/self --production -- image experimental/proofs/add.ty < build/add-arm64
 ```
 
-Repeat with `subtract.ty` in both source positions. The [binary checker](../experimental/proofs/self/src/lowering.ty) treats the Linux ARM64 ELF as data. It accepts two exact source forms, `(a + 0) + b` and `(a + 0) - b`, where each input is read once. It follows the entry call, checks the input slots and loads, decodes the flagged arithmetic instruction and verifies the overflow branch through the diagnostic and Linux exit path. Decision diagrams establish the same bits and overflow decision for all pairs of signed 64-bit inputs. Each run also changes the branch condition and arithmetic opcode in a private copy. Both changes must fail.
+Repeat with `subtract.ty` in both source positions. The [binary checker](../experimental/proofs/self/src/lowering.ty) accepts five-line source examples in the same layout. It checks `(a + 0) op b` for `+`, `-`, `<`, `>`, `==`, `!=`, `<=` and `>=`. Both inputs are signed 64-bit integers read once. It treats the ELF file as data and never executes it.
 
-The checker assumes valid program loading, stack setup, the two input calls, ARM64 instruction semantics and working Linux system calls. It examines a specific production layout under 65,536 bytes. It does not execute the target, check arbitrary runtime code or establish the correctness of output formatting. A changed layout requires a new check.
+The [ARM64](../experimental/proofs/self/src/arm.ty) and [x86-64](../experimental/proofs/self/src/amd64.ty) decoders check the ELF headers, startup and main instructions, stack guards, input slots and return sequence. Checked arithmetic must branch on signed overflow to the expected diagnostic and Linux exit sequence. Comparisons must use the signed condition and return a Boolean. The development layout checks the extra addition of zero. The production layout can omit that operation.
+
+Decision diagrams compare the source operation with the decoded result and overflow flags over all pairs of signed 64-bit inputs. On each successful check, two instruction changes in a private copy must be rejected. This verifies results between the input calls and return, assuming valid loading, successful stack setup and input routines, the stated instruction semantics and working Linux calls. It trusts the checker and compiler that built it. It does not verify output formatting or arbitrary runtime code.
+
+The [integration test](../experimental/proofs/images.ty) produces 32 executables covering all eight operations in both build modes on both targets. Each is checked by two builds of the checker. A different source operation must fail. It also rejects changed headers, stack checks, saved inputs, return instructions, truncation and trailing bytes. Images must be smaller than 65,536 bytes. A changed layout requires a new check.
