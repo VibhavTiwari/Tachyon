@@ -88,7 +88,12 @@ fn blk_assignment() {
 fn blk_loopbody() {
     let depth = mem(6)
     poke(6, depth + 1)
+    // Aliases from outside the loop can be used on later iterations.
+    // Keep checking those together, even in disjoint arms. A fresh loan
+    // declared inside the loop can still split within this iteration.
+    let views = suspend_loans()
     let body = parseblock(-2)
+    poke(mem(154)+2,views)
     poke(6, depth)
     body
 }
@@ -200,7 +205,9 @@ fn blk_statement(hint) {
     else if accept(316) { blk_return() }
     else if accept(306) { blk_for() }
     else if accept(305) {
+        let views = suspend_loans()
         let test = expr(1, 0, -1)
+        poke(mem(154)+2,views)
         need(typ(test), 2)
         ir(6, test, blk_loopbody(), 0, 0, 0)
     } else if token() == 308 or token() == 309 {
@@ -226,8 +233,10 @@ fn parseblock(hint) -> Int {
     expect(123)
     poke(150,mem(150)+1)
     // Keep the statement containing this block visible to outer loans.
-    let statement = alloc(2)
+    let statement = alloc(3)
     poke(statement,mem(154))
+    // Slot two links only views declared in this function and iteration.
+    if mem(150) > 1 { poke(statement+2,mem(mem(154)+2)) }
     poke(154,statement)
     let env = mem(4)
     var head = 0

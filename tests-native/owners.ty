@@ -117,6 +117,38 @@ fn views() {
     0
 }
 
+fn add_read(read data: Bytes, n: Int) { data.sum() + n }
+
+fn loan_path(case_id: Int) -> Result[Int,String] {
+    var data = bytes([1,2,3])
+    let view = borrow(data)
+    let calls = retains()
+    let count = allocations()
+    let total = add_read(view, inspect(view) + view.len())
+    if total != 15 or retains() != calls or allocations() != count { quit(1) }
+    match case_id {
+        0 => { data = bytes([4]); return Ok(data.sum()) },
+        1 => { data = bytes([5]); cancel() },
+        _ => { 0 }
+    }
+    Ok(view.sum())
+}
+
+// Each iteration takes a different exit. Check live storage *after*
+// releasing the Result and any payload or cancellation reason.
+fn check_loan_paths() {
+    let baseline = live_blocks()
+    for i in 0 until 10000 {
+        let path = i % 3
+        match loan_path(path) {
+            Ok(n) => { if path == 1 or (path == 0 and n != 4) or (path == 2 and n != 6) { quit(1) } },
+            Err(reason) => { if path != 1 or reason != "cancelled" { quit(1) } }
+        }
+        if baseline != live_blocks() { quit(1) }
+    }
+    0
+}
+
 fn stop(n) -> Result[Int, String] {
     for j in 1 to 2 {
         let file = open_file("examples/report/orders.csv")?
@@ -206,6 +238,7 @@ fn main() {
     last_use()
     transfer_checks()
     views()
+    check_loan_paths()
     tensor_sizes()
     verify_exits()
     for i in 1 to 100 {

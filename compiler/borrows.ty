@@ -19,6 +19,67 @@ fn loan_statement(view) {
     mem(frame+1)
 }
 
+// The top statement frame links loans eligible for a branch split.
+// Suspended views remain in the binding stack, so access() checks them
+// conservatively across the whole loop, including the loop condition.
+fn suspend_loans() {
+    let link = mem(154)+2
+    let views = mem(link)
+    poke(link,0)
+    views
+}
+
+// Take one snapshot per live view after the test or match subject.
+// Only loan state is path-sensitive. A later use in *any* arm still
+// cancels a pending transfer by the owner before the split.
+fn loan_split() {
+    var link = mem(mem(154)+2)
+    var head = 0
+    while link != 0 {
+        let view = mem(link)
+        if mem(view+5) != 5 {
+            let item = alloc(5)
+            poke(item,head)
+            poke(item+1,view)
+            poke(item+2,mem(view+5))
+            poke(item+3,mem(view+8))
+            poke(item+4,mem(view+8))
+            head = item
+        }
+        link = mem(link+1)
+    }
+    head
+}
+
+// Merge only arms which can fall through. A conflict on any such path
+// ends the view (-1). Otherwise keep the latest use in this statement.
+// Restore the incoming state before checking the next arm.
+fn loan_arm(snapshot,body) {
+    var item = snapshot
+    while item != 0 {
+        let view = mem(item+1)
+        if mem(body+8) == 0 and mem(item+4) != -1 {
+            if mem(view+5) == 5 { poke(item+4,-1) }
+            else if mem(view+8) != mem(item+3) { poke(item+4,mem(view+8)) }
+        }
+        poke(view+5,mem(item+2))
+        poke(view+8,mem(item+3))
+        item = mem(item)
+    }
+    0
+}
+
+fn loan_join(snapshot) {
+    var item = snapshot
+    while item != 0 {
+        let view = mem(item+1)
+        if mem(item+4) == -1 { poke(view+5,5) }
+        else { poke(view+8,mem(item+4)) }
+        item = mem(item)
+    }
+    0
+}
+
 fn access(entry,write: Bool) {
     let mode = mem(entry+5)
     if mode == 3 { namederror(mem(entry+1),"has moved. Use the new owner instead.") }
@@ -116,6 +177,11 @@ fn loan(id,hint,mut) {
     else {
         poke(alias+5,if write {2} else {1})
         poke(alias+6,b)
+        let frame = mem(154)
+        let link = alloc(2)
+        poke(link,alias)
+        poke(link+1,mem(frame+2))
+        poke(frame+2,link)
     }
     ir(1,0,0,0,0,0)
 }
@@ -160,15 +226,41 @@ fn call_argument(f,index,hint) -> Int {
     } else { expr(1,1,hint) }
 }
 
-// A scalar calculation cannot rebind a slot. Stay conservative for calls,
-// branches, borrowed field loads, early exits and unusually deep trees.
-fn stable_argument(node,depth) -> Bool {
+// Later inputs may use nested calls or branches. A callee has a
+// separate frame. Check its argument expressions in the current frame.
+// Reject writes to a pending read slot, even through a writer with a
+// different name. Stay conservative for exits, loops and unknown nodes.
+fn stable_argument(node,depth,first,stop,f) -> Bool {
     let op = mem(node)
-    if op == 1 or op == 2 or op == 14 { true }
+    if node == 0 or op == 1 or op == 2 or op == 14 { true }
     else if depth == 0 { false }
-    else if op == 10 or op == 11 { stable_argument(mem(node+1),depth-1) }
-    else if op == 9 {
-        stable_argument(mem(node+2),depth-1) and stable_argument(mem(node+3),depth-1)
+    else if op == 10 or op == 11 or op == 16 {
+        stable_argument(mem(node+1),depth-1,first,stop,f)
+    } else if op == 9 {
+        stable_argument(mem(node+2),depth-1,first,stop,f) and
+            stable_argument(mem(node+3),depth-1,first,stop,f)
+    } else if op == 5 {
+        stable_argument(mem(node+1),depth-1,first,stop,f) and
+            stable_argument(mem(node+2),depth-1,first,stop,f) and
+            stable_argument(mem(node+3),depth-1,first,stop,f)
+    } else if op == 3 {
+        var prior = first
+        var i = 0
+        while prior != stop {
+            if readparam(f,i) and managed(paramtype(f,i)) and mem(prior+1) == mem(node+1) {
+                break
+            }
+            prior = mem(prior+5)
+            i = i+1
+        }
+        prior == stop and stable_argument(mem(node+2),depth-1,first,stop,f)
+    } else if op == 4 or op == 12 or op == 13 or op == 15 {
+        var child = if op == 4 or op == 15 { mem(node+1) } else { mem(node+2) }
+        while child != 0 {
+            if not stable_argument(child,depth-1,first,stop,f) { break }
+            child = mem(child+5)
+        }
+        child == 0
     } else { false }
 }
 
@@ -179,7 +271,7 @@ fn checked_call(f,head) -> Int {
         var arg = head
         var pending = false
         for i in 0 until mem(f+3) {
-            if pending and not stable_argument(arg,64) {
+            if pending and not stable_argument(arg,64,head,arg,f) {
                 fail("Evaluate this input in a 'let' before passing an earlier input by reference.")
             }
             if readparam(f,i) and managed(paramtype(f,i)) {

@@ -1,0 +1,57 @@
+// Bound both standard streams together. Check the exact last byte and
+// prove that a refused write cannot publish a prefix of its payload.
+fn program(dir: String, mode: String, body: String, isolate: Bool) -> Result[String,String] {
+    let source = f"{dir}/request.ty"
+    let image = f"{dir}/app"
+    write_scratch(source,f"fn main() {{ workspace(1048577); {body}; quit(0) }}")?
+    var command = ["./bin/tachyon",source,mode,"-o",image]
+    if isolate { command = command.push("--isolate") }
+    if run_process(command) != 0 { return Err(f"Failed to compile {body}") }
+    Ok(image)
+}
+
+fn expect(dir: String, mode: String, body: String, isolate: Bool, status: Int) -> Result[Int,String] {
+    let image = program(dir,mode,body,isolate)?
+    let actual = run_files([image],"-","-","-")
+    if actual != status { return Err(f"Expected {status} in {mode}, got {actual} for {body}") }
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    if target_id() != 2 { return Ok(0) }
+    let dir = arg(0)?
+    if not make_directory(dir) { return Err("Use a new budget test directory.") }
+    for mode in ["--dev","--production"] {
+        let exact = "send(0,4194304); warn(0,4194302); print(7)"
+        expect(dir,mode,exact,true,0)?
+        for next in ["send(0,1)","warn(0,1)","print(1)"] {
+            expect(dir,mode,concat(exact,concat("; ",next)),true,1)?
+        }
+        // Input prompts use the text runtime and its larger stack frame.
+        // Discard errors so only the prompt can reach the captured output.
+        for left in 0 to 1 {
+            let body = f"warn(0,{8388608-left}); read_input(\"x\")"
+            let app = program(dir,mode,body,true)?
+            let stream = f"{dir}/prompt{mode}-{left}"
+            if run_files([app],"-",stream,"-") != 1-left { return Err("Unexpected prompt status.") }
+            let file = open_file(stream)?
+            if read_block(file,0,2) != left { return Err("Unexpected prompt length.") }
+        }
+        expect(dir,mode,"send(0,8388609)",false,0)?
+        let image = program(dir,mode,"send(0,8388609)",true)?
+        let dest = f"{dir}/result{mode}"
+        if run_files([image],"-",dest,"-") != 1 { return Err("Accepted too much output.") }
+        let file = open_file(dest)?
+        if read_block(file,0,1) != 0 { return Err("Refused output was partially written.") }
+    }
+    print("Isolated output boundary, shared accounting and unrestricted control passed.")
+    Ok(0)
+}
+
+fn main() {
+    workspace(1)
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

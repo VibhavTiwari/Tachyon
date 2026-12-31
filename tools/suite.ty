@@ -73,7 +73,7 @@ fn main() {
     }
     check(["./tests-native/hosts"])
     check(["./examples/mobile/check"])
-    for group in ["bootstrap","cache","profile","security","buffers","projects","inference","collections","orders","stability"] {
+    for group in ["bootstrap","cache","profile","security","budgets","loans","receipts","buffers","projects","inference","collections","orders","stability"] {
         check(["./bin/tachyon","run",f"tests-native/{group}.ty","--production","--",f"{temp}/{group}"])
     }
     check(["/bin/rm","-rf",temp])

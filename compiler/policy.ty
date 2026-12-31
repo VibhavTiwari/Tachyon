@@ -1,8 +1,9 @@
 // Word 16 points at build policy state. A null pointer keeps legacy
 // compilations out of the policy path. Flags 1 declaration, 2 require,
-// 4 inspect, 8 isolate. The next words hold grants, uses and path nodes.
+// 4 inspect, 8 isolate, 16 scoped. The next words hold grants, uses,
+// path nodes, a shared grant count and the last module looked up.
 fn policy_start(flags) {
-    let state = alloc(4)
+    let state = alloc(6)
     poke(16,state)
     poke(state,flags)
     0
@@ -34,8 +35,8 @@ fn policy_path(id) {
     0
 }
 
-fn policy_find(bit,id) -> Bool {
-    var p = mem(mem(16)+3)
+fn policy_find(scope,bit,id) -> Bool {
+    var p = mem(scope+3)
     while p != 0 {
         if mem(p+1) == bit and mem(p+2) == id { break }
         p = mem(p)
@@ -51,43 +52,93 @@ fn policy_declaration() {
 fn policy_parse() {
     if mem(16) == 0 { policy_start(0) }
     let state = mem(16)
-    poke(state,bor(mem(state),1))
     advance()
-    expect(123)
-    var count = 0
-    while token() != 125 {
-        if count == 256 { fail("Keep the permission list within 256 entries.") }
-        count = count+1
-        let bit = if word("read") {1} else if word("write") {2}
-            else if word("args") {4} else if word("clock") {8}
-            else if word("workers") {16} else {0}
-        if bit == 0 { fail("Choose read, write, args, clock or workers. External programs cannot be granted access here.") }
-        advance()
-        if bit <= 2 {
-            if token() != 273 { fail("Give read or write one exact file name in quotes.") }
-            let id = value()
-            policy_path(id)
-            if policy_find(bit,id) { fail("This file already has that permission.") }
-            let node = alloc(3)
-            poke(node,mem(state+3))
-            poke(node+1,bit)
-            poke(node+2,id)
-            poke(state+3,node)
-            advance()
-        } else if band(mem(state+1),bit) != 0 { fail("This permission is already listed.") }
-        poke(state+1,bor(mem(state+1),bit))
-        if token() != 125 and not accept(44) and not newline() { fail("List each permission on its own line or add a comma.") }
-    }
-    advance()
+    let scoped = word("scoped")
+    if scoped { advance() }
+    poke(state,bor(mem(state),if scoped {17} else {1}))
+    policy_block(state,scoped)
     if word("permissions") { fail("Keep all permissions in one block.") }
-    if mem(158) != 0 and mem(state+1) != 0 { fail("This build only allows standard streams. Remove the extra permissions.") }
     0
 }
 
-fn policy_require(bit, path) {
+// Read permissions only after the dependency walk has finished. Names
+// identify unique files in the project index, never local import aliases.
+fn policy_block(scope,groups: Bool) -> Int {
     let state = mem(16)
-    poke(state+2,bor(mem(state+2),bit))
-    if policy_has(3) { policy_check(bit,path,state) }
+    expect(123)
+    while token() != 125 {
+        if word("module") {
+            if not groups { fail("Put module grants directly inside 'permissions scoped { ... }' in the entry file.") }
+            advance()
+            let id = name()
+            let m = module_find(id)
+            if m == mem(132) and m != 0 { fail("Put entry permissions outside module blocks.") }
+            if m == 0 or mem(m+4) != 2 { namederror(id,"is not an imported module. Use its file name without .ty.") }
+            if mem(m+10) != 0 { namederror(id,"already has a permissions block.") }
+            let local = alloc(4)
+            poke(m+10,local)
+            policy_block(local,false)
+        } else {
+            if mem(state+4) >= 256 { fail("Keep the permission list within 256 entries.") }
+            poke(state+4,mem(state+4)+1)
+            policy_grant(scope)
+        }
+        if token() != 125 and not accept(44) and not newline() { fail("List each permission on its own line or add a comma.") }
+    }
+    advance()
+    if mem(158) != 0 and mem(scope+1) != 0 { fail("This build only allows standard streams. Remove the extra permissions.") }
+    0
+}
+
+fn policy_grant(scope) {
+    let bit = if word("read") {1} else if word("write") {2}
+        else if word("args") {4} else if word("clock") {8}
+        else if word("workers") {16} else {0}
+    if bit == 0 { fail("Choose read, write, args, clock or workers. External programs cannot be granted access here.") }
+    advance()
+    if bit <= 2 {
+        if token() != 273 { fail("Give read or write one exact file name in quotes.") }
+        let id = value()
+        policy_path(id)
+        if policy_find(scope,bit,id) { fail("This file already has that permission.") }
+        let node = alloc(3)
+        poke(node,mem(scope+3))
+        poke(node+1,bit)
+        poke(node+2,id)
+        poke(scope+3,node)
+        advance()
+    } else if band(mem(scope+1),bit) != 0 { fail("This permission is already listed.") }
+    poke(scope+1,bor(mem(scope+1),bit))
+    0
+}
+
+// The source token of the actual built-in carries its defining file,
+// including for a generic specialisation, closure, test or dot call.
+fn policy_scope(state,at) {
+    if not policy_has(16) or mem(132) == 0 { state } else { policy_owner(state,at) }
+}
+
+fn policy_owner(state,at) {
+    let p = mem(at+2)
+    var m = mem(state+5)
+    if m == 0 or p < mem(m+2) or p >= mem(m+3) {
+        m = module_at(p)
+        if m == 0 or p >= mem(m+3) { fail("Cannot identify the module calling this host operation.") }
+        poke(state+5,m)
+    }
+    if m == mem(132) { state } else {
+        if mem(m+10) == 0 { namederror(mem(m+1),"has no host permissions. Review this call before granting access in the entry file.") }
+        mem(m+10)
+    }
+}
+
+fn policy_require(bit,path,at) {
+    let after = mem(3)
+    poke(3,at)
+    let scope = policy_scope(mem(16),at)
+    poke(scope+2,bor(mem(scope+2),bit))
+    if policy_has(3) { policy_check(bit,path,scope) }
+    poke(3,after)
     0
 }
 
@@ -103,31 +154,57 @@ fn policy_check(bit,path,state) {
     if path != 0 {
         var text = path
         if mem(text) == 13 and isname(mem(text+1),"rt_text_literal") { text = mem(text+2) }
-        if mem(text) != 14 or not policy_find(bit,mem(text+1)) {
+        if mem(text) != 14 or not policy_find(state,bit,mem(text+1)) {
             fail("Use the exact quoted file name allowed in permissions. A variable path cannot be checked here.")
         }
     }
     0
 }
 
-fn policy_call(id,args) {
-    if isname(id,"open_file") or isname(id,"path_kind") { policy_require(1,args) }
-    else if isname(id,"read_line") or isname(id,"read_block") { policy_require(1,0) }
+fn policy_call(id,args,at) {
+    if isname(id,"open_file") or isname(id,"path_kind") { policy_require(1,args,at) }
+    else if isname(id,"read_line") or isname(id,"read_block") { policy_require(1,0,at) }
     else if isname(id,"write_file") or isname(id,"write_block") or isname(id,"write_scratch") or isname(id,"write_scratch_block") or isname(id,"make_directory") {
-        policy_require(2,args)
-    } else if isname(id,"arg") { policy_require(4,0) }
-    else if isname(id,"monotonic_us") { policy_require(8,0) }
+        policy_require(2,args,at)
+    } else if isname(id,"arg") { policy_require(4,0,at) }
+    else if isname(id,"monotonic_us") { policy_require(8,0,at) }
     else if isname(id,"worker_fork") or isname(id,"worker_join") or isname(id,"worker_cancel") or isname(id,"worker_poll") or
             isname(id,"shared_words") or isname(id,"shared_load") or isname(id,"shared_store") or isname(id,"workers_supported") or isname(id,"process_id") {
-        policy_require(16,0)
-    } else if isname(id,"spawn_files") or isname(id,"run_files") or isname(id,"run_process") or isname(id,"time_process") { policy_require(32,0) }
-    else if isname(id,"change_directory") { policy_require(64,0) }
+        policy_require(16,0,at)
+    } else if isname(id,"spawn_files") or isname(id,"run_files") or isname(id,"run_process") or isname(id,"time_process") { policy_require(32,0,at) }
+    else if isname(id,"change_directory") { policy_require(64,0,at) }
     else { 0 }
 }
 
 fn policy_report() {
-    let mask = mem(mem(16)+2)
+    let state = mem(16)
+    var mask = mem(state+2)
+    if policy_has(16) and mem(132) != 0 {
+        var m = mem(131)
+        while m != 0 {
+            if mem(m+10) != 0 { mask = bor(mask,mem(mem(m+10)+2)) }
+            m = mem(m)
+        }
+    }
     report("Checked host operations")
+    policy_mask(mask)
+    if policy_has(16) and mem(132) != 0 {
+        var m = mem(131)
+        while m != 0 {
+            if mem(m+4) == 2 {
+                let id = mem(m+1)
+                report("Module ")
+                warn(mem(id+1),mem(id+2))
+                let scope = if m == mem(132) { state } else { mem(m+10) }
+                policy_mask(if scope == 0 {0} else {mem(scope+2)})
+            }
+            m = mem(m)
+        }
+    }
+    0
+}
+
+fn policy_mask(mask) {
     if mask == 0 { report(" none") }
     if band(mask,1) != 0 { report(" read") }
     if band(mask,2) != 0 { report(" write") }

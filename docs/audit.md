@@ -1,6 +1,54 @@
 # Implementation audit
 
-## 31 December 2026. Security and production readiness
+## 31 December 2026. Ownership, compiler checks and module permissions
+
+**Tachyon remains pre-alpha.** This review follows revision `57b184f`. The [roadmap](Tachyon-Roadmap.xlsx) records 38 areas at L1 and two at L0. All 40 security decisions are pending. Of the 16 security controls, 13 have partial coverage and three are planned. The three are command injection, cross-site scripting and secret disclosure. A passing local regression test cannot establish production readiness.
+
+### What changed
+
+| Area | Local evidence | Remaining boundary |
+| --- | --- | --- |
+| [Ownership](ownership.md) | The checker now treats `if` and `match` arms separately. It keeps track of writes on paths that can reach the next read. The [branch generator](../tests-native/loans.ty) checks 864 combinations. Instrumented runs exercise 10,000 mixed exits per mode and verify that live allocations return to baseline. | Borrows cannot escape a function. A view created before a loop still needs conservative checks. General analysis of lifetimes across functions, task cancellation and external buffers remains open. |
+| [Compiler correctness](proofs.md#replay-a-checked-image) | The normal gate checks 32 straight-line and 96 conditional images. Both checker builds also accepted all 1,728 conditional images in the extended sweep. The [receipt checks](../tests-native/receipts.ty) reject changed source bytes, damaged receipts, an altered image outside the decoded function and the wrong arithmetic operation. | The independent decoders cover two Linux targets and a small grammar. A clean rebuild can reproduce the compiler's own mistake. No general proof covers loops, memory accesses, arbitrary runtime code or the toolchain used to check it. |
+| [Permissions](security.md#restrict-each-module-separately) | New projects use `permissions scoped {}`. Imported modules start without host grants. The compiler checks the file containing the operation, including aliased and generic calls. Changing a grant invalidates the previous build. | Old declarations can still share grants. Privileged helpers can act for a caller and modules can exchange data. File naming rules cannot contain filesystem aliases. |
+| [Resource limits](security.md#linux-x86-64-system-call-filter) | Both isolated Linux x86-64 builds stopped waiting for input after about 15 seconds. A 750 ms inherited timer expired first. Blocked and ignored alarm signals were reset. The shared 8 MiB output allowance covers text, prompts, errors and binary writes. An ordinary control exceeded the cap successfully. | The elapsed-time limit depends on signal delivery. Output accounting relies on generated runtime code. Multiple processes need a supervisor and a combined budget. |
+
+Comparisons with `57b184f` found byte-identical output for 14 ordinary examples in both modes across four targets, plus 1,728 conditional images. These checks establish unchanged output for those inputs only. The memory and permission checks add compiler work. The isolated runtime also installs its policy and counts output bytes. No performance comparison with Rust was made.
+
+### Compile time and local test scope
+
+Two small workloads contain 512 chained calls or 512 sequential conditions. The inputs use `tools/workloads.ty` with 512 helpers and a change of one, or an integer read followed by `if x < i { x = x+1 } else { x = x-2 }` for each literal i from 0 through 511. Both versions compiled identical source to the same bytes. On this shared Linux x86-64 host, the initial runs with piped input were variable. In one 60-pair run all four medians increased by roughly 8–20%. That result warrants a repeat on dedicated hardware.
+
+A second setup read files directly, discarded binary output and measured child CPU time, including startup. Each pair ran on the same core. The order alternated in blocks of two. These are the medians of 100 builds per version after four warmups, rounded to two decimals.
+
+| Workload | Mode | At 57b184f, ms | Current, ms |
+| --- | --- | ---: | ---: |
+| Chained calls | Development | 6.48 | 6.45 |
+| Chained calls | Production | 6.92 | 6.90 |
+| Conditions | Development | 9.27 | 9.06 |
+| Conditions | Production | 8.74 | 9.16 |
+
+The standard gate passed 1,211 cases per mode and 10,000 generated programs. A one-minute run returned all 122,981 replies with seven injected faults. Separate stress tests checked a 10,598,400,000-byte stream under an 8 MiB address-space limit and a 12,582,912-row shard retry. Cross-built programs still require tests on actual destination machines.
+
+### What keeps the 40 areas below L5?
+
+Each row groups related area numbers from **Maturity**. These examples describe work needed before a production review. The original acceptance test for every individual area still applies.
+
+| Areas | Engineering that remains | Evidence needed in production |
+| --- | --- | --- |
+| 1–3, 6–7. Language and ownership | Specify evaluation and errors, finish lifetime and recursive type checks, and cover closures, generators and macros. | Migrate real programs without silent changes in bindings, behaviour or cleanup. Verify failure paths during upgrades. |
+| 4–5, 21. Compiler and builds | Check every enabled rewrite, memory operation and failure path. Track dependencies across edits. | Replay validation for released binaries and block missing coverage. Measure clean builds, edits and runtime on representative projects. |
+| 8, 26–32. Libraries, tools and platforms | Finish sockets, secure connections, the debugger, package provenance, interoperation and remaining host tools. | Run on physical target machines, recover from faulty upgrades and reproduce signed releases with independently reviewed tools. |
+| 9–16, 22–23. Fault tolerance | Finish scheduling, cancellation, remote delivery, upgrades, recovery and protocol verification. | Exercise machine loss, power loss, network partitions and rollback under real traffic. Account for every acknowledged operation. |
+| 17–20, 24–25. Proofs | Extend dependent types, proof search, contracts and mathematics. Connect real model suggestions to independent replay. | Rebuild downstream proof libraries and measure success on a frozen set of unseen problems. Reject unsupported claims. |
+| 33. Security | Close all 16 controls. Isolate hostile code, validate package provenance and reduce access in deployed services. | Independently verify every control. Exercise incident response, revocation and recovery on signed releases. |
+| 34–40. Computing and applications | Implement accelerator execution and actual application libraries. Extend training, data processing and device support. | Run real models, devices, datasets and applications with measured resource budgets and recovery after device loss. |
+
+L2 requires the documented feature in both compiler modes. L3 adds boundary, stress and failure tests on supported configurations. L4 requires independent reproduction. L5 also requires monitored deployment, security approval and recovery evidence. Each step needs a dated report identifying the exact revision, configuration, reviewer, tests, limitations and results.
+
+The first useful end-to-end exercise is a small service that accepts requests, commits them and survives worker restarts. Track live allocations, rejected operations, tail latency and acknowledged requests across an upgrade and rollback. That exercise can establish evidence for the features it uses. It cannot qualify unrelated areas such as accelerator execution.
+
+## Earlier security and production readiness review on 31 December 2026
 
 **Pre-alpha. No area has reached L5.** The [roadmap](Tachyon-Roadmap.xlsx) records 38 areas at L1 and two at L0. Model-assisted proofs and accelerator execution lack their defining implementation. For each of the 40 areas, the Maturity sheet keeps the original acceptance test and sets out the evidence needed for promotion. Programme 6 covers security across all areas. A local test or a successful build alone cannot establish production readiness.
 

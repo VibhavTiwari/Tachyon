@@ -29,11 +29,74 @@ fn isolated_rule(i,opcode,yes,no,k) {
     r_str(9,31,16+i*8)
 }
 
+// CPU limits do not count time waiting for an input or output pipe.
+// Restore the default SIGALRM action and unblock just that signal.
+// Keep a shorter active timer inherited across exec. Do this before the
+// kernel filter, which disallows changing the timer, mask and action.
+fn isolated_deadline() {
+    // x86-64 kernel sigaction with SIG_DFL, no flags, restorer or mask.
+    for i in 0 until 4 { r_str(31,31,8*i) }
+    r_mov_imm(0,14)
+    r_add_imm(1,31,0)
+    r_mov_imm(2,0)
+    r_mov_imm(3,8)
+    host_syscall(46)
+    r_b_cond(2,"rt_failed")
+    r_mov_imm(9,8192)
+    r_str(9,31,0)
+    r_mov_imm(0,1)
+    r_add_imm(1,31,0)
+    r_mov_imm(2,0)
+    r_mov_imm(3,8)
+    host_syscall(456)
+    r_b_cond(2,"rt_failed")
+    // getitimer(ITIMER_REAL). The current seconds and microseconds are
+    // at offsets 16 and 24. Zero in both fields means disarmed.
+    r_mov_imm(0,0)
+    r_add_imm(1,31,0)
+    host_syscall(457)
+    r_b_cond(2,"rt_failed")
+    r_ldr(9,31,16)
+    r_mov_imm(10,15)
+    r_cmp(9,10)
+    r_b_cond(2,".isolate.arm")
+    r_cmp(9,31)
+    r_b_cond(1,".isolate.armed")
+    r_ldr(9,31,24)
+    r_cmp(9,31)
+    r_b_cond(1,".isolate.armed")
+    r_label(".isolate.arm")
+    r_mov_imm(0,15)
+    host_syscall(458)
+    r_b_cond(2,"rt_failed")
+    r_label(".isolate.armed")
+}
+
+// All standard writes, including prompts, errors and binary output, draw
+// from one budget. Refuse an oversized request before sending any part.
+// Charge bytes actually written so a partial write or EINTR is safe.
+fn runtime_stream_write(error: String) {
+    if policy_has(8) {
+        r_ldr(9,27,runtime_frame_size())
+        r_cmp(2,9)
+        r_b_cond(8,"rt_failed")
+    }
+    host_syscall(4)
+    r_b_cond(2,error)
+    if policy_has(8) {
+        r_ldr(9,27,runtime_frame_size())
+        r_sub(9,9,0)
+        r_str(9,27,runtime_frame_size())
+    }
+    0
+}
+
 fn isolated_entry() {
     r_sub_imm(31,31,256)
     isolated_limit(9,268435456,".isolate.memory")
     isolated_limit(0,10,".isolate.cpu")
     isolated_limit(4,0,".isolate.core")
+    isolated_deadline()
     r_mov_imm(0,38)
     r_mov_imm(1,1)
     r_mov_imm(2,0)

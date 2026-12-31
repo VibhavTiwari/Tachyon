@@ -48,7 +48,7 @@ for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty bootst
     examples/mobile/check examples/mobile/build-android examples/mobile/AndroidManifest.xml \
     examples/mobile/Probe.java examples/mobile/Probe.swift examples/mobile/project.pbxproj \
     tools/compare-builds tools/target-kit tools/verify-host tools/verify-host.cmd tools/verify-windows.ty tools/bench-common tools/bench-workers \
-    tools/compare-rust.ty tools/suite.ty tests-native/process.ty tools/bench tools/timing.ty tools/workloads.ty tests-native/host.ty tests-native/profile.ty tests-native/security.ty tests-native/cache.ty tests-native/buffers.ty experimental/buffers.ty tests-native/bootstrap.ty tools/evidence.ty tools/digest \
+    tools/compare-rust.ty tools/suite.ty tests-native/process.ty tools/bench tools/timing.ty tools/workloads.ty tests-native/host.ty tests-native/profile.ty tests-native/security.ty tests-native/budgets.ty tests-native/loans.ty tests-native/receipts.ty tests-native/cache.ty tests-native/buffers.ty experimental/buffers.ty tests-native/bootstrap.ty tools/evidence.ty tools/digest \
     tools/incremental.ty tools/package tools/pre-push tools/project tools/rehearse \
     tools/release-check tools/rollback tools/setup-mac tools/test-incremental \
     tools/stable-check tools/stable-manifest tools/upgrade-check \
@@ -65,7 +65,7 @@ for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty bootst
     experimental/services/Tachyon.toml experimental/services/src/*.ty \
     experimental/numerics/Tachyon.toml experimental/numerics/src/*.ty \
     experimental/json/Tachyon.toml experimental/json/src/*.ty \
-    experimental/proofs/images.ty experimental/proofs/add.ty experimental/proofs/subtract.ty experimental/proofs/compare.ty experimental/proofs/exchange.proof \
+    experimental/proofs/images.ty experimental/proofs/receipt.ty experimental/proofs/add.ty experimental/proofs/subtract.ty experimental/proofs/compare.ty experimental/proofs/exchange.proof \
     experimental/proofs/self/Tachyon.toml experimental/proofs/self/src/*.ty \
     experimental/proofs/kernel/Tachyon.toml experimental/proofs/kernel/src/*.ty \
     experimental/proofs/run experimental/proofs/call.ty experimental/proofs/prefix.tyc experimental/proofs/prefix.proof \

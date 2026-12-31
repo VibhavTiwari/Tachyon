@@ -202,8 +202,41 @@ Use `model deadlock`, `model race` or `model reorder` to get a shortest failing 
 
 Repeat with `subtract.ty` in both source positions. The [binary checker](../experimental/proofs/self/src/lowering.ty) accepts five-line source examples in the same layout. It checks `(a + 0) op b` for `+`, `-`, `<`, `>`, `==`, `!=`, `<=` and `>=`. Both inputs are signed 64-bit integers read once. It treats the ELF file as data and never executes it.
 
-The [ARM64](../experimental/proofs/self/src/arm.ty) and [x86-64](../experimental/proofs/self/src/amd64.ty) decoders check the ELF headers, startup and main instructions, stack guards, input slots and return sequence. Checked arithmetic must branch on signed overflow to the expected diagnostic and Linux exit sequence. Comparisons must use the signed condition and return a Boolean. The development layout checks the extra addition of zero. The production layout can omit that operation.
+It can also check a choice between two results. Save this as `choice.ty`, then replace `experimental/proofs/add.ty` with `choice.ty` in both commands above.
+
+```tachyon
+fn main() {
+    let a = input[Int]()
+    let b = input[Int]()
+    if a < b { b - a } else { a - b }
+}
+```
+
+This computes the distance between two integers. The result may exceed the largest signed integer. The checker requires the selected branch to report that overflow. The unselected branch cannot cause a failure. The test can use any of the six comparisons above, with `a` or `(a + 0)` on the left and `b` on the right. Each branch can return `a`, `b`, `a + b`, `b + a`, `a - b` or `b - a`. Keep the entire choice on one line with spaces as shown.
+
+The [ARM64](../experimental/proofs/self/src/arm.ty) and [x86-64](../experimental/proofs/self/src/amd64.ty) decoders check the ELF headers, startup and main instructions, stack guards, input slots and return sequence. Checked arithmetic must branch on signed overflow to the expected diagnostic and Linux exit sequence. Comparisons must use the signed condition and return a Boolean. Both decoders recognise the optional checked addition of zero. For a conditional, the checker follows the jump to the second branch and the jump past it. Both branches must load the correct inputs, perform only the recognised operations and reach the same return sequence. The checker compares results under each branch condition. For example, returning `b` instead of `a` is valid on a path where `a == b` holds.
 
 Decision diagrams compare the source operation with the decoded result and overflow flags over all pairs of signed 64-bit inputs. On each successful check, two instruction changes in a private copy must be rejected. This verifies results between the input calls and return, assuming valid loading, successful stack setup and input routines, the stated instruction semantics and working Linux calls. It trusts the checker and compiler that built it. It does not verify output formatting or arbitrary runtime code.
 
-The [integration test](../experimental/proofs/images.ty) produces 32 executables covering all eight operations in both build modes on both targets. Each is checked by two builds of the checker. A different source operation must fail. It also rejects changed headers, stack checks, saved inputs, return instructions, truncation and trailing bytes. Images must be smaller than 65,536 bytes. A changed layout requires a new check.
+The [integration test](../experimental/proofs/images.ty) checks 32 straight-line and 96 conditional binaries across both compiler modes and both targets. Two builds of the checker must agree. The test rejects mismatched operations, altered branch destinations and overflow paths, damaged headers, stack checks, saved inputs, return instructions, truncation and trailing bytes. Images must be smaller than 65,536 bytes. Nested choices, loops and general memory accesses remain outside the check.
+
+For the longer test, choose a new absolute directory. This covers all 432 supported conditional expressions in both modes on both targets, plus the 32 straight-line binaries. The test directory retains the inputs and checkers.
+
+```text
+./bin/tachyon run experimental/proofs/images.ty --production -- "$PWD/build/image-sweep" --all-branches
+```
+
+## Replay a checked image
+
+For a supported two-input example, [receipt.ty](../experimental/proofs/receipt.ty) checks the operation and compares the complete image with a clean rebuild. It records SHA-256 digests of the exact source, executable, compiler and checker along with the mode and target. Replaying a receipt repeats both checks and compares all fields byte for byte.
+
+```text
+./bin/tachyon experimental/proofs/add.ty --production --target linux-arm64 -o build/add-arm
+./bin/tachyon experimental/proofs/receipt.ty --production -o build/receipt
+./build/receipt issue experimental/proofs/add.ty build/add-arm linux-arm64 production "$PWD/build/issued"
+./build/receipt replay experimental/proofs/add.ty build/add-arm linux-arm64 production "$PWD/build/replay" build/issued/receipt.txt
+```
+
+Use an absolute path to a new directory under a trusted parent for each invocation. Keep the source and image inputs separate from these directories. The tool snapshots up to 4,096 source bytes, 65,535 image bytes and 1,024 receipt bytes. It never runs the supplied executable. Use a trusted checkout on a supported development host. The supplied source is parsed and compiled. Never use this tool alone to process hostile input.
+
+A change to whitespace can invalidate a receipt even when the machine code stays identical. A different host or toolchain can also change the hashes. Protect the original receipt independently. It has no signature or proof of authorship. Exact reproduction checks bytes outside the decoded function but cannot establish that the rest of the compiler or runtime is correct.

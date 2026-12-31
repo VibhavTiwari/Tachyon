@@ -39,7 +39,7 @@ fn trap(pc: Int, size: Int, stack: Bool) -> Bool {
     ])
 }
 
-// Recognize the complete straight-line main body and its two calls to
+// Recognize the common main prefix and suffix and its two calls to
 // the same trusted input routine. We prove the computation between input
 // and return, assuming successful entry, stack reservation and input.
 fn entry_point(size: Int) -> Int {
@@ -55,7 +55,7 @@ fn entry_point(size: Int) -> Int {
         4177537919, 4177538943, 4177539967, 3533701513, 3406365564
     ]) { return -1 }
     let entry = call(4156)
-    if entry < 4172 or (entry != size - 80 and entry != size - 96) { return -1 }
+    if entry < 4172 or entry < size-132 or entry > size-80 { return -1 }
     if not matches(entry, size, [3506455529, 3506454825, 3944481087]) { return -1 }
     if not trap(entry+12, size, true) { return -1 }
     if not matches(entry+16, size, [2847898621, 2432697341, 3506455551, 3531603968]) { return -1 }
@@ -67,22 +67,69 @@ fn entry_point(size: Int) -> Int {
     if not matches(entry+48, size, [4177528800, 4181722089]) { return -1 }
     // Development preserves x9 + 0 and its overflow check. Production
     // may erase both because adding zero cannot overflow.
-    if entry == size - 96 {
+    var pc = entry+56
+    if word(pc) == 3531603968 {
         if not matches(entry+56, size, [3531603968, 2868904224]) or
             not trap(entry+64, size, false) or word(entry+68) != 2852127721 { return -1 }
+        pc = pc+16
     }
-    if word(size-24) != 4181723104 { return -1 }
+    if pc > size-24 or word(pc) != 4181723104 { return -1 }
     if not matches(size-12, size, [2432713727, 2831252477, 3596551104]) { return -1 }
-    size-20
+    pc+4
+}
+
+// A branch may load either input directly, or reload the two inputs in
+// either order and perform a checked sum or difference. Every byte before
+// the join must belong to that sequence.
+fn leaf(at: Int, limit: Int, size: Int) -> Int {
+    if limit-at == 4 {
+        if word(at) == 4181722080 { return 97 }
+        if word(at) == 4181723104 { return 98 }
+        return 0
+    }
+    if limit-at != 16 { return 0 }
+    let forward = matches(at,limit,[4181722089,4181723104])
+    if not forward and not matches(at,limit,[4181723113,4181722080]) { return 0 }
+    let opcode = word(at+8)
+    if opcode != 2868904224 and opcode != 3942646048 { return 0 }
+    if not trap(at+12,size,false) { return 0 }
+    let op = if opcode == 2868904224 { 43 } else { 45 }
+    if forward { op } else { -op }
+}
+
+// CMP x9,x0 followed by B.cond to the false arm and an unconditional
+// jump past it. Branch displacements are relative to the instruction.
+fn conditional(pc: Int, size: Int) -> Operation {
+    let join = size-12
+    if pc > join-20 or word(pc) != 3942646079 { return unknown() }
+    let test = word(pc+4)
+    if band(test,4278190096) != 1409286144 { return unknown() }
+    let other = pc+4 + 4*displacement(test/32,262144)
+    if other < pc+16 or other > join-4 { return unknown() }
+    let jump = word(other-4)
+    if jump / 67108864 != 5 or other-4 + 4*displacement(jump,33554432) != join { return unknown() }
+    let yes = leaf(pc+8,other-4,size)
+    let no = leaf(other,join,size)
+    if yes == 0 or no == 0 { return unknown() }
+    // Invert the test to recover the predicate for the fall-through arm.
+    let flags = [1,0,10,11,12,13]
+    let codes = [256,257,60,259,258,62]
+    for i in 0 until flags.len() {
+        if band(test,15) == flags.at(i) {
+            return Operation(code: codes.at(i), at: pc+4, mask: 1, check: other-4, yes: yes, no: no)
+        }
+    }
+    unknown()
 }
 
 pub fn arm64(size: Int) -> Operation {
     let pc = entry_point(size)
     if pc < 0 { return unknown() }
+    if pc != size-20 { return conditional(pc,size) }
     let opcode = word(pc)
     if opcode == 2868904224 or opcode == 3942646048 {
         if not trap(pc+4,size,false) { return unknown() }
-        return Operation(code: if opcode == 2868904224 { 43 } else { 45 }, at: pc+3, mask: 64, check: pc+4)
+        return Operation(code: if opcode == 2868904224 { 43 } else { 45 }, at: pc+3, mask: 64, check: pc+4, yes: 0, no: 0)
     }
     // CMP x9,x0 followed by CSET x0,{eq,ne,lt,ge,le,gt}. CSET is
     // encoded as CSINC with the inverse condition and both operands zero.
@@ -91,7 +138,7 @@ pub fn arm64(size: Int) -> Operation {
     let words = [2594117600,2594113504,2594154464,2594158560,2594162656,2594166752]
     for i in 0 until codes.len() {
         if word(pc+4) == words.at(i) {
-            return Operation(code: codes.at(i), at: pc+5, mask: 16, check: pc)
+            return Operation(code: codes.at(i), at: pc+5, mask: 16, check: pc, yes: 0, no: 0)
         }
     }
     unknown()

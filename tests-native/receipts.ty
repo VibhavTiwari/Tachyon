@@ -1,0 +1,57 @@
+// The checked program is data throughout this test. Only the trusted local
+// checker and the compiler are run. Exercise replay with both driver modes.
+fn invoke(cmd: List[String], status: Int) -> Result[Int,String] {
+    if run_files(cmd,"-","-","-") != status { return Err(f"Unexpected result for {cmd.join(" ")}") }
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let root = arg(0)?
+    if not make_directory(root) { return Err("Use a new receipt directory.") }
+    let src = "experimental/proofs/add.ty"
+    let changed = f"{root}/changed.ty"
+    // An extra leading space has no effect on semantics, but a receipt
+    // must still bind to the exact source bytes that were checked.
+    let add = "fn main() {\n    let a = input[Int]()\n    let b = input[Int]()\n    (a + 0) + b\n}\n"
+    write_file(changed,concat(" ",add))?
+    for mode in ["dev","production"] {
+        let tool = f"{root}/tool-{mode}"
+        invoke(["./bin/tachyon","experimental/proofs/receipt.ty",f"--{mode}","-o",tool],0)?
+        for target in ["linux-arm64","linux-x86_64"] {
+            let dir = f"{root}/{mode}-{target}"
+            if not make_directory(dir) { return Err("Cannot create a receipt case.") }
+            let image = f"{dir}/binary"
+            let record = f"{dir}/ok/receipt.txt"
+            invoke(["./bin/tachyon",src,f"--{mode}","--target",target,"-o",image],0)?
+            invoke([tool,"issue",src,image,target,mode,f"{dir}/ok"],0)?
+            invoke([tool,"replay",src,image,target,mode,f"{dir}/repeat",record],0)?
+            invoke([tool,"replay",changed,image,target,mode,f"{dir}/changed",record],1)?
+            let bad = f"{dir}/corrupt"
+            let data = open_file(record)?
+            let n = read_block(data,0,1024)
+            if n < 256 or n >= 1024 { return Err("Expected a small receipt.") }
+            setbyte(n-2,bxor(octet(n-2),1))
+            write_block(bad,0,n)?
+            invoke([tool,"replay",src,image,target,mode,f"{dir}/wrong",bad],1)?
+            let file = open_file(image)?
+            let size = read_block(file,0,65536)
+            if size <= 4096 or size >= 65536 { return Err("Unexpected image size.") }
+            // A padding change outside the decoded function must still fail.
+            setbyte(512,bxor(octet(512),1))
+            write_block(bad,0,size)?
+            invoke([tool,"issue",src,bad,target,mode,f"{dir}/damaged"],1)?
+            if path_kind(f"{dir}/damaged/receipt.txt") != 0 { return Err("Published a failed check.") }
+            invoke([tool,"issue","experimental/proofs/subtract.ty",image,target,mode,f"{dir}/op"],1)?
+        }
+    }
+    print("Checked receipt replay, source identity, mismatched semantics and full image identity.")
+    Ok(0)
+}
+
+fn main() {
+    workspace(8192)
+    match run() {
+        Ok(code) => quit(code)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

@@ -28,7 +28,7 @@ For a [direct build](bootstrap/README.md#native-driver) from the repository root
 
 ## Check host access
 
-New projects start with an empty [permissions block](docs/security.md). Check an older project before running it.
+New projects start with [per-module permissions](docs/security.md#restrict-each-module-separately). Grant file or worker access only to the modules that use it. Check an older project before running it.
 
 ```text
 ./bin/tachyon --permissions examples/report

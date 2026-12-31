@@ -9,8 +9,40 @@ from checks import comparison_flags
 from circuit import binary
 from circuit import integer
 from circuit import operand
+from circuit import invalid
+from bdd import both
+from bdd import different
+from bdd import flip
 
-fn source(path: String) -> Result[String, String] {
+fn formula(text: String) -> Result[Formula,String] {
+    for op in ["+", "-", "<", ">", "==", "!=", "<=", ">="] {
+        if text == f"(a + 0) {op} b" {
+            return Ok(Formula(op: op, zero: true, yes: "", no: ""))
+        }
+    }
+    // Match exactly. In particular, a third arm, trailing expression,
+    // changed stack variable or hidden call must never be ignored.
+    if textlen(text) > 64 { return Err("Expected one short comparison with two integer branches.") }
+    let pieces = text.split(" { ")
+    if pieces.len() == 3 {
+        let choices = ["a","b","a + b","a - b","b + a","b - a"]
+        for op in ["<", ">", "==", "!=", "<=", ">="] {
+            let zero = pieces.at(0) == f"if (a + 0) {op} b"
+            if not zero and pieces.at(0) != f"if a {op} b" { continue }
+            for yes in choices {
+                if pieces.at(1) != concat(yes," } else") { continue }
+                for no in choices {
+                    if pieces.at(2) == concat(no," }") {
+                        return Ok(Formula(op: op, zero: zero, yes: yes, no: no))
+                    }
+                }
+            }
+        }
+    }
+    Err("Unresolved. Expected checked arithmetic, a comparison or a two-way integer choice.")
+}
+
+fn source(path: String) -> Result[Formula, String] {
     let file = open_file(path)?
     var lines: List[String] = []
     for i in 0 until 5 {
@@ -25,10 +57,7 @@ fn source(path: String) -> Result[String, String] {
         lines.at(2) != "let b = input[Int]()" or lines.at(4) != "}" {
         return Err("Expected the two-input checked arithmetic example.")
     }
-    for op in ["+", "-", "<", ">", "==", "!=", "<=", ">="] {
-        if lines.at(3) == f"(a + 0) {op} b" { return Ok(op) }
-    }
-    Err("Unresolved. Expected checked addition, subtraction or a comparison after adding zero.")
+    formula(lines.at(3))
 }
 
 fn decode(size: Int) -> Operation {
@@ -39,42 +68,73 @@ fn decode(size: Int) -> Operation {
     unknown()
 }
 
+fn desired(text: String, a: Signal, b: Signal) -> Signal {
+    if text == "a" { return a }
+    if text == "b" { return b }
+    if text == "a + b" { return binary("+",a,b) }
+    if text == "b + a" { return binary("+",b,a) }
+    if text == "a - b" { return binary("-",a,b) }
+    if text == "b - a" { return binary("-",b,a) }
+    invalid()
+}
+
+fn decoded(code: Int, a: Signal, b: Signal) -> Signal {
+    if code == 97 { return a }
+    if code == 98 { return b }
+    if code == 43 or code == 45 { return reference(code,a,b) }
+    if code == -43 or code == -45 { return reference(-code,b,a) }
+    invalid()
+}
+
+// An untaken branch cannot contribute an overflow. On the selected path,
+// require the same trap decision and, when successful, the same 64 bits.
+fn same_path(path: Int, want: Signal, got: Signal) -> Bool {
+    if want.bits.len() != 64 or got.bits.len() != 64 { return false }
+    if both(path,different(want.valid,got.valid)) != 0 { return false }
+    let normal = both(path,want.valid)
+    for i in 0 until 64 {
+        if both(normal,different(want.bits.at(i),got.bits.at(i))) != 0 { return false }
+    }
+    true
+}
+
 // Source arithmetic uses an independent ripple-carry circuit. The
 // decoded instructions use signed overflow, zero and sign flags.
-fn equivalent(code: Int, op: String) -> Bool {
+fn equivalent(result: Operation, expr: Formula) -> Bool {
+    let code = result.code
     if code == 0 { return false }
     let a = operand(0)
     let b = operand(1)
-    let original = binary(op, binary("+", a, integer(0)), b)
+    let left = if expr.zero { binary("+",a,integer(0)) } else { a }
+    let original = binary(expr.op,left,b)
     if code == 43 or code == 45 {
-        if original.bits.len() != 64 { return false }
-        let actual = reference(code, a, b)
-        if actual.valid != original.valid { return false }
-        for i in 0 until 64 {
-            if original.bits.at(i) != actual.bits.at(i) { return false }
-        }
-        return true
+        return expr.yes == "" and same_path(1,original,reference(code,a,b))
     }
     if original.valid != 1 or original.bits.len() != 1 { return false }
     let codes = [60,62,256,257,258,259]
     let flags = comparison_flags()
+    let test = original.bits.at(0)
     for i in 0 until codes.len() {
-        if code == codes.at(i) { return original.bits.at(0) == flags.at(i) }
+        if code != codes.at(i) { continue }
+        if test != flags.at(i) { return false }
+        if expr.yes == "" { return result.yes == 0 and result.no == 0 }
+        return same_path(test,desired(expr.yes,a,b),decoded(result.yes,a,b)) and
+            same_path(flip(test),desired(expr.no,a,b),decoded(result.no,a,b))
     }
     false
 }
 
-fn changed(size: Int, op: String, at: Int, mask: Int) -> Bool {
+fn changed(size: Int, expr: Formula, at: Int, mask: Int) -> Bool {
     if at < 4096 or at >= size { return false }
     let old = octet(base()+at)
     setbyte(base()+at,bxor(old,mask))
-    let rejected = not equivalent(decode(size).code, op)
+    let rejected = not equivalent(decode(size),expr)
     setbyte(base()+at,old)
     rejected
 }
 
 pub fn image(path: String) -> Result[String, String] {
-    let op = source(path)?
+    let expr = source(path)?
     var size = 0
     while size < 65536 {
         let n = readin(base()+size,65536-size)
@@ -84,10 +144,14 @@ pub fn image(path: String) -> Result[String, String] {
     if size == 65536 { return Err("Input is too large for this checker.") }
     let result = decode(size)
     if result.code == 0 { return Err("Unknown ELF layout, input sequence, operation or overflow path.") }
-    if not equivalent(result.code,op) { return Err("The checked source and the binary operation disagree.") }
-    if not changed(size,op,result.check,1) or not changed(size,op,result.at,result.mask) {
+    if not equivalent(result,expr) { return Err("The checked source and the binary operation disagree.") }
+    if not changed(size,expr,result.check,1) or not changed(size,expr,result.at,result.mask) {
         return Err("An altered instruction was accepted.")
     }
     let cpu = if word(16) == 11993091 { "ARM64" } else { "x86-64" }
+    let op = expr.op
+    if expr.yes != "" {
+        return Ok(f"Verified the {op} comparison, both branches and overflow behaviour on Linux {cpu} for all Int inputs.")
+    }
     Ok(f"Verified (a + 0) {op} b against the Linux {cpu} result and overflow behaviour for all Int inputs.")
 }

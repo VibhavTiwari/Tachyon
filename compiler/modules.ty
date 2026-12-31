@@ -5,7 +5,8 @@
 // 139 name filter, 140 end of token storage, 141 last test, 142 single
 // test file, 144 possible test declaration in a standalone file.
 // Each module stores next, name, source bounds, DFS state, bindings,
-// first and last token, next in dependency order and the parent import.
+// first and last token, next in dependency order, parent import and
+// the entry-authorised host permissions for this module, if present.
 fn module_find(id) {
     var m = mem(131)
     while m != 0 and mem(m+1) != id { m = mem(m) }
@@ -51,7 +52,7 @@ fn module_index(start,end) {
         }
         let id = intern(p,stop-p)
         if module_find(id) != 0 { namederror(id,"names two files in the project.") }
-        let m = alloc(10)
+        let m = alloc(11)
         poke(tail,m)
         tail = m
         poke(m+1,id)

@@ -30,6 +30,89 @@ fn restricted(src: String, log: String, expected: String) -> Result[Int,String] 
     Ok(0)
 }
 
+// The built-in is in a generic, called through an aliased function in
+// another module. Only the file defining the built-in may use its grant.
+fn scoped(dir: String) -> Result[Int,String] {
+    let ty = "./bin/tachyon"
+    let app = f"{dir}/src/main.ty"
+    let reader = f"{dir}/src/reader.ty"
+    let middle = f"{dir}/src/middle.ty"
+    let imports = "module main\nfrom middle import fetch as find\n"
+    let entry = "fn main() { arg(0); find(6) }\n"
+    let allowed = "permissions scoped { args, module reader { read \"README.md\" } }\n"
+    let reader_code = "module reader\npub fn access[T](x: T) -> Int { \"README.md\".path_kind() }\n"
+    write_file(reader,reader_code)?
+    write_file(middle,"module middle\nfrom reader import access\npub fn fetch(x) { access[Int](x) }\n")?
+    write_file(f"{dir}/src/unused.ty","module unused\npub fn extra() { 3 }\n")?
+    write_file(app,join_text([imports,allowed,entry]))?
+    let report_file = f"{dir}/scoped-report"
+    if run_files([ty,"--permissions",dir],"-",report_file,"") != 0 { return Err("Scoped project rejected.") }
+    let stream = open_file(report_file)?
+    for line in ["Checked host operations read args","Module main args","Module middle none","Module reader read"] {
+        if read_line(stream)? != line { return Err(f"Missing permission detail {line}.") }
+    }
+    let output = f"{dir}/scoped"
+    let expected = f"{dir}/ordinary"
+    for mode in ["--dev","--production"] {
+        write_file(app,concat(imports,entry))?
+        verify([ty,dir,mode,"-o",expected],0)?
+        write_file(app,join_text([imports,allowed,entry]))?
+        verify([ty,"run",dir,mode,"--require-permissions"],0)?
+        // The scoped checks add no work to the output. Revoking a grant
+        // must reject even a warm cache and preserve the last good image.
+        for jobs in ["1","2"] {
+            let cached = ["/usr/bin/env",f"HOME={dir}",ty,dir,mode,"--jobs",jobs,"-o",output]
+            verify(cached,0)?
+            verify(["/usr/bin/cmp",expected,output],0)?
+            let revoked = "permissions scoped { args, read \"README.md\" }\n"
+            write_file(app,join_text([imports,revoked,entry]))?
+            verify(cached,1)?
+            verify(["/usr/bin/cmp",expected,output],0)?
+            write_file(app,join_text([imports,allowed,entry]))?
+        }
+    }
+    let grant = "module reader { read \"README.md\" }"
+    for invalid in [
+        "args, module middle { read \"README.md\" }",
+        "args, module reader { read \"other\" }",
+        "args, module reader { write \"README.md\" }",
+        "module reader { args, read \"README.md\" }",
+        f"args, {grant}, module find {{}}",
+        f"args, {grant}, module unused {{}}",
+        f"args, {grant}, module main {{}}",
+        f"args, {grant}, module reader {{}}",
+        f"args, {grant}, module middle {{ module reader {{}} }}"
+    ] {
+        write_file(app,join_text([imports,f"permissions scoped {{ {invalid} }}\n",entry]))?
+        verify([ty,dir,"--check"],1)?
+    }
+    // A grant cannot be nested under the legacy shared declaration.
+    write_file(app,join_text([imports,f"permissions {{ args, {grant} }}\n",entry]))?
+    verify([ty,dir,"--check"],1)?
+    write_file(app,join_text([imports,"permissions scoped { args, read \"README.md\" }\n",entry]))?
+    restricted(dir,f"{dir}/missing-module","'reader' has no host permissions")?
+    write_file(app,join_text([imports,allowed,entry]))?
+    write_file(reader,concat(reader_code,"fn unused() { arg(0); 0 }\n"))?
+    restricted(dir,f"{dir}/unused-call","Reading arguments needs args")?
+    write_file(reader,concat(reader_code,"test \"access\" { assert process_id() > 0 }\n"))?
+    verify([ty,dir,"--check"],0)?
+    verify([ty,"test",dir,"--production"],1)?
+    write_file(reader,reader_code)?
+    // Limit entries across the whole declaration, including the modules.
+    var files = ["args"]
+    for i in 1 to 254 { files = files.push(f"read \"file{i}\"") }
+    let grants = files.join(", ")
+    write_file(app,join_text([imports,f"permissions scoped {{ {grants}, {grant} }}\n",entry]))?
+    verify([ty,dir,"--check"],0)?
+    write_file(app,join_text([imports,f"permissions scoped {{ clock, {grants}, {grant} }}\n",entry]))?
+    restricted(dir,f"{dir}/too-many","Keep the permission list")?
+    write_file(reader,"module reader\npub fn access[T](x: T) -> Int { 3 }\n")?
+    write_file(app,concat(imports,"permissions scoped { module reader { clock } }\nfn main() { find(6) }\n"))?
+    verify([ty,dir,"--check","--stdio-only"],1)?
+    write_file(app,concat(imports,"permissions scoped {}\nfn main() { find(6) }\n"))?
+    verify([ty,dir,"--check","--stdio-only"],0)
+}
+
 fn check(dir: String) -> Result[Int,String] {
     if not make_directory(dir) or not make_directory(f"{dir}/src") { return Err("Use a new directory.") }
     let app = f"{dir}/src/main.ty"
@@ -130,7 +213,8 @@ fn check(dir: String) -> Result[Int,String] {
         verify([ty,source,"--isolate","-o",out],0)?
         verify([out],1)?
     }
-    print("Checked exact permissions, imports, denied programs, profile conflicts and isolated images.")
+    scoped(dir)?
+    print("Checked shared and module permissions, cached edits, denied programs and isolated images.")
     Ok(0)
 }
 

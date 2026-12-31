@@ -1,8 +1,8 @@
 // Compile one fixture per operator and verify all target/optimisation
 // combinations. Never execute a cross-built or modified test image.
-fn sample(op: String) -> String {
+fn sample(expr: String) -> String {
     let start = "fn main() {\n    let a = input[Int]()\n    let b = input[Int]()\n    "
-    concat(start,concat(f"(a + 0) {op} b","\n}\n"))
+    concat(start,concat(expr,"\n}\n"))
 }
 
 fn load(path: String) -> Result[Int,String] {
@@ -42,10 +42,71 @@ fn reject_damage(command: List[String], path: String, temp: String, arm: Bool) -
     Ok(0)
 }
 
+// For the sum / reversed-difference example, corrupt the branch target,
+// true-arm input and overflow check, jump to the join, false-arm input
+// and overflow check. Only the test harness assumes these byte offsets.
+fn reject_branch(command: List[String], path: String, temp: String, arm: Bool) -> Result[Int,String] {
+    let n = load(path)?
+    if n < 4300 { return Err("Truncated conditional.") }
+    let end = octet(96)+256*octet(97)
+    if end < 4300 or end > n { return Err("Unexpected conditional bounds.") }
+    let pc = if arm { end-56 } else { end-77 }
+    let offsets = if arm { [5,9,20,24,29,40] } else { [5,11,29,35,42,58] }
+    for delta in offsets {
+        let at = pc+delta
+        let old = octet(at)
+        setbyte(at,bxor(old,1))
+        write_block(temp,0,n)?
+        setbyte(at,old)
+        if run_files(command,temp,"-","-") != 1 { return Err(f"Accepted a changed branch at {at}.") }
+    }
+    Ok(0)
+}
+
+fn fixtures(all: Bool) -> List[String] {
+    var cases: List[String] = []
+    let comparisons = ["<",">","==","!=","<=",">="]
+    for op in ["+","-","<",">","==","!=","<=",">="] {
+        cases = cases.push(f"(a + 0) {op} b")
+    }
+    // Keep neighbouring entries paired by predicate. The partner is a
+    // well-formed source with a different comparison on the same inputs.
+    if all {
+        let choices = ["a","b","a + b","b + a","a - b","b - a"]
+        for left in ["a","(a + 0)"] {
+            for yes in choices {
+                for no in choices {
+                    for op in comparisons {
+                        cases = cases.push(f"if {left} {op} b {{ {yes} }} else {{ {no} }}")
+                    }
+                }
+            }
+        }
+        return cases
+    }
+    for op in comparisons { cases = cases.push(f"if a {op} b {{ a }} else {{ b }}") }
+    for op in comparisons { cases = cases.push(f"if (a + 0) {op} b {{ a + b }} else {{ b - a }}") }
+    for op in comparisons { cases = cases.push(f"if a {op} b {{ a - b }} else {{ b + a }}") }
+    for op in comparisons { cases = cases.push(f"if (a + 0) {op} b {{ b }} else {{ a + b }}") }
+    cases
+}
+
 fn run() -> Result[Int,String] {
     let dir = arg(0)?
     if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Supply a new absolute test directory.") }
-    let ops = ["+","-","<",">","==","!=","<=",">="]
+    let all = match arg(1) {
+        Ok(flag) => {
+            if flag != "--all-branches" { return Err("Expected --all-branches or no option.") }
+            true
+        }
+        Err(problem) => { if problem != "argument" { return Err(problem) }; false }
+    }
+    let ops = fixtures(all)
+    // Equivalent only under the equality guard. Both paths return b.
+    write_file(f"{dir}/equivalent.ty",sample("if a == b { b } else { b }"))?
+    write_file(f"{dir}/wrong-true.ty",sample("if a < b { a - b } else { b - a }"))?
+    write_file(f"{dir}/wrong-false.ty",sample("if a < b { a + b } else { a - b }"))?
+    write_file(f"{dir}/extra.ty",sample("if a < b { a + b } else { b - a }; 0"))?
     for i in 0 until ops.len() {
         write_file(f"{dir}/source-{i}.ty",sample(ops.at(i)))?
     }
@@ -73,6 +134,17 @@ fn run() -> Result[Int,String] {
                     }
                     if run_files([checker,"image",other],path,"-","-") != 1 {
                         return Err(f"Accepted a different operation for {target} {mode} {code}.")
+                    }
+                    if ops.at(i) == "if a == b { a } else { b }" and run_files([checker,"image",f"{dir}/equivalent.ty"],path,"-","") != 0 {
+                        return Err("Rejected a valid path-dependent equality.")
+                    }
+                    if ops.at(i) == "if (a + 0) < b { a + b } else { b - a }" {
+                        reject_branch(command,path,f"{dir}/modified",target == "linux-arm64")?
+                        for bad in ["wrong-true","wrong-false","extra"] {
+                            if run_files([checker,"image",f"{dir}/{bad}.ty"],path,"-","-") != 1 {
+                                return Err(f"Accepted {bad} in a conditional.")
+                            }
+                        }
                     }
                     if mode == "--production" and i == 0 {
                         reject_damage(command,path,f"{dir}/modified",target == "linux-arm64")?

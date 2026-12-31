@@ -1,0 +1,285 @@
+// case loan-split-return pass 12\n6\n
+fn choose(change: Bool) {
+    var data = [3]
+    let view = borrow(data)
+    let before = view.sum()
+    if change {
+        data = [9]
+        return before + data.sum()
+    }
+    before + view.sum()
+}
+fn main() { print(choose(true)); choose(false) }
+
+// case loan-split-else-before-write pass 3\n9\n
+fn choose(change: Bool) {
+    var data = [3]
+    let view = borrow(data)
+    let before = view.sum()
+    if change { data = [9] } else { return view.sum() }
+    data.sum()
+}
+fn main() { print(choose(false)); choose(true) }
+
+// case loan-split-yes-before-write pass 3\n9\n
+fn choose(keep: Bool) {
+    var data = [3]
+    let view = borrow(data)
+    let before = view.sum()
+    if keep { return view.sum() } else { data = [9] }
+    data.sum()
+}
+fn main() { print(choose(true)); choose(false) }
+
+// case loan-split-nested-else-if pass 8\n10\n4\n
+fn choose(n: Int) {
+    var data = [2]
+    let view = borrow(data)
+    let before = view.sum()
+    if n == 0 { data = [8]; return data.sum() }
+    else if n == 1 { data = [10]; return data.sum() }
+    before + view.sum()
+}
+fn main() { for i in 0 to 2 { print(choose(i)) } }
+
+// case loan-split-match-returns pass 7\n10\n6\n
+fn choose(n: Int) {
+    var data = [3]
+    let view = borrow(data)
+    let before = view.sum()
+    match n {
+        0 => { data = [7]; return data.sum() },
+        1 => { data = [10]; return data.sum() },
+        _ => { 0 }
+    }
+    before + view.sum()
+}
+fn main() { print(choose(0)); print(choose(1)); choose(2) }
+
+// case loan-split-match-payload pass 13\n14\n
+fn choose(n: Option[Int]) {
+    var data = [7]
+    let view = borrow(data)
+    let before = view.sum()
+    match n {
+        Some(k) => { data = [k]; return data.sum() },
+        None => { before }
+    }
+    before + view.sum()
+}
+fn main() { print(choose(Some(13))); choose(None) }
+
+// case loan-split-local-loop pass 34\n
+fn main() {
+    var total = 0
+    for i in 1 to 4 {
+        var data = [i]
+        let view = borrow(data)
+        let before = view.sum()
+        if i % 2 == 0 { data = [i+10]; total = total + data.sum() }
+        else { total = total + before + view.sum() }
+    }
+    total
+}
+
+// case loan-split-two-views pass 11\n22\n
+fn choose(left: Bool) {
+    var a = [1]
+    var b = [2]
+    let x = borrow(a)
+    let y = borrow(b)
+    let before = x.sum() + y.sum()
+    if left {
+        b = [10]
+        x.sum() + b.sum()
+    } else {
+        a = [20]
+        y.sum() + a.sum()
+    }
+}
+fn main() { print(choose(true)); choose(false) }
+
+// case loan-split-writer pass 8\n12\n
+fn choose(left: Bool) {
+    var data = [1]
+    let writer = exclusive(data)
+    writer = writer.update(0, 8)
+    if left { return data.sum() }
+    writer = writer.update(0, 12)
+    writer.sum()
+}
+fn main() { print(choose(true)); choose(false) }
+
+// case loan-split-copy-keeps-owner pass 10\n3\n10\n7\n
+fn choose(flag: Bool) {
+    var data = [3]
+    let view = borrow(data)
+    let before = view.sum()
+    var copied = data
+    copied = copied.update(0, 10)
+    print(copied.sum())
+    if flag { data = [7]; return data.sum() }
+    view.sum()
+}
+fn main() { print(choose(false)); choose(true) }
+
+// case loan-split-cancel pass cancelled\n6\n
+fn choose(stop: Bool) -> Result[Int,String] {
+    var data = [3]
+    let view = borrow(data)
+    let before = view.sum()
+    if stop { data = [7]; cancel() }
+    Ok(before + view.sum())
+}
+fn main() {
+    match choose(true) { Ok(_) => print(0), Err(e) => print(e) }
+    match choose(false) { Ok(n) => n, Err(_) => 0 }
+}
+
+// case loan-split-one-arm-invalidates reject
+fn main() {
+    var data = [7]
+    let view = borrow(data)
+    print(view.sum())
+    if true { data = [8] } else { print(view.sum()) }
+    view.sum()
+}
+
+// case loan-split-other-arm-invalidates reject
+fn main() {
+    var data = [7]
+    let view = borrow(data)
+    print(view.sum())
+    if true { print(view.sum()) } else { data = [8] }
+    view.sum()
+}
+
+// case loan-split-match-invalidates reject
+fn main() {
+    var data = [7]
+    let view = borrow(data)
+    print(view.sum())
+    match 1 {
+        0 => { data = [8] },
+        1 => { return view.sum() },
+        _ => { print(view.sum()) }
+    }
+    view.sum()
+}
+
+// case loan-split-inner-writer-conflict reject
+fn main() {
+    var data = [7]
+    let writer = exclusive(data)
+    writer = writer.update(0, 3)
+    if true {
+        let inner = borrow(data)
+        print(inner.sum())
+        print(writer.sum())
+    }
+    data.sum()
+}
+
+// case loan-split-while-backedge reject
+fn main() {
+    var data = [7]
+    let view = borrow(data)
+    print(view.sum())
+    var n = 0
+    while n < 2 {
+        if n == 0 { data = [8] } else { print(view.sum()) }
+        n = n + 1
+    }
+    data.sum()
+}
+
+// case loan-split-while-condition-backedge reject
+fn main() {
+    var data = [7]
+    let view = borrow(data)
+    print(view.sum())
+    var n = 0
+    while if n == 0 { data = [8]; true } else { view.sum() > 0 } {
+        n = n + 1
+    }
+    n
+}
+
+// case loan-split-for-match-backedge reject
+fn main() {
+    var data = [7]
+    let view = borrow(data)
+    print(view.sum())
+    for n in 0 to 1 {
+        match n { 0 => { data = [8] }, _ => { print(view.sum()) } }
+    }
+    data.sum()
+}
+
+// case loan-split-read-nested-call pass 17\n
+fn combine(read xs: List[Int], n) { xs.sum() + n }
+fn twice(read xs: List[Int]) { 2 * xs.sum() }
+fn main() {
+    let values = [2,3]
+    let view = borrow(values)
+    combine(view, twice(view) + view.first())
+}
+
+// case loan-split-read-branch-effect pass 12\n9\n
+fn combine(read xs: List[Int], n) { xs.sum() + n }
+fn main() {
+    var saved = [3]
+    var other = [8]
+    print(combine(saved, if true { other = [9]; other.first() } else { 0 }))
+    other.sum()
+}
+
+// case loan-split-read-match-effect pass 14\n
+type Data { value: Int }
+fn combine[T](read xs: List[T], n: Int) { xs.len() + n }
+fn main() {
+    let values = [8,9]
+    let data = Some(Data(value: 12))
+    values.combine(n: match data { Some(k) => k.value, None => 0 })
+}
+
+// case loan-split-read-call-stack pass 18\n
+fn combine_all(read x: List[Int], b,c,d,e,f,g,h,read y: List[Int],z) {
+    x.first() + y.sum() + z
+}
+fn main() {
+    let a = [2]
+    let b = [6,3]
+    combine_all(a,1,2,3,4,5,6,7,b,b.len() + a.sum() + b.last())
+}
+
+// case loan-split-read-further-call-rebind reject
+fn total(read xs: List[Int], n) { xs.sum() + n }
+fn one(n) { n }
+fn main() {
+    var xs = [7]
+    total(xs, one(if true { xs = [9]; 3 } else { 5 }))
+}
+
+// case loan-split-read-writer-rebind reject
+fn total(read xs: List[Int], n) { xs.sum() + n }
+fn main() {
+    var xs = [7]
+    let w = exclusive(xs)
+    total(w, if true { w = [9]; 3 } else { 5 })
+}
+
+// case loan-split-read-multiple-pending-conflict reject
+fn total(read xs: List[Int], n, read ys: List[Int], m) { xs.sum() + n + ys.sum() + m }
+fn main() {
+    var xs = [7]
+    let ys = [3]
+    total(xs, ys.sum(), ys, match 1 { 0 => { xs = [0]; 1 }, _ => 3 })
+}
+
+// case loan-split-read-return-later reject
+fn total(read xs: List[Int], n) { xs.sum() + n }
+fn main() {
+    let xs = [7]
+    total(xs, if true { return 7 } else { 3 })
+}

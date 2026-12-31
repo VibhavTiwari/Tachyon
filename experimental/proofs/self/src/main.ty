@@ -4,7 +4,11 @@ from bdd import setup
 from source import verify
 
 // The decoded operation identifies two distinct byte mutations for replay.
-type Operation { code: Int, at: Int, mask: Int, check: Int }
+// A conditional also records the true and false results. A leaf is
+// 97 or 98 for a or b, 43 or 45 for addition or subtraction. A negative
+// arithmetic code reverses operand order. Zero marks a straight-line body.
+type Operation { code: Int, at: Int, mask: Int, check: Int, yes: Int, no: Int }
+type Formula { op: String, zero: Bool, yes: String, no: String }
 type Signal { bits: List[Int], valid: Int }
 
 fn check(path: String) -> Result[String, String] {

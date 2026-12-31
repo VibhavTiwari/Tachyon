@@ -17,9 +17,48 @@ fn main() {
 
 This prints 3 and then 9. After the read, the writer can take over. After the edit, the original name works again. A later use of either old view after a conflicting access is a compile error.
 
-The compiler tracks statements in the block that declared the view. A read completed before an `if` or a loop can end before a write inside it. A read in a loop condition stays active through its body because the condition can run again. Conditional branches of one statement share that boundary. An unused view keeps its lock until the block ends.
+The compiler tracks statements in the block that declared the view. A read completed before an `if` or a loop can end before a write inside it. A view with no completed use keeps its lock. A view borrowed outside a loop stays subject to the same checks across the loop condition and every iteration. A fresh view created inside the loop has its own lifetime on each pass.
+
+### What happens when the program branches?
+
+```tachyon
+fn choose(replace: Bool) {
+    var values = [3]
+    let view = borrow(values)
+    let before = view.sum()
+    if replace {
+        values = [9]
+        return before + values.sum()
+    }
+    before + view.sum()
+}
+
+fn main() {
+    print(choose(true))
+    choose(false)
+}
+```
+
+The first call prints 12. Replacing `values` ends the view on that path. The function immediately returns. The second call prints 6 because the only path reaching the last line still has the original owner. Remove the early return and that last read fails to compile.
+
+The compiler checks `if`, `else if` and `match` arms from the same state after evaluating the condition or subject. A view that ended on **any** path reaching the next statement stays ended there. An arm that returns or calls `cancel()` cannot reach that statement. The compiler treats a conditional inside a loop conservatively for outer views. Different arms could run on successive iterations.
 
 A view cannot escape into a collection, a return value or a closure. Reading a managed field creates a separate owner that can outlive the parent. An explicit `move` makes any later use of the original name a compile error.
+
+## Calculate later inputs during a read
+
+```tachyon
+fn combine(read values: List[Int], n: Int) { values.sum() + n }
+fn twice(read values: List[Int]) { 2 * values.sum() }
+
+fn main() {
+    let data = [2, 3]
+    let view = borrow(data)
+    combine(view, twice(view) + view.first())
+}
+```
+
+This prints 17. The compiler checks later arguments before allowing the first read to stay active. Nested calls, field reads and conditional expressions can use the same data. A later argument may change an unrelated variable. It cannot replace any pending read's storage, even via an exclusive view with a different name. For later arguments containing loops, early exits or expressions beyond the checker's depth limit, calculate the value in a separate statement first.
 
 ## Pass an owner through a call
 
@@ -47,6 +86,8 @@ Both build modes apply the same rules.
 - Returning an owned slot passes it to the caller. An early return changes cleanup only on the path that returns.
 - Every transfer requires an active cleanup entry. A borrowed parameter, hidden closure input or iteration element has none. Creating a separate owner then requires a retain.
 
-The analysis stays local to a block. It does not infer arbitrary lifetimes across branches or allow a function to return a borrowed reference.
+Transfer decisions stay local to a block. The branch checks cover lexical views. They do not infer general lifetimes across functions or allow a function to return a borrowed reference.
+
+The [branch cases](../tests-native/ownership_branches.cases) check calls, aliases, early exits and loops. The [generated checks](../tests-native/loans.ty) compare 864 conditional and match combinations against the rule that a write matters to a later read only when its path reaches that read. Private allocation counters also check 10,000 iterations alternating early return, cancellation and successful completion. Each iteration must free its temporary storage. The nested reads must add no retains or allocations.
 
 [Borrow cases](../tests-native/ownership_p4.cases) and [transfer cases](../tests-native/ownership_transfers.cases) cover the boundaries. The [instrumented suite](../tests-native/owners) runs [private checks](../tests-native/owners.ty) to verify that 10,000 direct replacement calls add zero allocations and zero retains, then checks that sharing the list forces exactly one copy. Counters exist only in a private test build.

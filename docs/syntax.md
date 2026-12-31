@@ -2865,6 +2865,32 @@ Use `move` in the same block that declared the owner. You can move a function in
 
 You can pass a borrowed value to another `read` parameter, read a field, or call a supported method such as `len()`, `sum()`, `at()`, `first()`, `last()` or `contains()`. A borrowed name cannot be stored, returned or captured. Bind a temporary input to a name before passing it by reference. Calculate later inputs first if evaluating them could change the owner.
 
+### Borrow along one path
+
+```tachyon
+fn score(replace: Bool) {
+    var scores = [3]
+    let view = borrow(scores)
+    let original = view.sum()
+    if replace {
+        scores = [original + 6]
+        return scores.sum()
+    }
+    view.sum()
+}
+
+fn main() { print(score(true)); score(false) }
+```
+
+**Output**
+
+```text
+9
+3
+```
+
+The first read finishes before the `if`. The branch that replaces `scores` returns immediately. Only the unchanged branch reaches `view.sum()`. Removing the early return would let that line read the old view after a replacement. The compiler rejects that version. The same rule applies to `match` arms. A loop needs additional checks because a later iteration can read the view again.
+
 ### Finish reading before writing
 
 ```tachyon
@@ -3099,7 +3125,7 @@ Use `run_batch(2, counter(), [10, 20], [3, -2], 1)?` in the [actor project](acto
 ### Declare permissions
 
 ```tachyon
-permissions {}
+permissions scoped {}
 
 fn main() { 6 * 7 }
 ```
@@ -3110,7 +3136,18 @@ fn main() { 6 * 7 }
 42
 ```
 
-New projects start with `permissions {}`. This permits ordinary computation and standard input and output. Adding `permissions { read "orders.csv", write "report.txt" }` permits those exact quoted names. Put the block after imports in the entry file and before functions and types. Each grant can also go on a separate line.
+New projects start with `permissions scoped {}`. They can compute, read standard input and write standard output and errors. Put the block after imports in the entry file and before definitions. The following example lets the entry module read arguments and lets an imported module named `reader` open one file.
+
+```text
+permissions scoped {
+    args
+    module reader { read "orders.csv" }
+}
+```
+
+The entry module can call `reader` but cannot open the file directly. Other imports receive no host access by default. Modules in one process can still exchange data. Grant access only to modules whose public functions you trust.
+
+The older form below shares all listed permissions with all imports.
 
 ```text
 permissions {
@@ -3122,7 +3159,7 @@ permissions {
 }
 ```
 
-`args` permits program arguments, `clock` the elapsed-time clock, and `workers` worker and shared-memory calls. A restricted program cannot start an external executable. All imported functions share the entry permissions. File permissions check literal spellings only. Use a trusted working directory. A symbolic link can point somewhere else.
+`args` permits program arguments, `clock` the elapsed-time clock, and `workers` worker and shared-memory calls. A restricted program cannot start an external executable. File permissions check literal spellings only. Use a trusted working directory. A symbolic link can point somewhere else.
 
 Use `./bin/tachyon --permissions examples/report` to inspect an older project. A source file with no block keeps its old behaviour unless you pass a restrictive flag. See [security](security.md) for enforcement, limits and examples.
 
@@ -3144,7 +3181,7 @@ This prints `110`. The compiler rejects file, argument, worker and process opera
 ./bin/tachyon run examples/chains.ty --isolate --production
 ```
 
-On Linux x86-64 the program prints `110`. Before starting, the binary installs a system call filter and caps its CPU time and address space. Setup failure stops the program. The compiler rejects other targets for this option. This mode does not limit the time spent waiting for input.
+On Linux x86-64 the program prints `110`. Before starting, the binary installs a system call filter. It allows up to 256 MiB of address space, 10 CPU seconds and 15 seconds of elapsed time, including waits for input. Standard output and errors share 8 MiB per run. A write that exceeds the remaining budget fails before writing. Setup failure stops the program. Other targets reject this option. See the [security guide](security.md) for the limits of this protection.
 
 ### Keep a worker from blocking the parent
 
@@ -3227,7 +3264,7 @@ The first proof covers every natural number by induction. The second says that i
 
 Tachyon reads the optimiser's source and checks the rules for addition, subtraction and six comparisons across every pair of signed 64-bit integers. A symbolic proof covers many values at once. It also checks when a calculation must report overflow. The [proof guide](proofs.md) lists the assumptions and the parts of the compiler that remain unverified.
 
-To check generated binaries, follow the [image checks](proofs.md). The checker reads 32 Linux binaries covering eight operations on ARM64 and x86-64 in development and production modes. It checks the result and the arithmetic overflow paths for these small programs. The rest of the compiler still needs independent verification.
+To check generated binaries, follow the [image checks](proofs.md). The standard test checks 128 Linux binaries for ARM64 and x86-64, including conditional jumps and arithmetic overflow on both branches. [Replay a receipt](proofs.md#replay-a-checked-image) to check the exact source, binary and local toolchain again. The checker covers a small subset of the language.
 
 ### Check a slice
 

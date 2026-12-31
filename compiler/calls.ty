@@ -29,7 +29,7 @@ fn systemcall(id, args, at) {
 }
 
 fn builtin(id, args, hint, at) {
-    if mem(16) != 0 { policy_call(id,args) }
+    if mem(16) != 0 { policy_call(id,args,at) }
     if isname(id,"target_id") {
         seq_check(args,0)
         num(mem(40))

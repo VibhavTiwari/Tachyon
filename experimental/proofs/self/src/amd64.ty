@@ -117,18 +117,57 @@ fn computation(end: Int, size: Int) -> Int {
     pc+5
 }
 
+// Decode both stack operands, including the order for subtraction.
+// Arithmetic must branch on overflow in the selected arm only.
+fn leaf(at: Int, limit: Int, end: Int, size: Int) -> Int {
+    if limit-at == 4 and pattern(at,limit,"4c8b2424") { return 97 }
+    if limit-at == 5 and pattern(at,limit,"4c8b642408") { return 98 }
+    if limit-at != 24 and limit-at != 25 { return 0 }
+    let forward = pattern(at,limit,"488b1c244c8b642408")
+    if not forward and not pattern(at,limit,"488b5c24084c8b2424") { return 0 }
+    if not pattern(at+9,limit,"4c89e14989dc49") or not trap(limit-6,end,size,false) { return 0 }
+    let add = limit-at == 25 and pattern(at+16,limit,"01ccf5")
+    let sub = limit-at == 24 and pattern(at+16,limit,"29cc")
+    if not (add or sub) { return 0 }
+    let op = if add { 43 } else { 45 }
+    if forward { op } else { -op }
+}
+
+fn conditional(pc: Int, end: Int, size: Int) -> Operation {
+    let join = end-14
+    // CMP rbx,r12 followed by a conditional rel32 jump to the false
+    // arm. Displacements are relative to the end of each instruction.
+    if pc > join-22 or not pattern(pc,join,"4c39e30f") { return unknown() }
+    let other = relative(pc+5)
+    if other < pc+18 or other > join-4 { return unknown() }
+    if byte_at(other-5) != 233 or relative(other-4) != join { return unknown() }
+    let yes = leaf(pc+9,other-5,end,size)
+    let no = leaf(other,join,end,size)
+    if yes == 0 or no == 0 { return unknown() }
+    // Invert the test to recover the predicate for the fall-through arm.
+    let flags = [133,132,141,140,143,142]
+    let codes = [256,257,60,259,258,62]
+    for i in 0 until flags.len() {
+        if byte_at(pc+4) == flags.at(i) {
+            return Operation(code: codes.at(i), at: pc+4, mask: 1, check: other-4, yes: yes, no: no)
+        }
+    }
+    unknown()
+}
+
 pub fn x86(size: Int) -> Operation {
     let end = code_limit(size)
     if end < 0 { return unknown() }
     let pc = computation(end,size)
     if pc < 0 { return unknown() }
+    if pc < end-30 { return conditional(pc,end,size) }
     // CMP rbx,r12 followed by SETcc al, zero extension and return in r12.
     if pc == end-26 and pattern(pc,end,"4c39e30f") and pattern(pc+5,end,"c00fb6c04989c4") {
         let flags = [148,149,156,157,158,159]
         let codes = [256,257,60,259,258,62]
         for i in 0 until flags.len() {
             if byte_at(pc+4) == flags.at(i) {
-                return Operation(code: codes.at(i), at: pc+4, mask: 1, check: pc+5)
+                return Operation(code: codes.at(i), at: pc+4, mask: 1, check: pc+5, yes: 0, no: 0)
             }
         }
     }
@@ -137,5 +176,5 @@ pub fn x86(size: Int) -> Operation {
     let add = pc == end-30 and pattern(pc+7,end,"01ccf5")
     let sub = pc == end-29 and pattern(pc+7,end,"29cc")
     if not (add or sub) or not trap(end-20,end,size,false) { return unknown() }
-    Operation(code: if add { 43 } else { 45 }, at: pc+7, mask: 40, check: end-19)
+    Operation(code: if add { 43 } else { 45 }, at: pc+7, mask: 40, check: end-19, yes: 0, no: 0)
 }

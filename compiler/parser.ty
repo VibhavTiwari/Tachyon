@@ -38,12 +38,15 @@ fn ifexpr(hint) -> Int {
     let condition = expr(1,0,-1)
     if token() == 61 { fail("Use '==' to compare two values.") }
     need(typ(condition),2)
+    let loans = loan_split()
     let yes = parseblock(if hint == -1 { recursive_arm_context() } else { hint })
+    if loans != 0 { loan_arm(loans,yes) }
     var no = 0
     var t = 0
     if accept(304) {
         let context = if hint == -1 and mem(yes+8) == 0 { typ(yes) } else { hint }
         no = if token() == 303 { ifexpr(context) } else { parseblock(context) }
+        if loans != 0 { loan_arm(loans,no) }
         if hint != -2 {
             t = if mem(yes+8) == 0 { typ(yes) } else { typ(no) }
             if mem(no+8) == 0 { need(typ(no),t) }
@@ -51,6 +54,7 @@ fn ifexpr(hint) -> Int {
     } else if hint != -2 and typ(yes) != 0 {
         fail("This 'if' needs an 'else'. What should happen if the condition is false?")
     }
+    if loans != 0 { loan_join(loans) }
     let node = ir(5,condition,yes,no,0,t)
     if no != 0 and mem(yes+8) != 0 and mem(no+8) != 0 { poke(node+8,1) }
     node

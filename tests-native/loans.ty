@@ -1,0 +1,67 @@
+// Exhaust every triple of branch effects in both conditional syntaxes.
+// The oracle only asks whether an arm can replace the owner AND reach
+// the final read. Returning after a write cannot affect another arm.
+type Arm { code: String, writes: Bool, exits: Bool }
+
+fn invalidates(arm: Arm) { arm.writes and not arm.exits }
+
+fn check(dir: String, id: Int, body: String, reject: Bool) -> Result[Int,String] {
+    let input = f"{dir}/input"
+    let errors = f"{dir}/reject-{id}"
+    // The first byte selects check-only mode. No generated code runs.
+    write_scratch(input,f"cfn main() {{ var xs = [3]; let r = borrow(xs); let start = r.sum(); {body} }}\n")?
+    let status = run_files(["./build/tachyon"],input,"-",if reject { errors } else { "-" })
+    if status != (if reject { 1 } else { 0 }) { return Err(f"Case {id} got status {status} for {body}") }
+    if reject {
+        let source = open_file(errors)?
+        while true {
+            match read_line(source) {
+                Ok(line) => {
+                    if line == "'r' has ended. Borrow the current value again before using it." { break }
+                }
+                Err(_) => { return Err(f"Missing loan diagnostic for case {id} in {errors}") }
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let dir = arg(0)?
+    if not make_directory(dir) { return Err("Use a new directory for the loan checks.") }
+    let arms = [
+        Arm(code: "print(r.sum())", writes: false, exits: false),
+        Arm(code: "xs = [8]", writes: true, exits: false),
+        Arm(code: "print(1)", writes: false, exits: false),
+        Arm(code: "xs = [8]; return 8", writes: true, exits: true),
+        Arm(code: "return r.sum()", writes: false, exits: true),
+        Arm(code: "return 0", writes: false, exits: true)
+    ]
+    var count = 0
+    for a in arms {
+        for b in arms {
+            for c in arms {
+                let invalid = invalidates(a) or invalidates(b) or invalidates(c)
+                let branches = [
+                    f"if true {{ {a.code} }} else if true {{ {b.code} }} else {{ {c.code} }}",
+                    f"match 0 {{ 0 => {{ {a.code} }}, 1 => {{ {b.code} }}, _ => {{ {c.code} }} }}"
+                ]
+                for branch in branches {
+                    check(dir,count,f"{branch}; r.sum()",invalid)?
+                    check(dir,count+1,f"{branch}; xs.sum()",false)?
+                    count = count + 2
+                }
+            }
+        }
+    }
+    if count != 864 { return Err("Incomplete branch coverage.") }
+    print(f"Checked {count} branch combinations for loan validity.")
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(code) => quit(code)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

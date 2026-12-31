@@ -154,6 +154,7 @@ fn matchvalue(hint) -> Int {
     }
     let slot = freshslot()
     expect(123)
+    let loans = loan_split()
     var arms = 0
     var count = 0
     var wildcard = false
@@ -182,6 +183,7 @@ fn matchvalue(hint) -> Int {
         // nested if or match, even if an earlier arm produced a value.
         let requested = if hint == -1 { result } else { hint }
         let body = matcharm(id, t, slot, requested)
+        if loans != 0 { loan_arm(loans,body) }
         if mem(body+8) == 0 {
             if hint == -2 { result = 0 }
             else if result < 0 { result = typ(body) }
@@ -209,6 +211,7 @@ fn matchvalue(hint) -> Int {
 
     // Exhaustiveness makes the last arm unconditional. Store the subject
     // once even when the only arm is '_', to preserve side effects.
+    if loans != 0 { loan_join(loans) }
     let exits = result < 0
     if exits { result = if hint == -2 { 0 } else { mem(mem(7)+4) } }
     var branch = mem(arms + 1)

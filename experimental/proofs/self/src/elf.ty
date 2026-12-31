@@ -22,7 +22,7 @@ pub fn displacement(n: Int, sign: Int) -> Int {
 }
 
 pub fn unknown() -> Operation {
-    Operation(code: 0, at: 0, mask: 0, check: 0)
+    Operation(code: 0, at: 0, mask: 0, check: 0, yes: 0, no: 0)
 }
 
 pub fn diagnostic(offset: Int, end: Int, stack: Bool) -> Bool {

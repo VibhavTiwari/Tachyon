@@ -1,0 +1,103 @@
+// A replay runs the decoder again. A matching digest alone cannot pass.
+// Use a fresh directory below a trusted parent. Never execute the supplied
+// binary. The only executable inputs are the local compiler and checker.
+fn snapshot(path: String, copy: String, limit: Int) -> Result[Int,String] {
+    if path_kind(path) != 1 { return Err("Expected a regular file.") }
+    let file = open_file(path)?
+    var size = 0
+    while size <= limit {
+        let count = read_block(file,size,limit+1-size)
+        if count < 0 { return Err("Cannot read a complete input.") }
+        if count == 0 {
+            if size == 0 { return Err("Empty verification input.") }
+            return write_scratch_block(copy,0,size)
+        }
+        size = size+count
+    }
+    Err("Input exceeds the checker budget.")
+}
+
+fn digest(path: String, output: String) -> Result[String,String] {
+    let mac = target_id() == 0
+    let hash = if mac { ["/usr/bin/openssl","dgst","-sha256"] } else { ["/usr/bin/sha256sum"] }
+    if run_files(hash,path,output,"") != 0 { return Err("Cannot hash verification input.") }
+    let file = open_file(output)?
+    let line = read_line(file)?
+    if textlen(line) < 64 { return Err("Incomplete digest.") }
+    let at = if mac { textlen(line)-64 } else { 0 }
+    let value = text_slice(line,at,at+64)
+    for i in 0 until 64 {
+        let b = textbyte(value,i)
+        if not ((b >= 48 and b <= 57) or (b >= 97 and b <= 102)) { return Err("Invalid digest.") }
+    }
+    Ok(value)
+}
+
+fn missing(i: Int) -> Bool {
+    match arg(i) { Ok(_) => false, Err(problem) => problem == "argument" }
+}
+
+fn run() -> Result[String,String] {
+    let action = arg(0)?
+    let source = arg(1)?
+    let image = arg(2)?
+    let target = arg(3)?
+    let mode = arg(4)?
+    let dir = arg(5)?
+    if action != "issue" and action != "replay" { return Err("Choose issue or replay.") }
+    let replay = action == "replay"
+    if not missing(if replay { 7 } else { 6 }) or (replay and missing(6)) {
+        return Err("Only replay takes a final receipt argument.")
+    }
+    if target != "linux-x86_64" and target != "linux-arm64" { return Err("Unsupported image target.") }
+    if mode != "dev" and mode != "production" { return Err("Choose dev or production.") }
+    if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Supply a new absolute directory.") }
+    let code = f"{dir}/sample.ty"
+    let binary = f"{dir}/image"
+    let original = f"{dir}/original"
+    if replay { snapshot(arg(6)?,original,1024)? }
+    snapshot(source,code,4096)?
+    snapshot(image,binary,65535)?
+    let checker = f"{dir}/checker"
+    let compiler = "./build/tachyon"
+    if run_process(["./bin/tachyon","experimental/proofs/self","--production","-o",checker]) != 0 {
+        return Err("Could not build the local proof checker.")
+    }
+    if run_files([checker,"image",code],binary,"","") != 0 {
+        return Err("The checker could not establish these source and image semantics.")
+    }
+    // The decoder reasons about selected paths. Independently require a
+    // clean build to reproduce the entire file, including unmodelled bytes.
+    let compiler_hash = digest(compiler,f"{dir}/before")?
+    let rebuilt = f"{dir}/rebuilt"
+    if run_process(["./bin/tachyon",code,f"--{mode}","--target",target,"-o",rebuilt]) != 0 or
+        run_files(["/usr/bin/cmp",binary,rebuilt],"-","-","-") != 0 {
+        return Err("The complete image differs from a clean build for this mode and target.")
+    }
+    if compiler_hash != digest(compiler,f"{dir}/after")? { return Err("The compiler changed during verification.") }
+    let code_hash = digest(code,f"{dir}/source-id")?
+    let image_hash = digest(binary,f"{dir}/image-id")?
+    let checker_hash = digest(checker,f"{dir}/checker-id")?
+    let rows = ["tachyon-image-v1", f"target {target}", f"mode {mode}",
+        f"source {code_hash}", f"image {image_hash}", f"checker {checker_hash}", f"compiler {compiler_hash}", ""]
+    let record = rows.join("\n")
+    if replay {
+        let current = f"{dir}/recomputed"
+        write_scratch(current,record)?
+        if run_files(["/usr/bin/cmp",current,original],"-","-","-") != 0 {
+            return Err("The recomputed receipt differs. Check every input and the toolchain.")
+        }
+        return Ok("Replayed the image check and matched every receipt field.")
+    }
+    let destination = f"{dir}/receipt.txt"
+    write_file(destination,record)?
+    Ok(destination)
+}
+
+fn main() {
+    workspace(8192)
+    match run() {
+        Ok(message) => { print(message); quit(0) }
+        Err(problem) => { print(problem); quit(1) }
+    }
+}
