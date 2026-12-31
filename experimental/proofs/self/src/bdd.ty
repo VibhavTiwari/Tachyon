@@ -1,0 +1,72 @@
+module bdd
+
+// Nodes 0 and 1 are false and true. Each higher ID tests a variable,
+// then selects its low or high child. Variables increase along every path.
+// The unique table uses chaining. The operation cache tolerates eviction.
+// In both tables we compare the entire key, never just its hash.
+pub fn setup() {
+    workspace(2359296)
+    poke(0, 1)
+    0
+}
+
+fn level(n) { if n <= 1 { 130 } else { mem(4*n) } }
+
+fn intern(i, low, high) {
+    if low == high { return low }
+    if i < 0 or i >= level(low) or i >= level(high) { quit(1) }
+    let bucket = 1048576 + band(i*500009 + low*1013 + high*65713, 262143)
+    var n = mem(bucket)
+    while n != 0 {
+        if mem(4*n) == i and mem(4*n+1) == low and mem(4*n+2) == high { return n }
+        n = mem(4*n+3)
+    }
+    n = mem(0)+1
+    if n >= 262144 {
+        print("Proof stopped. Too many distinct decision nodes.")
+        quit(1)
+    }
+    poke(0, n)
+    poke(4*n, i)
+    poke(4*n+1, low)
+    poke(4*n+2, high)
+    poke(4*n+3, mem(bucket))
+    poke(bucket, n)
+    n
+}
+
+pub fn variable(i) { intern(i, 0, 1) }
+
+fn branch(n, i, side) {
+    if level(n) == i { mem(4*n+1+side) } else { n }
+}
+
+// Compute AND, OR and XOR by splitting on the earliest variable.
+// The equal-child reduction and interning yield canonical node IDs.
+fn decide(op, a, b) -> Int {
+    if a > b { return decide(op, b, a) }
+    if a == b { return if op == 3 { 0 } else { a } }
+    if a == 0 { return if op == 1 { 0 } else { b } }
+    if a == 1 and op != 3 { return if op == 1 { b } else { 1 } }
+    let cell = 1310720 + 4*band(op*20939 + a*65537 + b*1013, 262143)
+    if mem(cell) == op and mem(cell+1) == a and mem(cell+2) == b { return mem(cell+3) }
+    if mem(1) >= 5000000 {
+        print("Proof stopped. Too many decision steps.")
+        quit(1)
+    }
+    poke(1, mem(1)+1)
+    let i = if level(a) < level(b) { level(a) } else { level(b) }
+    let low = decide(op, branch(a, i, 0), branch(b, i, 0))
+    let high = decide(op, branch(a, i, 1), branch(b, i, 1))
+    let result = intern(i, low, high)
+    poke(cell, op)
+    poke(cell+1, a)
+    poke(cell+2, b)
+    poke(cell+3, result)
+    result
+}
+
+pub fn both(a, b) { decide(1, a, b) }
+pub fn either(a, b) { decide(2, a, b) }
+pub fn different(a, b) { decide(3, a, b) }
+pub fn flip(a) { decide(3, 1, a) }

@@ -1,0 +1,78 @@
+module circuit
+from bdd import variable
+from bdd import both
+from bdd import either
+from bdd import different
+from bdd import flip
+
+// One bit denotes Bool, 64 bits denote Int. valid is itself symbolic:
+// it says exactly when evaluating this expression would avoid a trap.
+// An empty list rejects a source expression, even in a dead branch.
+pub fn invalid() -> Signal {
+    let empty: List[Int] = []
+    Signal(bits: empty, valid: 0)
+}
+
+pub fn integer(n: Int) -> Signal {
+    var bits: List[Int] = []
+    for i in 0 until 64 { bits = bits.push(band(shr(n, i), 1)) }
+    Signal(bits: bits, valid: 1)
+}
+
+pub fn operand(which: Int) -> Signal {
+    var bits: List[Int] = []
+    for i in 0 until 64 { bits = bits.push(variable(2 + 2*i + which)) }
+    Signal(bits: bits, valid: 1)
+}
+
+fn arithmetic(sub: Bool, x: Signal, y: Signal) -> Signal {
+    var bits: List[Int] = []
+    var carry = if sub { 1 } else { 0 }
+    var into_sign = 0
+    for i in 0 until 64 {
+        let a = x.bits.at(i)
+        let b = if sub { flip(y.bits.at(i)) } else { y.bits.at(i) }
+        bits = bits.push(different(different(a, b), carry))
+        into_sign = carry
+        carry = either(both(a, b), both(either(a, b), carry))
+    }
+    let safe = both(both(x.valid, y.valid), flip(different(into_sign, carry)))
+    Signal(bits: bits, valid: safe)
+}
+
+fn compare(op: String, x: Signal, y: Signal) -> Signal {
+    var equal = 1
+    var less = 0
+    for i in 0 until 64 {
+        let a = x.bits.at(i)
+        let b = y.bits.at(i)
+        let same = flip(different(a, b))
+        let lower = if i == 63 { both(a, flip(b)) } else { both(flip(a), b) }
+        less = either(lower, both(same, less))
+        equal = both(equal, same)
+    }
+    var value = less
+    if op == "==" { value = equal }
+    else if op == "!=" { value = flip(equal) }
+    else if op == ">=" { value = flip(less) }
+    else if op == "<=" { value = either(less, equal) }
+    else if op == ">" { value = flip(either(less, equal)) }
+    else if op != "<" { return invalid() }
+    Signal(bits: [value], valid: both(x.valid, y.valid))
+}
+
+pub fn binary(op: String, x: Signal, y: Signal) -> Signal {
+    if x.bits.len() != y.bits.len() { return invalid() }
+    if op == "and" or op == "or" {
+        if x.bits.len() != 1 { return invalid() }
+        let a = x.bits.at(0)
+        let b = y.bits.at(0)
+        if op == "and" {
+            return Signal(bits: [both(a, b)], valid: both(x.valid, either(flip(a), y.valid)))
+        }
+        return Signal(bits: [either(a, b)], valid: both(x.valid, either(a, y.valid)))
+    }
+    if x.bits.len() != 64 { return invalid() }
+    if op == "+" or op == "-" { return arithmetic(op == "-", x, y) }
+    compare(op, x, y)
+}

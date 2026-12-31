@@ -1,10 +1,10 @@
 # Native actors and live upgrades
 
-An actor owns one integer state and a bounded inbox. A call to `tick()` gives one ready actor one turn. Other actors can run between retries. The [scheduler](../experimental/actors/src/actors.ty) and [handlers](../experimental/actors/src/behavior.ty) compile together into the same executable.
+An actor owns one integer state and a bounded inbox. A call to `tick()` gives one ready actor one turn. Other actors can run between retries. The [scheduler](../experimental/actors/src/actors.ty) and [handlers](../experimental/actors/src/behavior.ty) compile together into the same executable. Independent batches can run on multiple cores. A separate compact pool supports very large numbers of small counters.
 
 Run from the checkout root.
 
-```sh
+```text
 ./bin/tachyon run experimental/actors --production
 ./bin/tachyon test experimental/actors --dev
 ./bin/tachyon test experimental/actors --production
@@ -35,7 +35,7 @@ This replaces a handler while the process runs. Both versions must be linked int
 
 ## Use the scheduler
 
-Copy `actors.ty` and `behavior.ty` into a project's `src` folder. Import the functions as shown in the demo. Keep calls on one thread.
+Copy `actors.ty` and `behavior.ty` into a project's `src` folder. Import the functions as shown in the demo. Each pool belongs to one process and takes turns on one thread.
 
 | Call | Effect |
 | --- | --- |
@@ -63,14 +63,65 @@ The workspace occupies `8 * (9 + capacity * (13 + 2 * depth))` bytes. A pool wit
 
 Admission, dispatch bookkeeping and cancellation take constant time. Wiring walks the subscriber chain once. Each ready actor takes at most one message per turn. Work inside a handler must also be bounded. Only pending actors are visited.
 
-To define other handlers, adapt `behavior.ty`. Validate inputs in `accepts` before arithmetic in `receive`. Keep the result check in `valid`, and keep `observe` and `convert` consistent. Handlers must be trusted and free of side effects. They share the process and must leave the workspace to the scheduler. A rejected transition is recoverable. A trap, an infinite loop or a process crash can still affect every actor. This library provides cooperative execution on one thread, integer messages and in-memory state. It has no preemption, persistent delivery or crash isolation.
+To define other handlers, adapt `behavior.ty`. Validate inputs in `accepts` before arithmetic in `receive`. Keep the result check in `valid`, and keep `observe` and `convert` consistent. Handlers must be trusted and free of side effects. They share the process and must leave the workspace to the scheduler. A rejected transition is recoverable. A trap, an infinite loop or a process crash can still affect every actor in that process. Turns are cooperative. Delivery and state are in memory.
+
+## Run independent actors on multiple cores
+
+Add [batches.ty](../experimental/actors/src/batches.ty) to a project alongside `actors.ty` and `behavior.ty`. This example uses two worker processes with separate pools. Each worker runs the same scheduler as the demo.
+
+```tachyon
+module main
+from batches import run_batch
+from behavior import counter
+
+fn example() -> Result[Int, String] {
+    let initial = [10, 20, 30]
+    let messages = [1, 2, 3, -2, 0, 4]
+    let totals = run_batch(2, counter(), initial, messages, 1)?
+    Ok(totals.sum())
+}
+
+fn main() {
+    match example() {
+        Ok(total) => print(total)
+        Err(reason) => print(reason)
+    }
+}
+```
+
+The first row adds 1, 2 and 3 to the respective counters. The next adds −2, 0 and 4. The three results are 9, 22 and 37, in the original order. Their sum is 68.
+
+`run_batch(workers, kind, initial, messages, repeats)` accepts 1 to 32 workers, up to the actor count. Choose `counter()` or `peak()`. Supply at least one complete row and a positive repeat count. Each worker handles a fixed range of actors, admitting one row to depth-one inboxes and draining it in order before the next. Each call starts fresh actors. Pass the output list as the next initial state to continue.
+
+The first call reserves a shared result buffer of `8 * (33 + actor_count)` bytes. Call `reserve_batches(max_actors)?` first if later batches may grow. The parent must still have its private workspace free. Run batches before calling `start`, `open_counters` or `workspace` in the parent. Leave the shared mapping and worker slots to the batch scheduler.
+
+Workers inherit a snapshot of the input. They write disjoint result ranges and mark completion last. The parent joins every started worker before returning a list. If a worker exits unexpectedly or omits the completion marker, the parent retries that whole range once from the original inputs. An actor error such as overflow fails the batch. The caller never receives a partial list.
+
+Use trusted, deterministic handlers without external side effects. A retry can execute a handler twice. Workers inherit open descriptors and can access the shared result mapping. A hung handler can block the join. This API has no cross-worker subscriptions, work stealing or timeout. It returns an error on targets without native workers.
+
+## Keep many small counters live
+
+The [compact pool](../experimental/actors/src/compact.ty) stores one byte of state and one inbox byte per actor. All IDs from 1 through `size` begin live at zero. There is no slot reuse. This pool uses the private workspace for the life of the process.
+
+| Call | Effect |
+| --- | --- |
+| `open_counters(size)?` | Reserve `24 + 8 * ceil(size / 4)` bytes and return the byte count. |
+| `send_delta(id, delta)` | Accept one pending change from −126 through 127. Return false on an invalid change, full inbox, unknown ID or retired actor. |
+| `queued()` | Count the currently occupied inboxes. |
+| `counter_turn()` | Scan in round-robin order. Return the served ID, zero if idle or the negative ID on retirement. |
+| `read_counter(id)` | Read a value from 0 through 255. Return −1 for an unknown or retired actor. |
+
+A change outside the state range retires just that actor. Each turn may scan the entire population when messages are sparse. Use the ordinary scheduler for sparse workloads, larger states, retries, subscriptions or upgrades.
 
 ## Reproduce the scale checks
 
-```sh
+```text
 ./bin/tachyon run experimental/actors --production -- million
 ./bin/tachyon run experimental/actors --production -- stream
 ./bin/tachyon run experimental/actors --production -- fanin
+./bin/tachyon run experimental/actors --production -- compact
+./bin/tachyon run experimental/actors --production -- serial
+./bin/tachyon run experimental/actors --production -- parallel
 ```
 
 | Run | Workspace bytes | What gets checked |
@@ -78,5 +129,21 @@ To define other handlers, adapt `behavior.ty`. Validate inputs in `accepts` befo
 | `million` | 120,000,072 | A million actors receive one message each. Check turn order and every final state. |
 | `stream` | 536 | Submit a million increments in groups of eight. Check the sum of a million forwarded totals. |
 | `fanin` | 120,000,192 | A million senders share one subscriber with one inbox slot. Check FIFO admission, then retire the subscriber during a second batch and check that its replacement receives no stale updates. |
+| `compact` | 8,224 | Check 4,099 small counters, full inbox rejection, circular service and overflow isolation. |
+| `serial`, `parallel` | 491,592 or 491,808 private, 33,032 shared | Run 4,096 ordinary actors for 16,777,216 turns using one or four workers. Check every state and the total of 8,423,424. |
 
-Each run terminates after the checks. The byte counts exclude executable code, stacks and the rest of the process.
+Each run terminates after the checks. The byte counts exclude input and output lists, executable code, stacks and the rest of each process.
+
+On one shared Linux x86-64 host the production executable took a median of 1.207 seconds with one worker and 0.401 seconds with four. This included launch and result checks. The comparison used one warm-up pair and seven timed pairs in alternating order. It measures this Tachyon workload only.
+
+### One billion live compact counters
+
+Run this separately on a machine with comfortably more than 2 GB of available memory. It does not run in the normal test suite.
+
+```text
+./bin/tachyon run experimental/actors --production -- billion
+```
+
+The Linux x86-64 production run held **1,000,000,000 live compact counters with one pending message each** before taking the first turn. It used 2,000,000,024 workspace bytes. It checked every turn and every final state, totaling 63,999,998,575. The run also checked overflow isolation and finished in 54.5 seconds on the test host.
+
+A single thread serviced these inboxes in sequence. The ordinary depth-one pool would need 120,000,000,072 bytes of workspace for a billion actors. The largest ordinary pool tested here held a million senders and their subscriber.

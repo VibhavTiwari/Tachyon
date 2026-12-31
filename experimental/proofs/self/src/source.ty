@@ -1,0 +1,240 @@
+module source
+from checks import verify_rule
+from checks import verify_comparisons
+from bdd import setup
+from bdd import variable
+from bdd import both
+from bdd import either
+from bdd import different
+from bdd import flip
+
+// Pin the control flow, operand bindings, constant limits and return
+// constructors. Only the @ slots are interpreted as source expressions.
+fn constructors() -> List[String] {
+    [
+        "fn ir(op, a, b, c, d, t) {",
+        "if t >= 15 {",
+        "require_runtime(28)",
+        "if t >= 256 and mem(t) == 27 { require_runtime(31) }",
+        "} else if t >= 4 { require_runtime(30) }",
+        "let n = alloc(9)",
+        "poke(n, op)",
+        "poke(n + 1, a)",
+        "poke(n + 2, b)",
+        "poke(n + 3, c)",
+        "poke(n + 4, d)",
+        "poke(n + 6, t)",
+        "n",
+        "}",
+        "fn num(x) { ir(1, x, 0, 0, 0, 1) }"
+    ]
+}
+
+fn overflow() -> List[String] {
+    [
+        "fn int_overflow(a,b,op) -> Bool {",
+        "let lo = -9223372036854775808",
+        "let hi = 9223372036854775807",
+        "var overflowed = false",
+        "if op == 43 {",
+        "overflowed = @",
+        "} else if op == 45 {",
+        "overflowed = @",
+        "} else if op == 42 {",
+        "if b > 0 { overflowed = a > hi/b or a < lo/b }",
+        "else if b < 0 {",
+        "overflowed = if a > 0 { b < lo/a } else { a < hi/b }",
+        "}",
+        "} else {",
+        "overflowed = a == lo and b == -1 and op == 47",
+        "}",
+        "overflowed",
+        "}"
+    ]
+}
+
+fn evaluate_shape() -> List[String] {
+    [
+        "fn int_evaluate(a,b,op) {",
+        "if op == 43 { @ }",
+        "else if op == 45 { @ }",
+        "else if op == 42 { a*b }",
+        "else if op == 47 { a/b }",
+        "else if a == -9223372036854775808 and b == -1 { 0 }",
+        "else { a%b }",
+        "}"
+    ]
+}
+
+fn vulcan() -> List[String] {
+    [
+        "fn truth(b: Bool) { ir(1,if b {1} else {0},0,0,0,2) }",
+        "fn vulcan(n) {",
+        "let op = mem(n+1)",
+        "let left = mem(n+2)",
+        "let right = mem(n+3)",
+        "let a = mem(left+1)",
+        "let b = mem(right+1)",
+        "let l = mem(left) == 1",
+        "let r = mem(right) == 1",
+        "if l and op == 260 { if a == 0 { left } else { right } }",
+        "else if l and op == 261 { if a != 0 { left } else { right } }",
+        "else if @ { left }",
+        "else if @ { right }",
+        "else if not l or not r { n }",
+        "else if op == 60 { truth(@) }",
+        "else if op == 62 { truth(@) }",
+        "else if op == 256 { truth(@) }",
+        "else if op == 257 { truth(@) }",
+        "else if op == 258 { truth(@) }",
+        "else if op == 259 { truth(@) }",
+        "else if (op == 47 or op == 37) and b == 0 { n }",
+        "else if op == 43 or op == 45 or op == 42 or op == 47 or op == 37 {",
+        "if int_overflow(a,b,op) { n } else { num(int_evaluate(a,b,op)) }",
+        "} else { n }",
+        "}"
+    ]
+}
+
+fn extract(lines: List[String], shape: List[String]) -> Result[List[String], String] {
+    var start = -1
+    let header = shape.at(0)
+    for i in 0 until lines.len() {
+        if lines.at(i) == header {
+            if start >= 0 { return Err(concat("Duplicate declaration: ", header)) }
+            start = i
+        }
+    }
+    if start < 0 or start + shape.len() > lines.len() { return Err(concat("Expected ", header)) }
+    var fields: List[String] = []
+    for i in 0 until shape.len() {
+        let line = lines.at(start+i)
+        let parts = shape.at(i).split("@")
+        let n = start + i + 1
+        if parts.len() == 1 {
+            if line != shape.at(i) { return Err(f"Control flow or layout changed on line {n} of the file containing {header}") }
+        } else {
+            let first = textlen(parts.at(0))
+            let last = textlen(line) - textlen(parts.at(1))
+            if last <= first or text_slice(line, 0, first) != parts.at(0) or text_slice(line, last, textlen(line)) != parts.at(1) {
+                return Err(f"Expected one expression on line {n} of the file containing {header}")
+            }
+            fields = fields.push(text_slice(line, first, last))
+        }
+    }
+    Ok(fields)
+}
+
+fn read_source(path: String) -> Result[List[String], String] {
+    let source = open_file(path)?
+    var lines: List[String] = []
+    var bytes = 0
+    while true {
+        match read_line(source) {
+            Ok(line) => {
+                bytes = bytes + textlen(line) + 1
+                if bytes > 65536 or textlen(line) > 512 or lines.len() >= 2048 {
+                    return Err(concat("Source exceeds the proof budget in ", path))
+                }
+                lines = lines.push(line.trim())
+            }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    Ok(lines)
+}
+
+fn check(core: List[String], constants: List[String], optimizer: List[String]) -> Result[String, String] {
+    let layout = extract(core, constructors())?
+    let guards = extract(constants, overflow())?
+    let results = extract(constants, evaluate_shape())?
+    let rules = extract(optimizer, vulcan())?
+    if layout.len() != 0 or guards.len() != 2 or results.len() != 2 or rules.len() != 8 {
+        return Err("Unexpected expression count. Check the proof templates.")
+    }
+    for i in 0 until 2 {
+        let op = if i == 0 { 43 } else { 45 }
+        let failure = verify_rule(op, guards.at(i), results.at(i), rules.at(0), rules.at(1))
+        if failure != "" { return Err(f"Opcode {op}. {failure}") }
+    }
+    let failure = verify_comparisons(rules)
+    if failure != "" { return Err(failure) }
+    Ok("Verified Vulcan Int addition, subtraction and six comparisons for every signed 64-bit operand pair.")
+}
+
+pub fn verify(directory: String) -> Result[String, String] {
+    let core = read_source(concat(directory, "/core.ty"))?
+    let constants = read_source(concat(directory, "/constants.ty"))?
+    let optimizer = read_source(concat(directory, "/vulcan.ty"))?
+    check(core, constants, optimizer)
+}
+
+fn passes(core: List[String], constants: String, optimizer: String) -> Bool {
+    match check(core, constants.split("\n"), optimizer.split("\n")) {
+        Ok(success) => { return true }
+        Err(problem) => { return false }
+    }
+    false
+}
+
+fn fill(shape: List[String], values: List[String]) -> String {
+    var result: List[String] = []
+    var i = 0
+    for line in shape {
+        let parts = line.split("@")
+        if parts.len() == 2 {
+            result = result.push(join_text([parts.at(0), values.at(i), parts.at(1)]))
+            i = i + 1
+        } else { result = result.push(line) }
+    }
+    result.join("\n")
+}
+
+// Build fixtures in memory so this test can run from any directory.
+// Equivalent formulas must pass. Changed semantics, unsafe guard order,
+// wrong control flow, and unrecognized syntax must fail.
+test "Vulcan source proofs reject incorrect guards, traps and dropped effects" {
+    setup()
+    let x = variable(2)
+    let y = variable(3)
+    assert x != y
+    assert different(x, x) == 0
+    assert different(x, flip(x)) == 1
+    assert both(x, y) == flip(either(flip(x), flip(y)))
+    assert both(x, either(x, y)) == x
+    let core = constructors()
+    let guards = fill(overflow(), [
+        "(b > 0 and a > hi-b) or (b < 0 and a < lo-b)",
+        "(b > 0 and a < lo+b) or (b < 0 and a > hi+b)"
+    ])
+    let constants = join_text([guards, "\n", fill(evaluate_shape(), ["a+b", "a-b"])])
+    let optimizer = fill(vulcan(), [
+        "r and b == 0 and (op == 43 or op == 45)", "l and a == 0 and op == 43",
+        "a < b", "a > b", "a == b", "a != b", "a <= b", "a >= b"
+    ])
+    assert passes(core, constants, optimizer)
+    assert passes(core, constants.split("a+b").join("b+a"), optimizer)
+    assert passes(core, constants, optimizer.split("a < b").join("b > a"))
+    assert not passes(core, constants.split("a > hi-b").join("a >= hi-b"), optimizer)
+    assert not passes(core, constants.split("b > 0 and a > hi-b").join("a > hi-b and b > 0"), optimizer)
+    assert not passes(core, constants.split("a < lo+b").join("a <= lo+b"), optimizer)
+    assert not passes(core, constants.split("a-b").join("a+b"), optimizer)
+    assert not passes(core, constants.split("a+b").join("a+b junk"), optimizer)
+    assert not passes(core, constants.split("a+b").join("a)+(b"), optimizer)
+    assert not passes(core, constants.split("a+b").join("call(a,b)"), optimizer)
+    assert not passes(core, constants.split("op == 45").join("op == 42"), optimizer)
+    assert not passes(core, concat(constants, concat("\n", guards)), optimizer)
+    assert not passes(core, constants, optimizer.split("r and b").join("b"))
+    assert not passes(core, constants, optimizer.split("r and b").join("l and b"))
+    assert not passes(core, constants, optimizer.split("a == 0 and op == 43").join("a == 0"))
+    assert not passes(core, constants, optimizer.split("a <= b").join("a < b"))
+    assert not passes(core, constants, optimizer.split("a > b").join("a-b > 0"))
+    assert not passes(core, constants, optimizer.split("{ n } else").join("{ left } else"))
+    assert not passes(core, constants, optimizer.split("int_evaluate(a,b,op)").join("int_evaluate(b,a,op)"))
+    assert not passes(core, constants, optimizer.split("not l or not r").join("not l and not r"))
+    let changed = core.join("\n").split("poke(n + 1, a)").join("poke(n + 1, b)")
+    assert not passes(changed.split("\n"), constants, optimizer)
+}

@@ -1,0 +1,218 @@
+// OS workers inherit a private copy of the heap. Only aligned integer
+// words in a separate checked mapping are shared. No addresses or arbitrary
+// process IDs cross the language boundary.
+fn worker_host() { mem(40) <= 2 or mem(40) == 4 }
+
+fn worker_call(id,args) {
+    let label = if isname(id,"workers_supported") { "rt_workers_supported" }
+        else if isname(id,"shared_words") { "rt_shared_words" }
+        else if isname(id,"shared_load") { "rt_shared_load" }
+        else if isname(id,"shared_store") { "rt_shared_store" }
+        else if isname(id,"worker_fork") { "rt_worker_fork" }
+        else if isname(id,"worker_join") { "rt_worker_join" }
+        else { "" }
+    if textlen(label) == 0 { 0 } else {
+        let count = if isname(id,"workers_supported") { 0 }
+            else if isname(id,"shared_store") { 2 } else { 1 }
+        seq_check(args,count)
+        if count > 0 { need(typ(args),1) }
+        if count == 2 { need(typ(mem(args+5)),1) }
+        require_runtime(46)
+        native(label,args,if count == 0 {2} else {1},0)
+    }
+}
+
+// Private frame: map, capacity, child flag, slot pointer, wait status,
+// exit code, cleanup cursor, active count, then 32 child IDs at +272.
+fn worker_startup() {
+    for i in 26 until 66 { r_str(31,27,i*8) }
+    0
+}
+
+fn worker_finish() {
+    r_ldr(9,27,224)
+    r_cmp(9,31)
+    r_b_cond(1,".worker.exit")
+    r_ldr(9,27,264)
+    r_cmp(9,31)
+    r_b_cond(0,".worker.exit")
+    r_str(0,27,248)
+    r_str(31,27,256)
+    r_label(".worker.cleanup")
+    r_ldr(0,27,256)
+    r_bl("rt_worker_join")
+    r_ldr(9,27,256)
+    r_add_imm(9,9,1)
+    r_str(9,27,256)
+    r_mov_imm(10,32)
+    r_cmp(9,10)
+    r_b_cond(3,".worker.cleanup")
+    r_ldr(0,27,248)
+    r_label(".worker.exit")
+    0
+}
+
+fn worker_map() {
+    r_label("rt_shared_words")
+    r_cmp(0,31)
+    r_b_cond(0,".worker.size")
+    r_ldr(9,27,216)
+    r_cmp(9,31)
+    r_b_cond(1,".worker.error")
+    r_ldr(9,27,224)
+    r_cmp(9,31)
+    r_b_cond(1,".worker.error")
+    r_ldr(9,27,264)
+    r_cmp(9,31)
+    r_b_cond(1,".worker.error")
+    r_mov_imm(9,1073741824)
+    r_cmp(0,9)
+    r_b_cond(8,".worker.error")
+    r_str(0,27,232)
+    r_mov_imm(9,8)
+    r_mul(1,0,9)
+    r_mov_imm(0,0)
+    r_mov_imm(2,3)
+    r_mov_imm(3,if mem(40) == 0 {4097} else {33})
+    r_mov_imm(4,-1)
+    r_mov_imm(5,0)
+    host_syscall(if mem(40) == 0 {197} else {451})
+    r_b_cond(2,".worker.error")
+    r_str(0,27,208)
+    r_ldr(9,27,232)
+    r_str(9,27,216)
+    r_label(".worker.size")
+    r_ldr(0,27,216)
+    r_ret()
+}
+
+fn worker_address() {
+    r_ldr(9,27,216)
+    r_cmp(0,9)
+    r_b_cond(2,"err_bounds")
+    r_ldr(9,27,208)
+    r_mov_imm(10,8)
+    r_mul(10,0,10)
+    r_add(9,9,10)
+}
+
+fn worker_slot() {
+    r_mov_imm(9,32)
+    r_cmp(0,9)
+    r_b_cond(2,".worker.error")
+    r_ldr(9,27,224)
+    r_cmp(9,31)
+    r_b_cond(1,".worker.error")
+    r_mov_imm(10,8)
+    r_mul(10,0,10)
+    r_add_imm(9,27,272)
+    r_add(9,9,10)
+    r_str(9,27,232)
+    r_ldr(0,9,0)
+    r_cmp(0,31)
+}
+
+fn worker_spawn() {
+    r_label("rt_worker_fork")
+    worker_slot()
+    r_b_cond(1,".worker.error")
+    if mem(40) == 1 or mem(40) == 4 {
+        // Linux generic clone with SIGCHLD and no shared private memory.
+        r_mov_imm(0,17)
+        for i in 1 until 5 { r_mov_imm(i,0) }
+    }
+    host_syscall(2)
+    r_b_cond(2,".worker.error")
+    if mem(40) == 0 {
+        r_cmp(1,31)
+        r_b_cond(1,".worker.child")
+    } else {
+        r_cmp(0,31)
+        r_b_cond(0,".worker.child")
+    }
+    r_ldr(9,27,232)
+    r_str(0,9,0)
+    r_ldr(9,27,264)
+    r_add_imm(9,9,1)
+    r_str(9,27,264)
+    r_ret()
+    r_label(".worker.child")
+    r_mov_imm(9,1)
+    r_str(9,27,224)
+    r_mov_imm(0,0)
+    r_ret()
+}
+
+fn worker_wait() {
+    r_label("rt_worker_join")
+    worker_slot()
+    r_b_cond(0,".worker.error")
+    r_label(".worker.retry")
+    r_ldr(9,27,232)
+    r_ldr(0,9,0)
+    r_str(31,27,240)
+    r_add_imm(1,27,240)
+    r_mov_imm(2,0)
+    if mem(157) == 2 { r_add_imm(3,27,560) } else { r_mov_imm(3,0) }
+    host_syscall(7)
+    r_b_cond(3,".worker.reaped")
+    r_mov_imm(9,4) // EINTR
+    r_cmp(0,9)
+    r_b_cond(0,".worker.retry")
+    // A host which ignores SIGCHLD can reap a worker before wait4. Do not
+    // report success or leave an unusable pid blocking the slot.
+    r_mov_imm(9,10) // ECHILD
+    r_cmp(0,9)
+    r_b_cond(1,".worker.error")
+    r_mov_imm(0,0)
+    r_label(".worker.reaped")
+    r_ldr(9,27,232)
+    r_str(31,9,0)
+    r_ldr(9,27,264)
+    r_sub_imm(9,9,1)
+    r_str(9,27,264)
+    r_cmp(0,31)
+    r_b_cond(0,".worker.error")
+    r_ldr(0,27,240)
+    r_mov_imm(9,256)
+    r_udiv(10,0,9)
+    r_msub(11,10,9,0)
+    r_cmp(11,31)
+    r_b_cond(1,".worker.crash")
+    r_udiv(11,10,9)
+    r_msub(0,11,9,10)
+    r_ret()
+    r_label(".worker.crash")
+    r_mov_imm(0,-2)
+    r_ret()
+}
+
+fn runtime_workers() {
+    r_label("rt_workers_supported")
+    r_mov_imm(0,if worker_host() {1} else {0})
+    r_ret()
+    if worker_host() {
+        worker_map()
+        r_label("rt_shared_load")
+        worker_address()
+        r_ldr(0,9,0)
+        r_ret()
+        r_label("rt_shared_store")
+        worker_address()
+        r_str(1,9,0)
+        r_mov(0,1)
+        r_ret()
+        worker_spawn()
+        worker_wait()
+    } else {
+        r_label("rt_shared_load")
+        r_label("rt_shared_store")
+        r_b("err_bounds")
+        r_label("rt_shared_words")
+        r_label("rt_worker_fork")
+        r_label("rt_worker_join")
+    }
+    r_label(".worker.error")
+    r_mov_imm(0,-1)
+    r_ret()
+}

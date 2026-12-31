@@ -3,8 +3,21 @@
 // 2 for writers, 3 for moved names, 4 for local closures and 5 for
 // views that have ended. +6 points
 // to an alias's owner or closure descriptor. +7 is the declaration scope.
-// +8 is a pending transfer for an owner, or a view's last use cursor.
+// +8 is a pending transfer for an owner, or a view's last statement.
 fn readparam(f,i) -> Bool { band(mem(f+43),shl(1,i)) != 0 }
+
+// A use anywhere inside a compound statement belongs to that statement
+// in the view's declaring block. A loop condition is therefore live for
+// its entire body, including calls and branches reached on later trips.
+fn loan_statement(view) {
+    var frame = mem(154)
+    var depth = mem(150)
+    while depth > mem(view+7) {
+        frame = mem(frame)
+        depth = depth-1
+    }
+    mem(frame+1)
+}
 
 fn access(entry,write: Bool) {
     let mode = mem(entry+5)
@@ -17,15 +30,14 @@ fn access(entry,write: Bool) {
     } else if mem(entry+6) != 0 {
         let owner = mem(entry+6)
         if mem(owner+8) != 0 { ownership_reuse(owner) }
-        poke(entry+8,mem(3))
+        poke(entry+8,loan_statement(entry))
     }
     var b = mem(4)
     while b != entry and b != 0 {
         if mem(b+6) == entry and (mem(b+5) == 2 or (write and mem(b+5) == 1)) {
-            // Word 154 is the start token of this statement. A view used
-            // in a completed statement can end here. Do not expire a
-            // borrow inside a nested branch, a loop or the same expression.
-            if mem(b+7) != mem(150) or mem(b+8) == 0 or mem(b+8) > mem(154) {
+            // An earlier completed statement can end the loan even
+            // when the conflict occurs inside a later nested block.
+            if mem(b+8) == 0 or mem(b+8) == loan_statement(b) {
                 namederror(mem(entry+1),"is borrowed here. Finish using the view in a separate step first.")
             }
             poke(b+5,5)
@@ -59,11 +71,19 @@ fn named_local(entry) {
     n
 }
 
+// Respect the same callable names as callvalue. A closure or
+// constructor named move must not silently invalidate its input.
+fn ownership_builtin(op) -> Bool {
+    let entry = binding(op)
+    mem(op+3) == 0 and mem(op+4) == 0 and mem(op+5) == 0 and
+        (entry == 0 or mem(entry+5) != 4)
+}
+
 fn is_loan() -> Bool {
     let p = mem(3)
     let op = mem(p+5)
-    mem(p) == 61 and mem(p+4) == 270 and mem(p+8) == 40 and mem(op+3) == 0 and
-        (isname(op,"move") or isname(op,"borrow") or isname(op,"exclusive"))
+    mem(p) == 61 and mem(p+4) == 270 and mem(p+8) == 40 and
+        (isname(op,"move") or isname(op,"borrow") or isname(op,"exclusive")) and ownership_builtin(op)
 }
 
 fn loan(id,hint,mut) {

@@ -357,12 +357,14 @@ fn cg_update(slot, flag, target, borrowed: Bool) {
     if borrowed { done } else { cg_end(done); 0 }
 }
 
-fn cg_call(n, free, tail, update, stop) {
+fn cg_call(n, free, tail, update, stop, replacement) {
     let native = mem(n) == 13
     let target = if native { native_target(mem(n + 1)) } else { mem(n + 1) }
     let again = not native and tail != 0 and target == mem(101) and mem(target+43) == 0
     let first = mem(n + 2)
-    let taken = if stop != -1 and not native and mem(target+43) == 0 { cg_take_inputs(first,stop) } else { 0 }
+    let taken = if not native and (stop != -1 or mem(n+4) == 1) and mem(target+43) == 0 {
+        bor(replacement,cg_take_inputs(first,stop))
+    } else { replacement }
     let marker = mem(103)
     var arg = first
     var count = 0
@@ -472,8 +474,8 @@ fn cg_pack(head, pairs, free) {
     cg_store(9, 0, 1)
     cg_store(31, 0, 2)
     cg_save(0, free)
-    let marker = mem(103)
     cg_owner(free)
+    let pack = mem(103)
     if owned != 0 {
         if pairs == 1 {
             cg_layout(2)
@@ -499,14 +501,17 @@ fn cg_pack(head, pairs, free) {
     var slot = 3
     arg = head
     while arg != 0 {
-        cg_expr(arg, free + 1, 0)
+        if mem(arg) == 2 and mem(arg+4) == 2 and cg_owned(arg) and cg_take(mem(159),arg) {
+            cg_direct(arg,0)
+        } else { cg_expr(arg, free + 1, 0) }
         cg_load(9, 31, free)
         cg_store(0, 9, slot)
         slot = slot + 1
         arg = mem(arg + 5)
     }
     cg_load(0, 31, free)
-    poke(103, marker)
+    // A transferred field may have removed the previous head.
+    poke(103, mem(pack+1))
 }
 
 fn cg_field(n, free) {
@@ -537,16 +542,21 @@ fn cg_bind(slot, rhs, replacing, free) {
         let receiver = mem(rhs + 2)
         reuse = (flag == 5 or flag == 6 or flag == 8 or flag == 9) and mem(receiver) == 2 and mem(receiver + 1) == slot
     }
+    let replacement = if replacing != 0 and mem(rhs) == 12 and cg_owned(rhs) {
+        cg_replacement(slot,rhs)
+    } else { 0 }
     var skip = 0
     if reuse {
-        skip = cg_call(rhs, free, 0, slot, -1)
+        skip = cg_call(rhs, free, 0, slot, -1, 0)
+    } else if replacement != 0 {
+        cg_call(rhs,free,0,-1,-1,replacement)
     } else {
         cg_expr(rhs, free, 0)
     }
     if cg_owned(rhs) {
         if replacing == 0 {
             cg_owner(slot)
-        } else {
+        } else if replacement == 0 {
             cg_move(24, 0)
             cg_load(0, 31, slot)
             cg_call_native(rt("rt_drop"))
@@ -567,6 +577,9 @@ fn cg_discard(n, free) {
 fn cg_block(n, free, tail) {
     // The outermost block owns the function inputs as well as its locals.
     let marker = if n == mem(mem(101)+1) { 0 } else { mem(103) }
+    // Enforce the active scope independently of the parser's last use.
+    let outer = mem(159)
+    poke(159,marker)
     let unit = mem(n + 6) == 0
     var child = mem(n + 1)
     while child != 0 {
@@ -575,7 +588,7 @@ fn cg_block(n, free, tail) {
             if mem(child) == 2 and cg_owned(child) and cg_take(marker,child) {
                 cg_direct(child,0)
             } else if mem(child) == 12 {
-                cg_call(child,free,tail,-1,marker)
+                cg_call(child,free,tail,-1,marker,0)
             } else { cg_expr(child, free, tail) }
         } else if mem(child) != 3 or mem(child+4) < 2 or not cg_transfer_decl(child,marker) {
             cg_discard(child, free)
@@ -583,6 +596,7 @@ fn cg_block(n, free, tail) {
         child = next
     }
     cg_close(marker)
+    poke(159,outer)
     if unit { cg_immediate(0, 0) }
     0
 }
@@ -873,7 +887,7 @@ fn cg_expr(n, free, tail) -> Int {
         cg_immediate(9, 1)
         emit(3405775136) // sub x0, x9, x0
     } else if op == 12 or op == 13 {
-        cg_call(n, free, tail, -1, -1)
+        cg_call(n, free, tail, -1, -1, 0)
     } else if op == 14 {
         addr(a)
     } else if op == 15 {

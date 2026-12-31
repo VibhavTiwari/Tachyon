@@ -68,9 +68,9 @@ revision=0000000000000000000000000000000000000000
     printf 'participant\tuser5\t950\tfailed\tpath\n'
     printf 'retest\tpath\tpassed\tfixture\n'
 } >pilot
-"$root/tools/check-evidence" "$revision" pilot signoff
+"$root/bin/tachyon" run "$root/tools/evidence.ty" --production -- release "$revision" pilot signoff
 reject() {
-    if "$root/tools/check-evidence" "$revision" "$1" "$2" >log 2>&1; then
+    if "$root/bin/tachyon" run "$root/tools/evidence.ty" --production -- release "$revision" "$1" "$2" >log 2>&1; then
         echo "The release gate accepted invalid records." >&2
         exit 1
     fi

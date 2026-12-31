@@ -95,7 +95,10 @@ fn inc_node(n) -> Int {
     let c = mem(n+3)
     inc_word(op)
     inc_type(typ(n))
-    if op == 1 or op == 2 { inc_word(a) }
+    if op == 1 or op == 2 {
+        inc_word(a)
+        if op == 2 and managed(typ(n)) { inc_word(mem(n+4)) }
+    }
     else if op == 3 {
         inc_word(a)
         inc_word(c)
@@ -178,7 +181,7 @@ fn incremental_start() {
         let n = (pos()+1)/2
         let header = alloc(5+n)
         poke(124,header)
-        poke(header+1,1415136001)
+        poke(header+1,1415136002)
         poke(header+2,mem(11))
         poke(header+3,mem(40))
         poke(header+4,pos())

@@ -10,7 +10,7 @@ fail() { echo "$*" >&2; exit 1; }
 root=$(CDPATH= cd -P "$(dirname "$0")/.." && pwd)
 git check-ref-format "refs/tags/$1" || fail "Use a tag name."
 commit=$(git -C "$root" rev-parse --verify "refs/tags/$1^{commit}") || fail "The candidate must have a local tag."
-"$root/tools/check-evidence" "$commit" "$4" "$5"
+"$root/bin/tachyon" run "$root/tools/evidence.ty" --production -- release "$commit" "$4" "$5"
 work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-evidence.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP

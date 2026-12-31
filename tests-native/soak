@@ -92,22 +92,5 @@ grep -Eq 'status=interrupted .*reason=TERM' "$file"
 cp "$file" "$work/saved"
 "$soak" 60 --output "$file"
 cmp "$work/saved" "$file.previous"
-perl - "$file" <<'PERL'
-use strict;
-use warnings;
-my $path=shift;
-open my $fh,'<',$path or die $!;
-my %x=map { split /=/,$_,2 } split ' ',scalar <$fh>;
-for (qw(status seconds accepted replies faults lost pending stress_rounds minutes_saved)) {
-    exists $x{$_} or die "Missing $_.\n";
-}
-die "Incomplete minute.\n" unless $x{status} eq 'passed' && $x{seconds}>=60 &&
-    $x{accepted}>0 && $x{accepted}==$x{replies} && $x{faults}==7 && !$x{lost} &&
-    !$x{pending} && $x{stress_rounds}==1 && $x{minutes_saved}==1;
-open my $history,'<',"$path.minutes" or die $!;
-my @lines=<$history>;
-die unless @lines==2;
-my @row=split /\t/,$lines[1];
-die unless @row==8 && $row[2]>=60 && $row[3]>0 && $row[3]<=$x{replies};
-PERL
+./bin/tachyon run tools/evidence.ty --production -- minute "$file"
 printf 'Soak duration, isolation, interruption, hourly stress and one-minute progress checks passed.\n'

@@ -1,0 +1,322 @@
+// case ownership-last-call-and-list pass 11\n9\n
+fn edit(values: List[Int]) {
+    var changed = values
+    changed = changed.update(0, 8)
+    changed
+}
+fn main() {
+    let first = [1, 3]
+    let second = [9]
+    let result = edit(first)
+    let rows = [result, second]
+    print(rows.first().sum())
+    rows.last().sum()
+}
+
+// case ownership-last-call-and-later-capture pass 12\n3\n
+fn edit(values: List[Int]) {
+    var changed = values
+    changed = changed.update(0, 10)
+    changed
+}
+fn main() {
+    let a = [1, 2]
+    let b = edit(a)
+    let total = fn() { a.sum() }
+    print(b.sum())
+    total()
+}
+
+// case ownership-last-call-repeated-slot pass 4\n9\n
+fn combine(left: List[Int], right: List[Int]) {
+    var changed = left
+    changed = changed.update(0, 9)
+    print(right.first())
+    changed
+}
+fn main() {
+    let values = [4]
+    let out = combine(values, values)
+    out.first()
+}
+
+// case ownership-repeated-input-and-later-reader pass 5\n9\n
+fn edit(a: List[Int], b: List[Int]) {
+    var output = a
+    output = output.update(0, b.first() + 4)
+    output
+}
+fn main() {
+    var values = [5]
+    let view = borrow(values)
+    let out = edit(values, values)
+    print(view.sum())
+    out.first()
+}
+
+// case ownership-replace-self-and-other pass 4\n10\n
+fn add(xs: List[Int]) { xs.push(6) }
+fn main() {
+    var target = [7]
+    let source = [4]
+    target = source
+    target = target
+    let original = target
+    target = add(target)
+    print(original.sum())
+    target.sum()
+}
+
+// case ownership-pack-repeats-and-rebinding pass 2\n12\n
+fn main() {
+    var xs = [2]
+    let ys = [5]
+    let values = (xs, ys, ys)
+    xs = [11]
+    print(values[0].sum())
+    values[1].sum() + values[2].sum() + values[0].sum()
+}
+
+// case ownership-read-after-snapshot pass 6\n15\n
+fn main() {
+    var source = [1, 5]
+    let snapshot = fn() { source.sum() }
+    source = source.update(0, 10)
+    print(snapshot())
+    source.sum()
+}
+
+// case ownership-after-nested-reader pass 3\n13\n
+fn main() {
+    var values = [1, 2]
+    let view = borrow(values)
+    if values.len() > 0 { print(view.sum()) }
+    for n in 1 to 3 {
+        if n == 3 { values = [n, 10] }
+    }
+    values.sum()
+}
+
+// case ownership-after-writer-in-branch pass 13\n
+fn main() {
+    var values = [3]
+    let writer = exclusive(values)
+    writer = writer.update(0, 13)
+    if true {
+        let view = borrow(values)
+        view.sum()
+    } else { 0 }
+}
+
+// case ownership-nested-loop-view-still-live reject
+fn main() {
+    var xs = [2]
+    let r = borrow(xs)
+    while r.first() > 0 {
+        if true { xs = [0] }
+    }
+    xs.sum()
+}
+
+// case ownership-nested-loop-writer-still-live reject
+fn main() {
+    var xs = [2]
+    let w = exclusive(xs)
+    for n in 1 to 3 {
+        w = w.update(0, n)
+        if n > 1 { print(xs.first()) }
+    }
+    xs.sum()
+}
+
+// case ownership-ended-reader-after-conditional-write reject
+fn main() {
+    var xs = [2]
+    let view = borrow(xs)
+    print(view.sum())
+    if true { xs = [7] }
+    view.sum()
+}
+
+// case ownership-conflict-in-condition-and-branch reject
+fn main() {
+    var values = [3]
+    let writer = exclusive(values)
+    if writer.sum() != 0 { values = [7] }
+    values.sum()
+}
+
+// case ownership-later-mutation-during-call pass 6\n8\n
+fn take(a: List[Int], b: List[Int]) { a.sum() + b.sum() }
+fn main() {
+    var xs = [1]
+    let n = take(xs, if true { xs = [8]; [5] } else { [4] })
+    print(n)
+    xs.sum()
+}
+
+// case ownership-mixed-reader-owner-call pass 17\n
+fn combine(read source: List[Int], output: List[Int]) {
+    var edited = output
+    edited = edited.update(0, 10)
+    edited.sum() + source.sum()
+}
+fn main() {
+    let buffer = [7]
+    let result = combine(buffer, buffer)
+    result
+}
+
+// case ownership-iteration-call-and-return pass 18\n
+fn keep(row: List[Int]) { row }
+fn choose(rows: List[List[Int]]) -> List[Int] {
+    for row in rows {
+        let own = keep(row)
+        if own.first() > 0 { return own }
+    }
+    []
+}
+fn main() {
+    let rows = [[0], [9]]
+    let chosen = choose(rows)
+    rows.last().sum() + chosen.sum()
+}
+
+// case ownership-pack-early-return pass 6\n5\n
+fn choose(early: Bool) -> List[Int] {
+    let own = [5]
+    let pair = (own, if early { return [6] } else { 2 })
+    pair[0]
+}
+fn main() {
+    print(choose(true).sum())
+    choose(false).sum()
+}
+
+// case ownership-dropped-call-before-loop-exit pass 6\n
+fn consume(xs: List[Int]) { xs }
+fn main() {
+    var total = 0
+    for n in 1 to 4 {
+        let xs = [n]
+        total = total + xs.sum()
+        consume(xs)
+        if n == 3 { break }
+    }
+    total
+}
+
+// case ownership-repeated-transfer-into-variant pass 12\n
+enum Choice { Ready(List[Int], List[Int]), Empty }
+fn make(xs: List[Int]) { Ready(xs, xs) }
+fn main() {
+    match make([4, 2]) {
+        Ready(x, y) => x.sum() + y.sum(),
+        Empty => 0
+    }
+}
+
+// case ownership-replacement-loop-pass-owner pass 10003\n
+fn edit(xs: List[Int], value: Int) {
+    var out = xs
+    out = out.update(0, value)
+    out
+}
+fn main() {
+    var xs = [0, 3]
+    for n in 1 to 10000 { xs = edit(xs, n) }
+    xs.sum()
+}
+
+// case ownership-replacement-loop-keep-alias pass 9\n12\n
+fn edit(xs: List[Int], value: Int) {
+    var out = xs
+    out = out.update(0, value)
+    out
+}
+fn main() {
+    var xs = [6, 3]
+    let first = xs
+    for n in 1 to 9 { xs = edit(xs, n) }
+    print(first.sum())
+    xs.sum()
+}
+
+// case ownership-replacement-first-last-and-other pass 8\n
+fn write(a: List[Int], b: List[Int], c: List[Int]) {
+    var out = c
+    out = out.update(0, a.sum() + b.sum())
+    out
+}
+fn main() {
+    var row = [3]
+    let add = [5]
+    row = write(row, add, row)
+    row.sum()
+}
+
+// case ownership-replacement-read-does-not-drop pass 18\n
+fn write(read saved: List[Int], current: List[Int]) {
+    var next = current
+    next = next.update(0, 10)
+    next.push(saved.sum())
+}
+fn main() {
+    var row = [8]
+    row = write(row, row)
+    row.sum()
+}
+
+// case ownership-replacement-effect-guard pass 15\n
+fn combine(a: List[Int], b: List[Int]) { a.push(b.sum()) }
+fn main() {
+    var row = [6]
+    row = combine(row, if true { row = [7]; [9] } else { [0] })
+    row.sum()
+}
+
+// case ownership-replacement-stack-inputs pass 16\n
+fn return_last(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p: List[Int]) { p }
+fn main() {
+    var values = [16]
+    values = return_last(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,values)
+    values.sum()
+}
+
+// case ownership-replacement-early-loop-exit pass 10\n
+fn combine(a: List[Int], b: List[Int]) { a.push(b.sum()) }
+fn main() {
+    var row = [7]
+    for i in 1 to 4 {
+        row = combine(row, if i == 3 { break; [0] } else { [i] })
+    }
+    row.sum()
+}
+
+// case ownership-local-move-shadows-intrinsic pass 10\n3\n
+fn main() {
+    let move = fn(xs: List[Int]) { xs.push(7) }
+    let original = [3]
+    let changed = move(original)
+    print(changed.sum())
+    original.sum()
+}
+
+// case ownership-local-view-names-are-calls pass 8\n
+fn main() {
+    let borrow = fn(values: List[Int]) { values.push(2) }
+    let exclusive = fn(values: List[Int]) { values.push(5) }
+    let source = [1]
+    let next = borrow(source)
+    let result = exclusive(next)
+    let cancel = fn() { result.sum() }
+    cancel()
+}
+
+// case ownership-constructor-wins-over-intrinsic pass 5\n
+enum Wrapped { borrow(List[Int]), Empty }
+fn main() {
+    let original = [5]
+    let wrapped = borrow(original)
+    match wrapped { borrow(values) => values.sum(), Empty => 0 }
+}

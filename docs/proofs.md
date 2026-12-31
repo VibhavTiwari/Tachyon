@@ -100,3 +100,32 @@ Let L be the input length, M the largest signed 64-bit integer and d either 0 fo
 - The [test suite](../experimental/proofs/test) checks both modes and rejects altered proofs, stale sources, leaked assumptions, malformed inputs and unsafe arithmetic. A bounded sweep checks 1,960 offset and bound combinations against concrete inputs. Timer tests cover failure, missing output, partial writes and late completion. Run it with `./experimental/proofs/test`.
 
 The slice proof depends on the restricted parser, vertex checker, launcher, digest utility, compiler, runtime and host. Applying the result also depends on the translator. The certificate covers the source-level slice property and one identity rewrite. It does not certify the complete executable or other Vulcan optimizations.
+
+## Check Vulcan against its own source
+
+Tachyon can prove specific properties of its own compiler. For example, when the optimizer sees two integer literals, it must leave an overflowing addition in the program so the program still reports the error. The checker considers every possible pair of signed 64-bit operands, including the smallest and largest values.
+
+Run the source proof and its mutation tests from the repository root.
+
+```text
+./bin/tachyon run experimental/proofs/self --dev -- compiler
+./bin/tachyon run experimental/proofs/self --production -- compiler
+./bin/tachyon test experimental/proofs/self --dev
+./bin/tachyon test experimental/proofs/self --production
+```
+
+The [source reader](../experimental/proofs/self/src/source.ty) checks the layout of the relevant functions in [core.ty](../compiler/core.ty), [constants.ty](../compiler/constants.ty) and [vulcan.ty](../compiler/vulcan.ty). It fixes the operand bindings, integer limits, branch order, return sites and literal constructors. It extracts the actual guards, arithmetic expressions, shortcut conditions and comparisons. Unsupported syntax and changes to the fixed layout stop the proof.
+
+| Property | What the checker establishes |
+| --- | --- |
+| Checked addition and subtraction | The overflow guard always runs safely and is true exactly when the mathematical answer falls outside the signed 64-bit range. Every safe pair produces the exact answer. The overflow branch keeps the original operation. |
+| Integer shortcuts | For these two operations, keeping the left operand requires a literal zero on the right. Keeping the right operand requires addition with a literal zero on the left. Each shortcut preserves the retained operand and cannot hide arithmetic overflow. The two literal flags vary independently of the operand data, so a nonliteral with zero in its data field cannot be dropped. |
+| Six comparisons | The shortcuts cannot intercept a comparison. For literal operands, each folded comparison agrees with signed ordering or equality, even if subtracting the operands would overflow. |
+
+The [interpreter](../experimental/proofs/self/src/circuit.ty) represents each result bit and the absence of a trap as Boolean functions. It tracks which side of `and` or `or` actually runs. The [specification](../experimental/proofs/self/src/checks.ty) uses a separate subtraction circuit with a borrow bit and detects overflow from operand and result signs. The interpreter uses a two's-complement adder and the carries into and out of the sign bit. The specification derives signed order from the sign of the difference corrected for overflow.
+
+[Reduced ordered binary decision diagrams](../experimental/proofs/self/src/bdd.ty) share identical subproblems. Equal branches collapse and each distinct decision has one node. Comparing canonical nodes therefore covers all 2¹²⁸ integer pairs without running a separate test per pair. Changing `a+b` to `b+a` still passes. Reversing the order of the two tests in `b > 0 and a > hi-b` fails because `hi-b` can then overflow for a negative `b`.
+
+The checker accepts at most 65,536 bytes and 2,048 lines per file, 512 bytes per line, 256 bytes per extracted expression and 24 recursive parsing levels below the root. It stops before allocating node 262,144 or exceeding five million uncached decision steps. Only a successful run establishes the listed properties.
+
+This proof assumes well-formed compiler sources with unique declarations, correctly typed input nodes, the documented operator codes, literal semantics and working memory primitives. It trusts the checker, compiler and runtime that execute it. It covers the listed source rules only. Multiplication, division, the rest of Vulcan, memory safety, code generation and the final executable still require separate verification.

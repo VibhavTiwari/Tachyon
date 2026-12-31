@@ -1,0 +1,95 @@
+module checks
+from bdd import both
+from bdd import either
+from bdd import different
+from bdd import variable
+from bdd import flip
+from circuit import operand
+from expression import evaluate
+
+// The specification uses a direct borrow chain for subtraction and
+// generate/propagate for addition. Signed overflow follows from signs.
+// The checked source interpreter instead uses a two's-complement adder
+// and compares the carry entering and leaving the sign bit.
+fn reference(op: Int, a: Signal, b: Signal) -> Signal {
+    var bits: List[Int] = []
+    var carry = 0
+    for i in 0 until 64 {
+        let x = a.bits.at(i)
+        let y = b.bits.at(i)
+        let pair = different(x, y)
+        bits = bits.push(different(pair, carry))
+        if op == 45 { carry = either(both(flip(x), y), both(flip(pair), carry)) }
+        else { carry = either(both(x, y), both(pair, carry)) }
+    }
+    let signs = different(a.bits.at(63), b.bits.at(63))
+    let changed = different(a.bits.at(63), bits.at(63))
+    let overflow = both(if op == 45 { signs } else { flip(signs) }, changed)
+    Signal(bits: bits, valid: flip(overflow))
+}
+
+fn zero(x: Signal) -> Int {
+    var result = 1
+    for bit in x.bits { result = both(result, flip(bit)) }
+    result
+}
+
+fn same_when(condition: Int, x: Signal, y: Signal) -> Bool {
+    if x.bits.len() != 64 or y.bits.len() != 64 { return false }
+    if both(condition, flip(both(x.valid, y.valid))) != 0 { return false }
+    for i in 0 until 64 {
+        if both(condition, different(x.bits.at(i), y.bits.at(i))) != 0 { return false }
+    }
+    true
+}
+
+fn proves(signal: Signal, expected: Int) -> Bool {
+    signal.valid == 1 and signal.bits.len() == 1 and signal.bits.at(0) == expected
+}
+
+pub fn verify_rule(op: Int, guard: String, result: String, left: String, right: String) -> String {
+    if op != 43 and op != 45 { return "Unsupported arithmetic operation." }
+    let a = operand(0)
+    let b = operand(1)
+    let spec = reference(op, a, b)
+    if not proves(evaluate(guard, op, "guard"), flip(spec.valid)) {
+        return "int_overflow must decide overflow exactly and never trap."
+    }
+    let actual = evaluate(result, op, "value")
+    if not same_when(spec.valid, actual, spec) {
+        return "int_evaluate must give the exact result on every safe input."
+    }
+    let keep_left = both(variable(1), zero(b))
+    let keep_right = if op == 43 { both(variable(0), zero(a)) } else { 0 }
+    if not proves(evaluate(left, op, "rewrite"), keep_left) or not same_when(keep_left, a, spec) {
+        return "Vulcan may keep the left operand only for a literal zero on the right."
+    }
+    if not proves(evaluate(right, op, "rewrite"), keep_right) or not same_when(keep_right, b, spec) {
+        return "Vulcan may keep the right operand only when adding a literal zero on the left."
+    }
+    ""
+}
+
+// Compare the actual signed comparisons with the sign of a-b corrected
+// for signed overflow. A zero difference is exact even modulo 2^64.
+pub fn verify_comparisons(expressions: List[String]) -> String {
+    if expressions.len() != 8 { return "Expected two shortcuts and six comparisons." }
+    let delta = reference(45, operand(0), operand(1))
+    let less = different(delta.bits.at(63), flip(delta.valid))
+    let equal = zero(delta)
+    let greater = flip(either(less, equal))
+    let expected = [less, greater, equal, flip(equal), flip(greater), flip(less)]
+    let codes = [60, 62, 256, 257, 258, 259]
+    for i in 0 until codes.len() {
+        let op = codes.at(i)
+        for j in 0 until 2 {
+            if not proves(evaluate(expressions.at(j), op, "rewrite"), 0) {
+                return f"A shortcut can trap or discard a comparison for opcode {op}."
+            }
+        }
+        if not proves(evaluate(expressions.at(i+2), op, "rewrite"), expected.at(i)) {
+            return f"Vulcan must preserve the comparison for opcode {op}."
+        }
+    }
+    ""
+}

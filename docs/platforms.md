@@ -52,3 +52,16 @@ On Linux x86-64, use `./tools/compare-builds --run /absolute/path/to/driver buil
 - Inspect the recorded versions, 30 paired trials per workload, raw times and memory samples. Compiler order alternates. Matching output checks the arithmetic result. It cannot establish equivalent proof obligations.
 
 A suitable Rattle build with matched checks was unavailable for this run. No relative speed claim follows from the Tachyon controls.
+
+## Compare one checked integer loop with Rust
+
+Run from a trusted checkout on Linux x86-64 or Apple Silicon. The [comparison tool](../tools/compare-rust.ty) uses a Rust compiler that you select. The first command runs only the Tachyon control. The second takes an absolute compiler path and a fresh name for the output directory.
+
+```text
+./bin/tachyon run tools/compare-rust.ty --production -- --control control
+./bin/tachyon run tools/compare-rust.ty --production -- /absolute/path/to/rustc trial
+```
+
+The second command prints the Rust version, warms both compilers once and runs 30 alternating pairs. It writes the two programs, executables and raw data under `build/comparison-trial`. The directory must be new. It runs both binaries with the same input, checks the answer after ten million multiply, add and remainder steps and rejects failed runs. Rust uses optimisation level 3 and overflow checks. Tachyon uses production mode.
+
+Each row records build CPU time and execution CPU time separately, in microseconds. Build time includes each tool's launcher and linker. Execution includes process startup and validation. This is a small integer workload with two input seeds. The previous 3.24× result in the [audit](audit.md) compared two Tachyon revisions compiling generic records. It says nothing about Rust or the speed of programs compiled by either language.

@@ -1,0 +1,68 @@
+module compact
+
+// A fixed population of byte counters. Each id has a state byte and
+// a mailbox byte. 0 means empty, 1..254 encode -126..127, 255 means
+// retired. IDs are never reused. The zeroed workspace starts every
+// actor live at state 0, with no pending message.
+pub fn open_counters(size: Int) -> Result[Int, String] {
+    if size <= 0 or size > 1152921504606846960 { return Err("Choose a smaller, positive counter pool size.") }
+    if workspace_size() != 0 { return Err("The private workspace is already in use.") }
+    let reserved = workspace(3 + (size + 3) / 4)
+    poke(0, -size)
+    poke(1, 1)
+    Ok(reserved)
+}
+
+fn position(id: Int) -> Int {
+    if id <= 0 or workspace_size() < 24 or id > -mem(0) { return 0 }
+    24 + (id - 1) * 2
+}
+
+// Reject invalid or duplicate sends without disturbing the first message.
+pub fn send_delta(id: Int, delta: Int) -> Bool {
+    if delta < -126 or delta > 127 { return false }
+    let p = position(id)
+    if p == 0 or octet(p + 1) != 0 { return false }
+    setbyte(p + 1, delta + 127)
+    poke(2, mem(2) + 1)
+    true
+}
+
+pub fn read_counter(id: Int) -> Int {
+    let p = position(id)
+    if p == 0 or octet(p + 1) == 255 { return -1 }
+    octet(p)
+}
+
+pub fn queued() -> Int {
+    if workspace_size() < 24 or mem(0) >= 0 { return 0 }
+    mem(2)
+}
+
+// Scan circularly from the successor of the previous actor. A failed
+// transition retires only that id and returns its negative handle.
+pub fn counter_turn() -> Int {
+    let pending = queued()
+    if pending == 0 { return 0 }
+    let size = -mem(0)
+    var id = mem(1)
+    for visited in 0 until size {
+        let p = 24 + (id - 1) * 2
+        let message = octet(p + 1)
+        let next = if id == size { 1 } else { id + 1 }
+        if message > 0 and message < 255 {
+            poke(1, next)
+            poke(2, pending - 1)
+            let candidate = octet(p) + message - 127
+            if candidate < 0 or candidate > 255 {
+                setbyte(p + 1, 255)
+                return -id
+            }
+            setbyte(p, candidate)
+            setbyte(p + 1, 0)
+            return id
+        }
+        id = next
+    }
+    0
+}

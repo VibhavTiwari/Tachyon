@@ -123,3 +123,39 @@ fn main() { send(0) }
 
 // case system-quit-arity reject
 fn main() { quit() }
+
+// case private-workspace-capacity pass 0\n24\n24\n
+fn main() {
+    print(workspace_size())
+    print(workspace(3))
+    workspace_size()
+}
+
+// case worker-slots-out-of-range pass -1\n-1\n-1\n-1\n
+fn main() {
+    print(worker_fork(-1))
+    print(worker_join(32))
+    print(shared_words(-1))
+    shared_words(1073741825)
+}
+
+// case workers-no-storage bounds
+fn main() { shared_load(0) }
+
+// case workers-negative-index bounds
+fn main() { shared_store(-1, 4) }
+
+// case worker-argument-count reject
+fn main() { workers_supported(1) }
+
+// case worker-argument-kind reject
+fn main() { worker_join("42") }
+
+// case shared-value-kind reject
+fn main() { shared_store(5, [1]) }
+
+// case process-arguments-kind reject
+fn main() { run_process([1, 2]) }
+
+// case private-workspace-capacity-arity reject
+fn main() { workspace_size(1) }

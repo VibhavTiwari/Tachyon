@@ -1,6 +1,0 @@
-#!/bin/sh
-# Retain the Apple Silicon entry point for existing checkouts.
-set -eu
-cd "$(dirname "$0")/.."
-./tools/test-mac --check
-exec ./tools/bench "$@"

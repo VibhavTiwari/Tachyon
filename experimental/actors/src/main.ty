@@ -1,4 +1,10 @@
 module main
+from batches import run_batch
+from compact import open_counters
+from compact import send_delta
+from compact import read_counter
+from compact import queued
+from compact import counter_turn
 from actors import start
 from actors import spawn
 from actors import stop
@@ -113,13 +119,70 @@ fn fan_in(size: Int) -> Result[Int, String] {
     Ok(0)
 }
 
+// Every actor must have a pending message before the first turn.
+// Check all final states before testing sparse delivery and retirement.
+fn compact_scale(size: Int) -> Result[Int, String] {
+    let reserved = open_counters(size)?
+    if send_delta(0, 1) or send_delta(size + 1, 1) { return Err("Invalid recipient accepted.") }
+    if send_delta(1, -127) or send_delta(1, 128) { return Err("Invalid delta accepted.") }
+    for i in 1 to size {
+        if not send_delta(i, i % 127 + 1) { return Err("Missing admission.") }
+    }
+    if queued() != size or send_delta(size, 0) or read_counter(size) != 0 {
+        return Err("Invalid full mailbox.")
+    }
+    print(f"{size} compact counters, {size} pending, {reserved} workspace bytes")
+    for i in 1 to size {
+        if counter_turn() != i { return Err("Wrong service order.") }
+    }
+    if queued() != 0 or counter_turn() != 0 { return Err("Extra turn.") }
+    var sum = 0
+    for i in 1 to size {
+        let observed = read_counter(i)
+        if observed != i % 127 + 1 { return Err("Wrong counter state.") }
+        sum = sum + observed
+    }
+    print(f"{size} states verified, sum {sum}")
+    if not send_delta(size, 0) or not send_delta(1, -126) { return Err("Failed to reuse a mailbox.") }
+    if not send_delta(2, 127) { return Err("Failed to increment.") }
+    if counter_turn() != -1 or send_delta(1, 1) or read_counter(1) != -1 {
+        return Err("Underflow should retire one actor.")
+    }
+    if counter_turn() != 2 or read_counter(2) != 130 or not send_delta(2, 127) { return Err("Bad increment.") }
+    if counter_turn() != size or read_counter(size) != size % 127 + 1 { return Err("Neighbor affected.") }
+    if counter_turn() != -2 or queued() != 0 {
+        return Err("Overflow should retire one actor.")
+    }
+    Ok(0)
+}
+
+fn batch_scale(workers: Int) -> Result[Int, String] {
+    var initial: List[Int] = []
+    var messages: List[Int] = []
+    for i in 1 to 4096 {
+        initial = initial.push(i)
+        messages = messages.push(i % 17 - 8)
+    }
+    let result = run_batch(workers, counter(), initial, messages, 4096)?
+    for i in 1 to 4096 {
+        if result.at(i - 1) != i + (i % 17 - 8) * 4096 { return Err("Incorrect worker result.") }
+    }
+    let total = result.sum()
+    print(f"workers {workers}, 4096 actors, 16777216 turns, total {total}")
+    Ok(0)
+}
+
 fn run() -> Result[Int, String] {
     match arg(0) {
         Ok(option) => {
+            if option == "serial" { return batch_scale(1) }
+            if option == "parallel" { return batch_scale(4) }
+            if option == "compact" { return compact_scale(4099) }
+            if option == "billion" { return compact_scale(1000000000) }
             if option == "million" { return scale(1000000) }
             if option == "stream" { return stream() }
             if option == "fanin" { return fan_in(1000000) }
-            Err("Run with no arguments or choose 'million', 'stream' or 'fanin'.")
+            Err("Run with no arguments or choose 'million', 'stream', 'fanin', 'serial', 'parallel', 'compact' or 'billion'.")
         }
         Err(reason) => demo()
     }
@@ -163,7 +226,26 @@ fn turn(id: Int, expected: String) {
     0
 }
 
+test "compact counters admit, serve, wrap and isolate overflow" {
+    assert failure(open_counters(0)) == "Choose a smaller, positive counter pool size."
+    assert failure(open_counters(9223372036854775807)) == "Choose a smaller, positive counter pool size."
+    if workers_supported() {
+        let pid = worker_fork(0)
+        if pid == 0 { quit(value(compact_scale(4099))) }
+        assert pid > 0
+        assert worker_join(0) == 0
+    }
+}
+
 test "reject invalid limits before reserving any space" {
+    assert failure(spawn(1, 0, 0)) == "Start an actor pool first."
+    assert tick() == 0
+    assert event() == "idle"
+    assert discarded() == 0
+    assert try_post(1, 0) == false
+    assert send_delta(1, 0) == false
+    assert read_counter(1) == -1
+    assert counter_turn() == 0
     assert failure(start(0, 1)) == "Choose positive actor and mailbox sizes."
     assert failure(start(1, -1)) == "Choose positive actor and mailbox sizes."
     assert failure(start(9223372036854775807, 1)) == "Pool too large."
@@ -172,6 +254,10 @@ test "reject invalid limits before reserving any space" {
 
 test "bounded queues, actor failures, migration and slot reuse" {
     assert value(start(1025, 3)) == 155872
+    assert failure(start(1, 1)) == "The private workspace is already in use."
+    assert failure(open_counters(10)) == "The private workspace is already in use."
+    assert send_delta(1, 1) == false
+    assert counter_turn() == 0
     assert failure(spawn(99, 0, 0)) == "Invalid actor configuration."
     assert failure(spawn(counter(), 0, -1)) == "Invalid actor configuration."
     assert failure(post(-1, 1)) == "Unknown actor."

@@ -1,14 +1,35 @@
-# Implementation audit, 30 December 2026
+# Implementation audit
+
+## 31 December 2026
+
+The release remains pre-alpha. The [roadmap](Tachyon-Roadmap.xlsx) tracks remaining work separately from measured results.
+
+| Change | Evidence on Linux x86-64 | Limits |
+| --- | --- | --- |
+| [Host operations](files.md#host-processes) | Direct executable launch, exit and CPU accounting, private workers, shared integer storage and checked slot reuse. A duplicate start, invalid slot, oversized argument or failed launch cannot yield a passing measurement. | Workers inherit permissions. Shared ranges need coordination. Hung workers can block shutdown. Other platforms still need hardware tests. |
+| [Ownership](ownership.md) | Last uses can transfer inputs to calls and aggregates. The instrumented compiler recorded zero extra allocations or retains in 10,000 list replacements. A shared value forced one copy. The compiler respects nested borrow boundaries and user-defined callables named like ownership operations. | Shared values still use deterministic counts. No collector scans the heap. This analysis does not establish a general lifetime proof across functions. |
+| [Scheduling](actors.md) | A four-worker batch finished 16,777,216 turns in 0.401 s against 1.207 s with one worker, medians of seven pairs. A killed worker's replacement reproduced the expected total. | Independent batches only. Work stealing, cross-worker subscriptions, deadlines and general supervision remain open. |
+| [Scale check](actors.md#one-billion-live-compact-counters) | One billion two-byte counters each held a pending message before dispatch. One thread checked all final states. The ordinary pool passed one million actors. | The compact state and inbox are one byte each. A billion ordinary actors with one inbox slot would need 120,000,000,072 bytes of workspace. |
+| [Compiler proofs](proofs.md) | A Tachyon checker verified selected Vulcan rules for addition, subtraction and six comparisons over signed 64-bit pairs. It rejected altered guards and results. | Assumes the source reader, checker, runtime and generated code work as specified. This does not prove the complete compiler. |
+| [Tools](../tools/suite.ty) | Tachyon coordinates the test suite, checks the minute checkpoint and validates release evidence. The ownership test program is now a standalone Tachyon source. | Shell still handles bootstrapping, native launch and package operations. Perl still powers the process pool, recovery, service and reliability adapters. The Windows kit retains its batch launcher. |
+
+The local [Rust comparison](platforms.md#compare-one-checked-integer-loop-with-rust) passed its Tachyon controls. Rust was unavailable. The earlier 22.14 ms to 6.83 ms improvement below applies to a single compiler workload across two Tachyon revisions.
+
+### Build timings
+
+The production 512-helper clean build took 12 ms at the median. A one-function incremental edit took 61 ms. On a separate 1,026-function project one compiler worker took 72.5 ms and four took 107 ms. Each sample set contains 30 launches on shared Linux x86-64, timed with zsh. Worker setup still costs more than it saves on these compilation workloads. Keep parallel compilation opt-in. These measurements are independent of the actor timings above.
+
+## 30 December 2026
 
 **Release judgement: pre-alpha.** The compiler can build itself and the five engineering programmes have working implementations of their first features. Full language safety, process isolation, arbitrary hot loading, verified compilation and production readiness remain open.
 
-## Scope and method
+### Scope and method
 
 The review covered the tracked source and script inventory, bootstrap and package contents, compiler changes, runtime ownership, actor queues, proof acceptance, examples, documentation, numerical controls and platform tests. It included targeted source review, negative cases, differential execution, fault injection, release-gate checks and timings against [the previous revision](https://github.com/VibhavTiwari/Tachyon/commit/5e2d948fcc6ad2f0be8641cb3bc1939398642ac8). It was a repository-wide engineering review. It cannot certify every line or substitute for independent review and physical-device testing.
 
 The [roadmap](Tachyon-Roadmap.xlsx) tracks the original backlog separately from ranks 1–40. The additional speech recognition sheet lists numerical and training work and requires equal accuracy in the end-to-end speed comparison. Those targets remain unverified.
 
-## Findings and changes
+### Findings and changes
 
 | Area | Evidence in this revision | Remaining risk or work |
 | --- | --- | --- |
@@ -22,7 +43,7 @@ The [roadmap](Tachyon-Roadmap.xlsx) tracks the original backlog separately from 
 | Toolchain and portability, 26–33 | The editor protocol, fixtures, release record validation, developer tools and much of the data pipeline now compile from Tachyon. The debugger probe was updated and tested after declaration lowering changed. The Windows kit includes a cross-compiled manifest checker. | The Windows command launcher still needs real Windows testing. Mobile builds need native SDK checks. The initial compiler seeds and OS launchers remain trusted inputs. Signed release evidence and external adoption tests are outstanding. |
 | Numerical and application work, 34–40 | [Numerical controls](accelerators.md) exercise CPU matrix operations, Float64 training, mixed precision and 960 checked updates. [Data](data.md) and [training](training.md) exercise streaming, checkpoint replay and rollback. | The former experimental JavaScript and WGSL adapter was removed. No GPU execution is available. Device checks fail closed and CPU fallback requires opt-in. INT4 kernels, hardware tuning, reverse-mode differentiation, general distributed training and application frameworks remain open. |
 
-## Test evidence
+### Test evidence
 
 - Linux x86-64 produced identical compiler binaries in stages two and three. The main suite exercised 1,107 source cases in each of check, development and production modes. Both modes passed 10,000 independently evaluated generated programs and 56 boundary cases.
 - A separate integer comparison checked 3,250 executions. The inputs included both Int limits, values around 32-bit and multiplication boundaries and random signed inputs. The reference used exact integer arithmetic and compared the result or the specific trap.
@@ -31,7 +52,7 @@ The [roadmap](Tachyon-Roadmap.xlsx) tracks the original backlog separately from 
 - The large data checks covered 12,582,912 columnar rows and 10,598,400,000 bytes of JSON input. The JSON run exceeded the host's physical RAM and kept the consumer under an 8 MiB virtual memory limit. It used three lookup keys.
 - The short reliability runs checked interruption, report replacement, minute checkpoints and a simulated Mac login job. A continuous M5 run, real launchd checks, GPU tests, independent SSH machines and signed release testing remain outstanding.
 
-## Performance sample
+### Performance sample
 
 Linux x86-64, shared host. Each pair used the same input and target, four warm-up pairs and 30 measured pairs with alternating order. Compiler measurements start at the compiler executable, excluding the shell launcher and disk cache. Runtime measurements include process launch. The table reports medians in milliseconds. These samples do not establish a general speed advantage.
 
@@ -45,7 +66,7 @@ Linux x86-64, shared host. Each pair used the same input and target, four warm-u
 
 The recursive-sum binaries were byte-identical. The timing difference illustrates host noise. The 512-function result needs a controlled rerun. In separate launcher measurements, the production clean build took 19 ms and a one-function incremental edit took 109 ms. Four workers took 188.5 ms for 1,026 functions against 163.5 ms with one. Keep incremental and parallel modes opt-in while measuring their fixed costs. No matched Rust, Erlang, Elixir, Rattle or Lean comparison was completed.
 
-## Source inventory
+### Source inventory
 
 Tachyon source uses `.ty`. The former `.spec` file was a plain table of numerical test inputs. It is now [dev-edges.txt](../tools/dev-edges.txt). No Ruby implementation was found. The checkout no longer contains JavaScript, WGSL, Awk or PowerShell source. No language statistics are suppressed.
 
@@ -64,6 +85,8 @@ Run the first command on Linux x86-64 or Apple Silicon. The large and physical d
 ./bin/tachyon run experimental/actors --production -- million
 ./bin/tachyon run experimental/actors --production -- fanin
 ./bin/tachyon run experimental/actors --production -- stream
+./bin/tachyon run experimental/actors --production -- serial
+./bin/tachyon run experimental/actors --production -- parallel
 ./tools/bench
 ./tools/bench-workers
 ```

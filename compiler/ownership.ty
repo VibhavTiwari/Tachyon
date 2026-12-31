@@ -1,11 +1,12 @@
-// A declaration can inherit the right to drop a value. Try it only
-// for a direct load in its owner's block. A later read, reassignment,
-// borrow, capture or use through a view cancels the transfer. Storing
-// the decision in bit 1 of the declaration flags keeps it in the
-// incremental compiler's existing checked-IR key.
+// Store a possible transfer in bit 1 of a binding or direct argument.
+// A read, reassignment, borrow, capture or use through a view cancels
+// it. Parameters live in the function's outer block. A nested scope
+// cannot promise that a value from an enclosing scope is dead.
 fn ownership_candidate(node,owner) {
     let depth = mem(owner+7)
     if depth == mem(150) or (depth == 0 and mem(150) == 1) {
+        // A group can mention a slot twice. Only the last load owns it.
+        if mem(owner+8) != 0 { ownership_reuse(owner) }
         poke(owner+8,node)
         poke(node+4,mem(node+4)+2)
     }
@@ -16,6 +17,43 @@ fn ownership_reuse(owner) {
     let node = mem(owner+8)
     poke(node+4,mem(node+4)-2)
     poke(owner+8,0)
+}
+
+// A statement can give its last loads to an ordinary call or a pack.
+// Reject the entire group if it could rebind a slot, leave the block
+// early or use any input by reference. An assignment must still drop
+// its destination after evaluating the new value.
+fn ownership_step(node) {
+    var value = node
+    var destination = -1
+    if mem(node) == 3 {
+        value = mem(node+2)
+        destination = mem(node+1)
+        if mem(value) == 2 and mem(value+7) != 0 and mem(value+1) != destination {
+            ownership_candidate(node,mem(value+7))
+        }
+    } else if mem(node) == 23 { value = mem(node+1) }
+    var first = 0
+    if mem(value) == 12 and mem(mem(value+1)+43) == 0 { first = mem(value+2) }
+    else if mem(value) == 15 { first = mem(value+1) }
+    var arg = first
+    var candidate = false
+    while arg != 0 {
+        if mem(arg) != 1 and mem(arg) != 2 and mem(arg) != 14 { break }
+        if mem(arg) == 2 and mem(arg+7) != 0 and mem(arg+1) != destination { candidate = true }
+        arg = mem(arg+5)
+    }
+    if candidate and arg == 0 {
+        arg = first
+        while arg != 0 {
+            if mem(arg) == 2 and mem(arg+7) != 0 and mem(arg+1) != destination {
+                ownership_candidate(arg,mem(arg+7))
+            }
+            arg = mem(arg+5)
+        }
+        if mem(value) == 12 { poke(value+4,1) }
+    }
+    0
 }
 
 // Return a link to an active cleanup cell in the given scope. In
@@ -40,17 +78,42 @@ fn cg_transfer_decl(node,stop) -> Bool {
     let rhs = mem(node+2)
     let take = mem(rhs) == 2 and cg_owned(rhs) and cg_take(stop,rhs)
     if take {
+        if mem(node+3) == 0 { cg_owner(mem(node+1)) }
+        else {
+            cg_load(0,31,mem(node+1))
+            cg_call_native(rt("rt_drop"))
+        }
         cg_load(0,31,mem(rhs+1))
         cg_save(0,mem(node+1))
-        cg_owner(mem(node+1))
+    }
+    take
+}
+
+// For x = f(x, ...), the old x can belong to one parameter while the
+// existing cleanup cell becomes responsible for the new x. Plain inputs
+// cannot change x or exit before the call. The function may return any
+// owned result of this type. An alias still has its own owner count.
+fn cg_replacement(slot,call) {
+    var take = 0
+    if mem(mem(call+1)+43) == 0 {
+        var arg = mem(call+2)
+        var bit = 1
+        while arg != 0 {
+            if mem(arg) != 1 and mem(arg) != 2 and mem(arg) != 14 { take = 0; break }
+            if mem(arg) == 2 and mem(arg+1) == slot and cg_owned(arg) { take = bit }
+            bit = bit*2
+            arg = mem(arg+5)
+        }
+        if take != 0 and cg_owner_link(0,slot) == 0 { take = 0 }
     }
     take
 }
 
 // At block exit a direct call can consume the remaining local owners.
+// In the middle of a block only individually marked slots can move.
 // Only constants and slot loads may follow a transfer. No mutation,
 // early exit or borrowed argument may observe a detached owner. If a
-// slot appears twice, the second load must still retain it.
+// slot appears twice, one load must still retain it.
 fn cg_take_inputs(first,stop) {
     var arg = first
     var simple = true
@@ -63,10 +126,13 @@ fn cg_take_inputs(first,stop) {
     }
     var taken = 0
     if simple {
+        let limit = if stop == -1 { mem(159) } else { stop }
         var bit = 1
         arg = first
         while arg != 0 {
-            if mem(arg) == 2 and cg_owned(arg) and cg_take(stop,arg) { taken = taken+bit }
+            if mem(arg) == 2 and (stop != -1 or mem(arg+4) == 2) and cg_owned(arg) and cg_take(limit,arg) {
+                taken = taken+bit
+            }
             bit = bit*2
             arg = mem(arg+5)
         }

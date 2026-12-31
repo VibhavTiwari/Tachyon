@@ -73,6 +73,7 @@ fn closure_parse(id,item,initial) -> Int {
             if id != 0 {
                 let snapshot = freshslot()
                 let assign = store(snapshot,local(slot,t))
+                if managed(t) { ownership_candidate(assign,cursor) }
                 if step == 0 { poke(info+2,assign) } else { linknodes(step,assign) }
                 step = assign
                 slot = snapshot

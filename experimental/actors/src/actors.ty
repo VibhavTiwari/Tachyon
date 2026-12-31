@@ -18,6 +18,7 @@ pub fn start(capacity: Int, depth: Int) -> Result[Int, String] {
     if depth > (available - 13) / 2 { return Err("Mailbox too large.") }
     let stride = 13 + depth * 2
     if capacity > available / stride { return Err("Pool too large.") }
+    if workspace_size() != 0 { return Err("The private workspace is already in use.") }
     let bytes_reserved = workspace(9 + capacity * stride)
     poke(0, capacity)
     poke(1, stride)
@@ -27,12 +28,13 @@ pub fn start(capacity: Int, depth: Int) -> Result[Int, String] {
 
 // Handles advance by one full pool on reuse. Never let a generation wrap.
 fn lookup(id: Int) -> Int {
-    if id <= 0 { return 0 }
+    if id <= 0 or workspace_size() < 72 or mem(0) <= 0 { return 0 }
     let p = 9 + ((id - 1) % mem(0)) * mem(1)
     if mem(p) == id { p } else { 0 }
 }
 
 pub fn spawn(kind: Int, initial: Int, retries: Int) -> Result[Int, String] {
+    if workspace_size() < 72 or mem(0) <= 0 { return Err("Start an actor pool first.") }
     if retries < 0 or not valid(kind, 1, initial) { return Err("Invalid actor configuration.") }
     var p = mem(5)
     if p == 0 {
@@ -303,6 +305,7 @@ fn dispatch(p: Int, slot: Int) -> Int {
 }
 
 pub fn tick() -> Int {
+    if workspace_size() < 72 or mem(0) <= 0 { return 0 }
     let p = mem(3)
     poke(8, 0)
     if p == 0 {
@@ -331,9 +334,13 @@ pub fn tick() -> Int {
     id
 }
 
-pub fn discarded() -> Int { mem(8) }
+pub fn discarded() -> Int {
+    if workspace_size() < 72 or mem(0) <= 0 { return 0 }
+    mem(8)
+}
 
 pub fn event() -> String {
+    if workspace_size() < 72 or mem(0) <= 0 { return "idle" }
     let status = mem(7)
     if status == 1 { return "applied" }
     if status == 2 { return "switched" }

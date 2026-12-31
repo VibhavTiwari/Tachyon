@@ -14,38 +14,4 @@ if [ "${1-}" = --check ]; then exit 0; fi
 unset TACHYON RUNNER
 echo "Native test host: $(uname -srm)"
 ./tools/bootstrap --verify
-./tests-native/hooks
-./tests-native/targets
-./tools/test-incremental ./bin/tachyon
-./tools/test-x86
-./tests-native/run
-./tests-native/owners
-./tests-native/collections
-./tests-native/backend
-./tests-native/differential
-./tests-native/projects
-./tests-native/files
-./tests-native/orders
-./tests-native/dev
-./bin/tachyon test tools/dev-tools.ty --dev
-./bin/tachyon test tools/dev-tools.ty --production
-./tests-native/hosts
-./examples/mobile/check
-./tests-native/inference
-./bin/tachyon test tools/evidence.ty --dev
-./bin/tachyon test tools/evidence.ty --production
-./tests-native/stability
-./tools/upgrade-check .
-./experimental/tasks/test
-./bin/tachyon test experimental/actors --dev
-./bin/tachyon test experimental/actors --production
-./tests-native/soak-mac
-./tests-native/soak
-echo 'Actor and worker integration passed.'
-./experimental/data/test
-./experimental/proofs/test
-./experimental/distributed/test
-./experimental/training/test
-./experimental/live/test
-./experimental/accelerators/test
-./tests-native/package
+exec ./bin/tachyon run tools/suite.ty --production -- linux-x86_64

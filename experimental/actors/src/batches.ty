@@ -1,0 +1,169 @@
+module batches
+from actors import start
+from actors import spawn
+from actors import try_post
+from actors import tick
+from actors import state
+from behavior import valid
+from behavior import counter
+from behavior import peak
+
+// The parent owns the result mapping. Word 0 identifies this allocation.
+// Slots 1..32 record completion. Final states start at word 33. Each
+// worker writes only its own status and a disjoint interval of results.
+pub fn reserve_batches(capacity: Int) -> Result[Int, String] {
+    if not workers_supported() { return Err("This target cannot start native workers.") }
+    if workspace_size() != 0 { return Err("Start batches before reserving a private workspace.") }
+    if capacity <= 0 or capacity > 1073741791 { return Err("Invalid batch capacity.") }
+    let mapped = shared_words(0)
+    if mapped > 0 {
+        if mapped <= 33 or shared_load(0) != 33 - mapped { return Err("Shared storage is in use.") }
+        if capacity > mapped - 33 { return Err("Batch exceeds the reserved capacity.") }
+        return Ok(mapped - 33)
+    }
+    if shared_words(capacity + 33) != capacity + 33 { return Err("Cannot reserve shared results.") }
+    shared_store(0, -capacity)
+    Ok(capacity)
+}
+
+// Input rows each supply one signed message per actor. A row is admitted
+// to depth-one inboxes in id order. Drain it before admitting the next row.
+// Separate processes own the queues, states and retry budgets.
+fn shard(slot: Int, workers: Int, kind: Int, read initial: List[Int], read messages: List[Int], repeats: Int) -> Result[Int, String] {
+    let width = initial.len()
+    let first = width * slot / workers
+    let count = width * (slot + 1) / workers - first
+    start(count, 1)?
+    for i in 0 until count {
+        if spawn(kind, initial.at(first + i), 0)? != i + 1 { return Err("Invalid actor handle.") }
+    }
+    let rows = messages.len() / width
+    for pass in 0 until repeats {
+        for row in 0 until rows {
+            let offset = row * width + first
+            for i in 0 until count {
+                if not try_post(i + 1, messages.at(offset + i)) { return Err("Message rejected.") }
+            }
+            for id in 1 to count {
+                if tick() != id { return Err("Unexpected service order.") }
+            }
+        }
+    }
+    if tick() != 0 { return Err("Incomplete drain.") }
+    for i in 0 until count {
+        shared_store(33 + first + i, state(i + 1)?)
+    }
+    shared_store(slot + 1, 1)
+    Ok(count)
+}
+
+fn launch(slot: Int, workers: Int, kind: Int, read initial: List[Int], read messages: List[Int], repeats: Int) -> Bool {
+    shared_store(slot + 1, 0)
+    let pid = worker_fork(slot)
+    if pid == 0 {
+        match shard(slot, workers, kind, initial, messages, repeats) {
+            Ok(count) => quit(0)
+            Err(reason) => quit(17)
+        }
+    }
+    pid > 0
+}
+
+// A dead process can leave a prefix in the result mapping. Replay its
+// complete, pure batch once from the parent's immutable input. A worker
+// reporting an application error (17) has already given a final answer.
+fn finish(slot: Int, workers: Int, kind: Int, read initial: List[Int], read messages: List[Int], repeats: Int) -> Bool {
+    let status = worker_join(slot)
+    if status == 17 or status == -1 { return false }
+    if status == 0 and shared_load(slot + 1) == 1 { return true }
+    if not launch(slot, workers, kind, initial, messages, repeats) { return false }
+    worker_join(slot) == 0 and shared_load(slot + 1) == 1
+}
+
+// Launch every partition before waiting. Join all started workers,
+// including after a later launch or a sibling computation fails.
+pub fn run_batch(workers: Int, kind: Int, read initial: List[Int], read messages: List[Int], repeats: Int) -> Result[List[Int], String] {
+    let size = initial.len()
+    if workers <= 0 or workers > 32 or workers > size { return Err("Choose 1 to 32 workers, up to the actor count.") }
+    if not valid(kind, 1, 0) { return Err("Unknown actor kind.") }
+    if repeats <= 0 or messages.len() == 0 or messages.len() % size != 0 {
+        return Err("Supply whole rows of messages and a positive repeat count.")
+    }
+    reserve_batches(size)?
+    var started = 0
+    for slot in 0 until workers {
+        if not launch(slot, workers, kind, initial, messages, repeats) { break }
+        started = started + 1
+    }
+    var complete = true
+    for slot in 0 until started {
+        if not finish(slot, workers, kind, initial, messages, repeats) { complete = false }
+    }
+    if started != workers { return Err("Cannot start all workers.") }
+    if not complete { return Err("A worker or actor failed. No results returned.") }
+    var results: List[Int] = []
+    for i in 0 until size { results = results.push(shared_load(33 + i)) }
+    Ok(results)
+}
+
+fn agrees(result: Result[List[Int], String], expected: List[Int]) -> Bool {
+    match result {
+        Ok(actual) => {
+            if actual.len() != expected.len() { return false }
+            for i in 0 until expected.len() {
+                if actual.at(i) != expected.at(i) { return false }
+            }
+            true
+        }
+        Err(reason) => false
+    }
+}
+
+fn rejected(result: Result[List[Int], String]) -> Bool {
+    match result {
+        Ok(actual) => false
+        Err(reason) => true
+    }
+}
+
+test "sharded scheduling and recovery from an incomplete worker" {
+    let starts = [0, -3, 1, 7, -1]
+    let input = [2, 0, 4, -1, 9, 8, -1, 6, 0, -3]
+    let invalid = [0, 1]
+    assert rejected(run_batch(0, counter(), starts, input, 1))
+    assert rejected(run_batch(6, counter(), starts, input, 1))
+    assert rejected(run_batch(2, counter(), starts, invalid, 1))
+    assert rejected(run_batch(2, counter(), starts, input, 0))
+    assert rejected(run_batch(2, 99, starts, input, 1))
+    if workers_supported() {
+        for n in 1 to 5 {
+            assert agrees(run_batch(n, counter(), starts, input, 3), [30, -6, 31, 4, 17])
+            assert agrees(run_batch(n, peak(), starts, input, 1), [8, 0, 6, 7, 9])
+        }
+        let unsafe_start = [0, 9223372036854775807]
+        assert rejected(run_batch(2, counter(), unsafe_start, invalid, 1))
+        // A busy slot rejects a partial launch. Reap the one batch worker
+        // without consuming the reserved slot's exit status.
+        let occupied = worker_fork(1)
+        if occupied == 0 { quit(19) }
+        assert occupied > 0
+        assert rejected(run_batch(2, counter(), starts, input, 1))
+        assert worker_join(1) == 19
+        // Workers must have been reaped after both failures.
+        assert agrees(run_batch(2, counter(), starts, input, 1), [10, -4, 11, 6, 5])
+        for code in [0, 23] {
+            shared_store(1, 0)
+            let pid = worker_fork(0)
+            if pid == 0 {
+                shared_store(33, -999)
+                quit(code)
+            }
+            assert pid > 0
+            assert finish(0, 1, counter(), starts, input, 1)
+            assert shared_load(33) == 10
+            assert shared_load(37) == 5
+        }
+    } else {
+        assert rejected(run_batch(2, counter(), starts, input, 1))
+    }
+}

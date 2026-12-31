@@ -15,6 +15,9 @@ To uninstall, remove the copy of `pre-push` installed by setup from this clone's
 - The compiler rebuilds itself three times. The second and third executables must be byte-identical.
 - The [hook tests](hooks) use a local Git remote in a temporary directory. A broken commit must fail even if a fix is present in the working tree or index.
 - [Target tests](targets) build each output format twice, inspect headers, check literal alignment and verify iOS relocation records. Only local executables run in the native suite.
+- The [suite driver](../tools/suite.ty) runs host checks in a fixed order. [Process tests](process.ty) check exact argument passing, child status, private and shared memory and worker slot reuse in both modes.
+- [Actor tests](../docs/actors.md) cover ordinary mailboxes, parallel batches and compact counters. The billion-counter test is opt-in because it needs over 2 GB of free memory.
+- [Compiler proofs](../experimental/proofs/self) check the source of signed addition, subtraction and comparisons. Mutation tests must reject invalid arithmetic and guards.
 - [Incremental tests](../tools/test-incremental) compare clean and cached builds after edits and check stale, truncated and damaged entries, unsafe cache paths and parallel output.
 - [Compiler tests](internals.ty) check instruction encoding, relocations, decimal conversion and the signed Mach-O layout against fixed reference outputs.
 - Each source case runs through check-only, development and production modes. A successful check must leave no executable. All modes must reject invalid programs with the same diagnostic.

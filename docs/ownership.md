@@ -1,6 +1,6 @@
 # Ownership and last use
 
-A value stays alive while someone owns it. The compiler inserts cleanup on ordinary exits, early returns, loop exits, cancellation and error propagation. Shared heap storage uses deterministic owner counts. Releasing the final owner frees the block. There is no collector, cycle scan or background cleanup thread.
+The compiler inserts cleanup on ordinary exits, early returns, loop exits, cancellation and error propagation. Shared heap storage uses deterministic owner counts. Releasing the last owner frees the block. There is no background collector or cycle scan.
 
 ## Finish using a view
 
@@ -15,29 +15,38 @@ fn main() {
 }
 ```
 
-This prints 3 and then 9. Once the read finishes, the writer can take over. Once the edit finishes, the original name works again. A later use of either old view after a conflicting access is an error.
+This prints 3 and then 9. After the read, the writer can take over. After the edit, the original name works again. A later use of either old view after a conflicting access is a compile error.
 
-The compiler can end a used borrow at a statement boundary in its declaring block. Unused views keep their lock until the block ends. It does not end an outer borrow inside a loop, a nested branch or the same expression. Use a smaller block to make the boundary explicit in those cases. A view cannot escape into a collection, a return value or a closure. Reading a managed field creates a separate owner that can outlive its parent.
+The compiler tracks statements in the block that declared the view. A read completed before an `if` or a loop can end before a write inside it. A read in a loop condition stays active through its body because the condition can run again. Conditional branches of one statement share that boundary. An unused view keeps its lock until the block ends.
 
-## When copying costs nothing
+A view cannot escape into a collection, a return value or a closure. Reading a managed field creates a separate owner that can outlive the parent. An explicit `move` makes any later use of the original name a compile error.
+
+## Pass an owner through a call
 
 ```tachyon
-fn change(items: List[Int]) {
-    var next = items
-    next = next.update(0, 7)
-    next
+fn edit(xs: List[Int], n: Int) {
+    var changed = xs
+    changed = changed.update(0, n)
+    changed
+}
+
+fn main() {
+    var xs = [0, 3]
+    for n in 1 to 10000 { xs = edit(xs, n) }
+    xs.sum()
 }
 ```
 
-The declaration is the last use of `items`. The compiler transfers its cleanup responsibility to `next`. Returning `next` hands that responsibility to the caller. If the caller also kept a copy, the update preserves that copy.
+This prints 10003. Each call takes the old list and hands back the edited list. The same storage can serve all 10,000 updates. If another name still owns the old list, the first edit copies it so that name keeps its original value.
 
-Both build modes apply these checks.
+Both build modes apply the same rules.
 
-- Direct declarations in the owner's block can take over cleanup. A later read, write, borrow or capture through the original owner or a live view prevents this transfer.
-- Returning an owned slot can pass it directly to the caller. An early return changes cleanup only on the path that returns.
-- A block's final call can consume local owners when all inputs are plain loads or literals and the function has no read inputs. Passing the same slot twice still creates the second owner.
-- Every transfer requires an active cleanup entry. Borrowed parameters, hidden captures and iteration elements lack one. They use the normal retain path if a separate owner is required.
+- A declaration, assignment or closure snapshot can take over a managed local's cleanup. A later use of the original owner or its view cancels the transfer.
+- Direct calls and list, tuple and variant constructors can take the last use of each input separately. Passing a value twice creates a second owner. Pure reads through a `read` parameter do not create an owner.
+- For `xs = edit(xs, n)`, the callee consumes the old value and the caller keeps the existing cleanup slot for the result. This works across loop iterations. It requires a direct call with plain loads or literals and no read parameters. A later input that could reassign the slot or exit early keeps the ordinary retain and cleanup path.
+- Returning an owned slot passes it to the caller. An early return changes cleanup only on the path that returns.
+- Every transfer requires an active cleanup entry. A borrowed parameter, hidden closure input or iteration element has none. Creating a separate owner then requires a retain.
 
-Explicit `move` still makes any later use of the original name a compile error. Ordinary assignment can still share storage. The compiler does not infer lifetimes across arbitrary branches or return borrowed references.
+The analysis stays local to a block. It does not infer arbitrary lifetimes across branches or allow a function to return a borrowed reference.
 
-[Regression cases](../tests-native/ownership_p4.cases) exercise these boundaries. The [instrumented suite](../tests-native/owners) checks a chain of 1,000 tail calls, a last-use declaration, an update and returns. It requires zero additional retains and exactly two allocations for the two original lists. The counters exist only in a private test build.
+[Borrow cases](../tests-native/ownership_p4.cases) and [transfer cases](../tests-native/ownership_transfers.cases) cover the boundaries. The [instrumented suite](../tests-native/owners) runs [private checks](../tests-native/owners.ty) to verify that 10,000 direct replacement calls add zero allocations and zero retains, then checks that sharing the list forces exactly one copy. Counters exist only in a private test build.

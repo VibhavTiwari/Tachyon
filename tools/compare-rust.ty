@@ -1,0 +1,83 @@
+// Native, local, paired CPU-time experiment. Only the selected compiler
+// runs. Inputs are supplied at execution time and each binary checks its
+// final state against independently calculated constants.
+fn tachyon_source() -> String {
+    [
+        "fn main() {",
+        "    let seed = match arg(0) { Ok(s) => textbyte(s, 0), Err(_) => 0 }",
+        "    var n = seed",
+        "    for i in 0 until 10000000 { n = (n * 48271 + 1) % 2147483647 }",
+        "    if (seed == 65 and n == 1442679897) or (seed == 66 and n == 188349985) { quit(0) }",
+        "    quit(1)",
+        "}", ""
+    ].join("\n")
+}
+
+fn rust_source() -> String {
+    [
+        "fn main() {",
+        "    let seed = std::env::args().nth(1).unwrap().as_bytes()[0] as i64;",
+        "    let mut n = seed;",
+        "    for _ in 0..10000000 { n = (n * 48271 + 1) % 2147483647; }",
+        "    assert!((seed == 65 && n == 1442679897) || (seed == 66 && n == 188349985));",
+        "}", ""
+    ].join("\n")
+}
+
+fn trial(dir: String, rustc: String, rust: Bool, seed: String, round: Int) -> Result[String, String] {
+    let name = if rust { "rust" } else { "tachyon" }
+    let app = f"{dir}/{name}-{round}"
+    let command = if rust {
+        [rustc, f"{dir}/sample.rs", "-C", "opt-level=3", "-C", "overflow-checks=yes", "-o", app]
+    } else {
+        ["./bin/tachyon", f"{dir}/sample.ty", "--production", "-o", app]
+    }
+    let build = time_process(command)
+    if build < 0 { return Err(f"{name} failed to compile.") }
+    let runtime = time_process([app, seed])
+    if runtime < 0 { return Err(f"{name} failed its result check.") }
+    Ok(f"{name},{round},{seed},{build},{runtime}")
+}
+
+fn compare() -> Result[String, String] {
+    let rustc = arg(0)?
+    let label = arg(1)?
+    let control = rustc == "--control"
+    if textlen(label) == 0 or textlen(label) > 48 { return Err("Give this run a short name.") }
+    for i in 0 until textlen(label) {
+        let c = textbyte(label, i)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 122) or c == 45) {
+            return Err("Use lowercase letters, digits and hyphens in the run name.")
+        }
+    }
+    if not control {
+        if textbyte(rustc, 0) != 47 { return Err("Supply an absolute path to rustc.") }
+        if run_process([rustc, "-vV"]) != 0 { return Err("Could not run the selected Rust compiler.") }
+    }
+    let dir = f"./build/comparison-{label}"
+    if run_process(["/bin/mkdir", "-m", "700", dir]) != 0 { return Err("Choose a fresh run name.") }
+    write_file(f"{dir}/sample.ty", tachyon_source())?
+    if not control { write_file(f"{dir}/sample.rs", rust_source())? }
+    var rows = ["compiler,iteration,seed,build_cpu_us,run_cpu_us"]
+    let count = if control { 2 } else { 30 }
+    for round in 0 to count {
+        let seed = if (round / 2) % 2 == 0 { "A" } else { "B" }
+        for order in 0 to 1 {
+            let rust = round % 2 == order
+            if control and rust { continue }
+            let row = trial(dir, rustc, rust, seed, round)?
+            if round > 0 { rows = rows.push(row) }
+        }
+    }
+    let output = f"{dir}/raw.csv"
+    write_file(output, concat(rows.join("\n"), "\n"))?
+    if control { print("Tachyon controls passed. No Rust measurement.") }
+    Ok(output)
+}
+
+fn main() {
+    match compare() {
+        Ok(path) => { print(path); quit(0) }
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

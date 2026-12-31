@@ -1,0 +1,25 @@
+module main
+from bdd import setup
+from source import verify
+
+type Signal { bits: List[Int], valid: Int }
+
+fn main() {
+    setup()
+    match arg(0) {
+        Ok(path) => {
+            match verify(path) {
+                Ok(message) => { print(message) }
+                Err(problem) => {
+                    print(problem)
+                    quit(1)
+                }
+            }
+        }
+        Err(problem) => {
+            print("Pass the compiler source directory.")
+            quit(1)
+        }
+    }
+    quit(0)
+}

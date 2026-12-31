@@ -18,9 +18,11 @@ fn seq_scalar(t) -> Bool { t == 2 or t == 3 or (numeric(t) and not floating(t)) 
 
 fn seq_check(args, count) {
     if countargs(args) != count {
+        if count == 0 { fail("This operation takes no inputs. Leave the parentheses empty.") }
         if count == 1 { fail("This operation needs one input.") }
         if count == 2 { fail("This operation needs two inputs.") }
         if count == 3 { fail("This operation needs three inputs.") }
+        fail("This operation has the wrong number of inputs.")
     }
     0
 }

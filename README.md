@@ -96,14 +96,16 @@ The [syntax guide](docs/syntax.md) pairs each program with its expected output.
 
 ## Experiments
 
-Try [parallel workers](docs/tasks.md) and [a small CPU model](docs/data.md) from the checkout. The optional process-pool adapter uses Perl. The compiler and the model run as Tachyon binaries.
+Run [actor batches](docs/actors.md) across four processes, check [Vulcan's integer rules](docs/proofs.md) or try [a small CPU model](docs/data.md). The separate [task pool](docs/tasks.md) uses a Perl adapter.
 
 ```sh
+./bin/tachyon run experimental/actors --production -- parallel
+./bin/tachyon run experimental/proofs/self --production -- compiler
 ./bin/tachyon tasks experimental/tasks/example experimental/tasks/square.ty
 ./bin/tachyon run experimental/data -- group experimental/data/countries.csv <experimental/data/transactions.csv
 ```
 
-The [experimental guide](docs/syntax.md#experimental-contracts-and-services) also covers checked slice contracts, live upgrades, columnar data, transformer training and accelerator experiments. The process and recovery adapters use Perl. Accelerator tests currently exercise the CPU implementation.
+The [experimental guide](docs/syntax.md#experimental-contracts-and-services) also covers checked slice contracts, live upgrades, columnar data, transformer training and accelerator experiments. The live counter, recovery and serving adapters still use Perl. Accelerator tests currently exercise the CPU implementation.
 
 ## Development
 

@@ -2631,7 +2631,9 @@ fn main() { square(5) }
 25
 ```
 
-Read `-> Int` as “returns an integer”. The `x: Int` on the left checks what goes in. The `-> Int` on the right checks what comes out. The final expression supplies the answer. An explicit `return` can finish a function early.
+Read `-> Int` as “returns an integer”. You can write `fn square(x) { x * x }` for ordinary calls. With `square(5)` the compiler can work out both types. Choose the longer version to promise that this function always takes and returns an integer. A change that breaks that promise fails to compile.
+
+The final expression supplies the answer. An explicit `return` can finish a function early. The arrow describes a function's result. For a variable, use a colon as in `let count: Int = 5`.
 
 ### Use one function for several types
 
@@ -2680,7 +2682,7 @@ Names
 2
 ```
 
-The first call supplies a name, so `[]` holds strings. The second supplies a Boolean, so every item must be a Boolean. The label can change type independently. In `empty()`, the type of `names` tells the compiler what the empty list will hold. With no such clue use `empty[String]()`.
+The first call supplies a name, so `[]` holds strings. The second supplies a Boolean, so every item must be a Boolean. The label can change type independently. In `empty()`, the type of `names` tells the compiler what the empty list will hold. With no such clue use `empty[String]()`. Written alone, `empty().len()` fails. Counting the items tells us nothing about what type of item goes in the list.
 
 ### Infer a recursive result
 
@@ -2973,6 +2975,46 @@ An empty list sums to zero. A negative count is an error. Sorting builds a new l
 
 ## Parallel work and data
 
+### Hand a list to a function
+
+```tachyon
+fn edit(items: List[Int], value: Int) {
+    var changed = items
+    changed = changed.update(0, value)
+    changed
+}
+
+fn main() {
+    var prices = [10, 20]
+    let original = prices
+    for n in 1 to 3 { prices = edit(prices, n) }
+    print(original.first())
+    prices.first()
+}
+```
+
+```text
+10
+3
+```
+
+The first edit preserves the original list. Later edits can reuse the new list's storage because nobody else needs its old contents. The compiler also checks whether a borrowed view can still be used. See [ownership](ownership.md) for the rules on loops and early exits.
+
+### Run independent batches on several cores
+
+```text
+./bin/tachyon run experimental/actors --production -- serial
+./bin/tachyon run experimental/actors --production -- parallel
+```
+
+Both commands check the same 4,096 counters after 16,777,216 turns. The first uses one worker and the second uses four. Each worker owns a group of actors. The parent collects the results in the original order. No result is returned for an incomplete batch.
+
+Use `run_batch(2, counter(), [10, 20], [3, -2], 1)?` in the [actor project](actors.md). It sends 3 to the first counter and −2 to the second, once. The result is `[13, 18]`. Use `compact` for small counters with a single pending message. The optional `billion` check needs over 2 GB free and uses one thread.
+
+### Start a process
+
+`run_process(["./bin/tachyon", "--list-targets"])` starts that executable, waits and returns its exit code. Each string stays one argument, including any spaces. Pass an absolute path or a path beginning with `./`. Use only trusted programs. A child inherits the environment, standard streams and access to the user's files. See [host processes](files.md#host-processes) for errors and limits.
+
 ### Send work to several processes
 
 Run the [worker example](../experimental/tasks/example/src/main.ty) with the example's `tasks` module in the project. These calls belong to the optional [task library](tasks.md).
@@ -3007,6 +3049,14 @@ Run `./bin/tachyon run experimental/actors --production`. The example sends valu
 ```
 
 The first proof covers every natural number by induction. The second says that if A implies B and B implies C, then A implies C. Here the arrow inside a logical statement means “implies”. The [checker](proofs.md) rejects missing steps and unclosed assumptions. This arithmetic is about natural numbers. Machine integers have bounds.
+
+### Check the compiler's own integer rules
+
+```text
+./bin/tachyon run experimental/proofs/self --production -- compiler
+```
+
+Tachyon reads the optimiser's source and checks the rules for addition, subtraction and six comparisons across every pair of signed 64-bit integers. A symbolic proof covers many values at once. It also checks when a calculation must report overflow. The [proof guide](proofs.md) lists the assumptions and the parts of the compiler that remain unverified.
 
 ### Check a slice
 

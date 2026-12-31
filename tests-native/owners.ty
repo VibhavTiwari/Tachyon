@@ -1,0 +1,200 @@
+// Compiled by tests-native/owners using the private counters in probes.ty.
+// Check live blocks at boundaries and count transfers inside each operation.
+fn change() {
+    var values = [0, 3]
+    print(live_blocks())
+    for i in 1 to 100000 {
+        let before = values[0 until 1]
+        values = values.update(0, i)
+        if before.first() + 1 != values.first() { quit(1) }
+        if i % 2 == 0 { continue }
+        let nested = (before, [values, values])
+        if nested[1].first().sum() != i + 3 { quit(1) }
+    }
+    print(live_blocks())
+    values.sum()
+}
+
+fn words(i) {
+    let word = input()
+    if word != f"word {i}" { quit(1) }
+    let table = {word: [word, word]}
+    if table.at(word).first() != word { quit(1) }
+    0
+}
+
+// The designated failures unwind from inside a partially built list.
+// On success an owned value escapes, and is dropped by the caller.
+fn part(n) -> Result[List[String], String] {
+    if n % 3 == 0 { return Err("bad") }
+    Ok(["ok", "also ok"])
+}
+
+fn nested(n) -> Result[List[List[String]], String] {
+    let rows = [["left"], part(n)?, if n % 3 == 1 { return Err("early") } else { ["right"] }]
+    Ok(rows)
+}
+
+fn check_result(n) {
+    match nested(n) {
+        Ok(rows) => { if rows.at(1).first() != "ok" { quit(1) } }
+        Err(reason) => { if reason != "early" and reason != "bad" { quit(1) } }
+    }
+    match read_input[Int]() {
+        Ok(value) => quit(1)
+        Err(message) => { if message != "eof" { quit(1) } }
+    }
+    0
+}
+
+fn inspect(read values: Bytes) { values.sum() }
+fn forward(xs: List[Int], n) -> List[Int] {
+    if n == 0 { return xs }
+    let next = n - 1
+    forward(xs, next)
+}
+fn transfer(xs: List[Int]) {
+    var result = xs
+    result = result.update(0, 7)
+    result
+}
+fn last_use() {
+    let baseline = retains()
+    let start = allocations()
+    let original = [1, 2]
+    let next = original
+    let value = transfer(forward([3, 4], 1000))
+    if next.sum() != 3 or value.sum() != 11 { quit(1) }
+    if retains() != baseline or allocations() != start + 2 { quit(1) }
+    0
+}
+fn transfer_checks() {
+    let initial = retains()
+    let count = allocations()
+    let first = [4, 5]
+    let changed = transfer(first)
+    let pair = (changed, 9)
+    var other = [0]
+    let source = [6]
+    other = source
+    let total = fn(n) { n + other.sum() }
+    if retains() != initial or allocations() != count + 4 { quit(1) }
+    if pair[0].sum() != 12 or total(1) != 7 { quit(1) }
+    var xs = [1, 2]
+    let before = allocations()
+    let previous = retains()
+    for i in 1 to 10000 { xs = transfer(xs) }
+    if allocations() != before or retains() != previous or xs.sum() != 9 { quit(1) }
+    let saved = xs
+    xs = transfer(xs)
+    if allocations() != before + 1 or saved.sum() != 9 or xs.sum() != 9 { quit(1) }
+    0
+}
+fn views() {
+    var data = bytes([1, 2, 3])
+    let previous = retains()
+    if true {
+        let first = borrow(data)
+        let second = borrow(data)
+        if first.inspect() != 6 or inspect(second) != 6 { quit(1) }
+    }
+    if retains() != previous { quit(1) }
+    let start = allocations()
+    if true {
+        let writer = exclusive(data)
+        for i in 1 to 1000 { writer = writer.update(0, i % 180) }
+    }
+    if allocations() != start or data.sum() != 105 { quit(1) }
+    let saved = data
+    if true {
+        let writer = exclusive(data)
+        writer = writer.update(0, 9)
+    }
+    if allocations() != start + 1 or data.sum() != 14 or saved.sum() != 105 { quit(1) }
+    let dest = move(data)
+    let score = fn(x) { x + dest.sum() }
+    if [1, 2, 3].map(score).sum() != 48 { quit(1) }
+    0
+}
+
+fn stop(n) -> Result[Int, String] {
+    for j in 1 to 2 {
+        let file = open_file("examples/report/orders.csv")?
+        let chunk = bytes([1, 2, 3])
+        if n == 0 { return Ok(chunk.sum()) }
+        if n == 1 { break }
+        if n == 2 { open_file("examples/report/orders.csv/missing")? }
+        if n == 3 { cancel() }
+        continue
+    }
+    Ok(0)
+}
+
+type Item { xs: List[Int] }
+
+fn tensor_sizes() {
+    let dims = [17, 19]
+    let start = requested()
+    let bytes = fill(UInt8(7), dims)
+    let after_bytes = requested()
+    let floats = fill(Float32(0.5), dims)
+    let after_floats = requested()
+    let flipped = floats.transpose()
+    let after_view = requested()
+    // The header costs 48 bytes plus two words per axis.
+    if after_bytes - start != 80 + 323 { quit(1) }
+    if after_floats - after_bytes != 80 + 323 * 4 { quit(1) }
+    if after_view - after_floats != 80 { quit(1) }
+    if bytes.at(16, 18) != 7 or flipped.at(18, 16) != 0.5 { quit(1) }
+    0
+}
+
+fn tensor_owners() {
+    let v = [Item(xs: [10, 11]), Item(xs: [20, 21])]
+    let a = v.reshape(1, 2).broadcast_to(3, 2).transpose().reshape(2, 3)
+    let b = a.transpose().reshape(6).flatten()
+    if b.at(3).xs.at(1) != 21 { quit(1) }
+    let p = fill(UInt8(7), 31, 1).broadcast_to(31, 9)
+    let q = Float32(p).transpose().reshape(279)
+    if q.at(278) != 7.0 { quit(1) }
+    0
+}
+
+fn verify_exits() {
+    for n in 0 until 5 {
+        match stop(n) {
+            Ok(amount) => {
+                if n == 2 or n == 3 { quit(1) }
+                if amount != (if n == 0 {6} else {0}) { quit(1) }
+            }
+            Err(reason) => {
+                if n != 2 and n != 3 { quit(1) }
+                if reason != (if n == 2 {"open"} else {"cancelled"}) { quit(1) }
+            }
+        }
+    }
+    0
+}
+
+fn main() {
+    print(live_blocks())
+    print(change())
+    print(live_blocks())
+    words(0)
+    print(live_blocks())
+    for i in 1 to 20000 { words(i) }
+    print(live_blocks())
+    for i in 1 to 3000 { check_result(i) }
+    let baseline = live_blocks()
+    last_use()
+    transfer_checks()
+    views()
+    tensor_sizes()
+    verify_exits()
+    for i in 1 to 100 {
+        if live_blocks() != baseline { quit(1) }
+        verify_exits()
+        tensor_owners()
+    }
+    live_blocks()
+}

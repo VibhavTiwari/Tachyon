@@ -69,7 +69,6 @@ fn blk_declare(mut) {
             if typ(rhs) == 0 { fail("This step has no result to store. Use it on its own line.") }
             let slot = bindname(id, typ(rhs), mut)
             let node = ir(3, slot, rhs, 0, mut, 0)
-            if mem(rhs) == 2 and mem(rhs+7) != 0 { ownership_candidate(node,mem(rhs+7)) }
             node
         }
     }
@@ -195,7 +194,7 @@ fn blk_return() {
 
 fn blk_statement(hint) {
     if token() == 317 { project_assertion() }
-    else if word("cancel") and mem(mem(3)+4) == 40 and mem(value()+3) == 0 { cancel_return() }
+    else if word("cancel") and mem(mem(3)+4) == 40 and ownership_builtin(value()) { cancel_return() }
     else if token() == 301 { blk_declare(0) }
     else if token() == 302 { blk_declare(1) }
     else if accept(316) { blk_return() }
@@ -221,19 +220,28 @@ fn blk_statement(hint) {
 fn parseblock(hint) -> Int {
     expect(123)
     poke(150,mem(150)+1)
-    let statement = mem(154)
+    // Keep the statement containing this block visible to outer loans.
+    let statement = alloc(2)
+    poke(statement,mem(154))
+    poke(154,statement)
     let env = mem(4)
     var head = 0
     var tail = 0
     var final_token = mem(3)
     while token() != 125 {
         final_token = mem(3)
-        poke(154,final_token)
+        poke(statement+1,final_token)
         let start = token()
         if start == 0 or start == 41 or start == 93 or start == 304 or start == 300 {
             fail("Add a closing '}' for this block.")
         }
         let node = blk_statement(hint)
+        // Functions with only scalars and literal text have no owners.
+        if mem(41) != 0 or band(mem(mem(7)+25),1) != 0 {
+            if mem(node) == 3 or mem(node) == 12 or mem(node) == 15 or mem(node) == 23 {
+                ownership_step(node)
+            }
+        }
         if tail == 0 { head = node } else { linknodes(tail, node) }
         tail = node
         while mem(tail + 5) != 0 { tail = mem(tail + 5) }
@@ -254,7 +262,7 @@ fn parseblock(hint) -> Int {
     expect(125)
     poke(4, env)
     poke(150,mem(150)-1)
-    poke(154,statement)
+    poke(154,mem(statement))
     let block = blockof(head, if hint == -2 { 0 } else { typ(tail) })
     poke(block + 7, final_token)
     if mem(tail + 8) != 0 { poke(block + 8, 1) }

@@ -1,0 +1,58 @@
+// Run the same gates from both hosts. Paths refer to the checkout already
+// selected by the launcher. Each argument goes directly to the executable.
+fn check(command: List[String]) {
+    let status = run_process(command)
+    if status != 0 {
+        let description = command.join(" ")
+        print(f"Test failed with status {status}. Run {description} to repeat it.")
+        quit(1)
+    }
+    0
+}
+
+fn main() {
+    let mac = match arg(0) {
+        Ok(name) => name == "macos-arm64"
+        Err(_) => { quit(2); false }
+    }
+    check(["./tests-native/hooks"])
+    check(["./tests-native/targets"])
+    check(["./tools/test-incremental", "./bin/tachyon"])
+    if not mac { check(["./tools/test-x86"]) }
+    check(["./tests-native/run"])
+    if mac { print("Apple signature checks passed for the compiler, examples and linker samples.") }
+    for group in ["owners", "collections", "backend", "differential", "projects", "files", "orders", "dev"] {
+        check([f"./tests-native/{group}"])
+    }
+    for mode in ["--dev", "--production"] {
+        check(["./bin/tachyon", "test", "tools/dev-tools.ty", mode])
+        check(["./bin/tachyon", "run", "tests-native/process.ty", mode])
+    }
+    check(["./tests-native/hosts"])
+    check(["./examples/mobile/check"])
+    check(["./tests-native/inference"])
+    for mode in ["--dev", "--production"] {
+        check(["./bin/tachyon", "test", "tools/evidence.ty", mode])
+    }
+    check(["./tests-native/stability"])
+    check(["./tools/upgrade-check", "."])
+    check(["./experimental/tasks/test"])
+    for mode in ["--dev", "--production"] {
+        check(["./bin/tachyon", "test", "experimental/actors", mode])
+    }
+    check(["./bin/tachyon", "run", "experimental/actors", "--production", "--", "compact"])
+    check(["./tests-native/soak-mac"])
+    check(["./tests-native/soak"])
+    print("Actor and worker integration passed.")
+    check(["./experimental/data/test"])
+    check(["./experimental/proofs/test"])
+    for mode in ["--dev", "--production"] {
+        check(["./bin/tachyon", "test", "experimental/proofs/self", mode])
+        check(["./bin/tachyon", "run", "experimental/proofs/self", mode, "--", "compiler"])
+    }
+    for group in ["distributed", "training", "live", "accelerators"] {
+        check([f"./experimental/{group}/test"])
+    }
+    check(["./tests-native/package"])
+    quit(0)
+}

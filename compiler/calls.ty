@@ -29,7 +29,21 @@ fn systemcall(id, args, at) {
 }
 
 fn builtin(id, args, hint, at) {
-    if isname(id,"input") {
+    if isname(id,"run_process") or isname(id,"time_process") {
+        if not worker_host() { fail("Run processes on a macOS or Linux target.") }
+        seq_check(args,1)
+        need(typ(args),type2(20,3,0))
+        require_runtime(46)
+        require_runtime(47)
+        if isname(id,"time_process") {
+            require_runtime(48)
+            native("rt_time_process",args,1,0)
+        } else { native("rt_run_process",args,1,0) }
+    } else if isname(id,"workspace_size") {
+        require_runtime(29)
+        seq_check(args,0)
+        native("rt_workspace_size",args,1,0)
+    } else if isname(id,"input") {
         inputvalue(3,args,false)
     } else if isname(id,"read_input") {
         inputvalue(3,args,true)
@@ -52,6 +66,7 @@ fn builtin(id, args, hint, at) {
         if n == 0 { n = tensorcall(id,args) }
         if n == 0 { n = collectioncall(id,args,hint) }
         if n == 0 { n = file_call(id,args) }
+        if n == 0 { n = worker_call(id,args) }
         if n == 0 { n = systemcall(id,args,at) }
         n
     }

@@ -217,13 +217,51 @@ fn seconds(text: String) -> Int {
     x*factor
 }
 
-fn soak(line: String, review: String, manifest: String) -> Bool {
+fn report_fields(line: String) -> Map[String, String] {
+    let invalid: Map[String, String] = {}
     var fields: Map[String,String] = {}
     for word in line.split(" ") {
         let pair = word.split("=")
-        if pair.len() != 2 or fields.contains(pair.first()) { return false }
+        if pair.len() != 2 or not identifier(pair.first()) or pair.last() == "" or fields.contains(pair.first()) { return invalid }
         fields = fields.put(pair.first(),pair.last())
     }
+    fields
+}
+
+// A test run must have exactly one history row from the same session.
+// Check decimal milliseconds at their written precision. A checkpoint
+// may precede the final reply, fault injection or stress completion.
+fn minute(line: String, history: List[String]) -> Bool {
+    let f = report_fields(line)
+    if f.get_or("tachyon_soak","") != "1" or f.get_or("status","") != "passed" or f.contains("reason") or
+        seconds(f.get_or("duration","")) != 60 or f.get_or("minutes_saved","") != "1" or
+        f.get_or("lost","") != "0" or f.get_or("pending","") != "0" or
+        f.get_or("faults","") != "7" or f.get_or("stress_rounds","") != "1" { return false }
+    let replies = unsigned(f.get_or("replies",""))
+    if replies <= 0 or replies != unsigned(f.get_or("accepted","")) { return false }
+    if history.len() != 2 or history.first() != "started_unix\tupdated_unix\tseconds\treplies\tfaults\tp99_us_at_most\trss_kib\tstress_rounds" {
+        return false
+    }
+    let row = history.last().split("\t")
+    if row.len() != 8 or row.first() != f.get_or("started_unix","") { return false }
+    let start = unsigned(row.first())
+    let stamp = unsigned(row.at(1))
+    if start <= 0 or stamp < start or stamp > unsigned(f.get_or("updated_unix","")) { return false }
+    let final = f.get_or("seconds","")
+    for time in [row.at(2), final] {
+        let parts = time.split(".")
+        if parts.len() != 2 or unsigned(parts.first()) < 60 or textlen(parts.last()) != 3 or not digits(parts.last()) {
+            return false
+        }
+    }
+    let count = unsigned(row.at(3))
+    let failed = unsigned(row.at(4))
+    decimal_le(row.at(2), final) and count > 0 and count <= replies and failed >= 0 and failed <= 7 and
+        unsigned(row.at(5)) > 0 and unsigned(row.at(6)) > 0 and (row.last() == "0" or row.last() == "1")
+}
+
+fn soak(line: String, review: String, manifest: String) -> Bool {
+    let fields = report_fields(line)
     let target = unsigned(review)
     if target < 86400 or textbyte(review,0) == 48 or fields.get_or("tachyon_soak","") != "1" or
         fields.get_or("status","") != "passed" or fields.contains("reason") or
@@ -257,8 +295,32 @@ fn soak(line: String, review: String, manifest: String) -> Bool {
         v.at("stress_rounds") >= (target-1)/3600+1 and v.at("faults") == faults
 }
 
+fn revision_ok(hash: String) -> Bool {
+    if textlen(hash) != 40 { return false }
+    for i in 0 until 40 {
+        let c = textbyte(hash, i)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) { return false }
+    }
+    true
+}
+
+fn last_argument(index: Int) -> Bool {
+    match arg(index) {
+        Ok(_) => false
+        Err(reason) => reason == "argument"
+    }
+}
+
 fn verify() -> Result[Bool, String] {
     let action = arg(0)?
+    if action == "minute" {
+        let status = arg(1)?
+        if not last_argument(2) { return Err("Pass just the status filename.") }
+        let record = records(status, 1)?
+        let history = records(concat(status, ".minutes"), 2)?
+        if not minute(record.first(), history) { return Err("Incomplete minute or mismatched checkpoint.") }
+        return Ok(true)
+    }
     let revision = arg(1)?
     let path = arg(2)?
     if action == "soak" {
@@ -266,6 +328,20 @@ fn verify() -> Result[Bool, String] {
         let first = read_line(manifest)?
         let record = records(path,1)?
         return Ok(soak(record.first(),revision,first))
+    }
+    if action == "release" or action == "review" or action == "pilot" or action == "signoff" {
+        if not revision_ok(revision) { return Err("Use the full lowercase commit ID.") }
+        let end = if action == "release" { 4 } else { 3 }
+        if not last_argument(end) { return Err("Unexpected argument.") }
+    }
+    if action == "release" {
+        if not pilot(records(path, 7)?, revision) {
+            return Err("Pilot results are missing, stale, below threshold or need a retest.")
+        }
+        if not signoff(records(arg(3)?, 24)?, revision) {
+            return Err("Supply evidence for A01 to C09 and the published limits for this revision.")
+        }
+        return Ok(true)
     }
     if action == "pilot" { return Ok(pilot(records(path, 7)?, revision)) }
     if action == "signoff" { return Ok(signoff(records(path, 24)?, revision)) }
@@ -286,9 +362,15 @@ fn verify() -> Result[Bool, String] {
 fn main() {
     match verify() {
         Ok(valid) => { if valid { quit(0) } }
-        Err(_) => quit(1)
+        Err(problem) => { print(problem); quit(1) }
     }
     quit(1)
+}
+
+test "release revisions require an exact hash" {
+    assert revision_ok("0123456789abcdef0123456789abcdef01234567")
+    assert not revision_ok("0123456789abcdef0123456789abcdef0123456g")
+    assert not revision_ok("0123456789abcdef0123456789abcdef0123456")
 }
 
 test "decimal comparisons preserve precision" {
@@ -298,4 +380,27 @@ test "decimal comparisons preserve precision" {
     assert not decimal_le("3.00000000000000000001", "3.0")
     assert not decimal_le("0.0", "0")
     assert not decimal_le("1.1.2", "1.2")
+}
+
+test "a one-minute checkpoint belongs to its complete run" {
+    let header = "started_unix\tupdated_unix\tseconds\treplies\tfaults\tp99_us_at_most\trss_kib\tstress_rounds"
+    let row = "100\t160\t60.000\t99\t6\t10\t42\t0"
+    let prefix = "tachyon_soak=1 duration=1m started_unix=100 updated_unix=160 status=passed lost=0 pending=0 faults=7 stress_rounds=1 minutes_saved=1 "
+    let record = concat(prefix, "seconds=60.002 accepted=100 replies=100")
+    assert minute(record, [header, row])
+    assert minute(record, [header, "100\t160\t60.002\t100\t7\t10\t42\t1"])
+    assert not minute(record, [header, row, row])
+    assert not minute(record, ["unrelated", row])
+    assert not minute(record, [header, "100\t160\t60.000"])
+    for bad in ["99\t160\t60.000\t99\t6\t10\t42\t0", "100\t161\t60.000\t99\t6\t10\t42\t0",
+        "100\t160\t59.999\t99\t6\t10\t42\t0", "100\t160\t60.003\t99\t6\t10\t42\t0",
+        "100\t160\t60.000\t101\t6\t10\t42\t0", "100\t160\t60.000\t0\t6\t10\t42\t0",
+        "100\t160\t60.000\t99\t8\t10\t42\t0", "100\t160\t60.000\t99\t6\t10\t42\t2"] {
+        assert not minute(record, [header, bad])
+    }
+    for bad in ["seconds=60.000 accepted=1 replies=100", "seconds=60.000 replies=100",
+        "seconds=60.000 accepted=100 replies=100 reason=TERM", "seconds=60.000 accepted=100 replies=100 lost=0",
+        "seconds=60.0x0 accepted=100 replies=100", "seconds=60.000 accepted=100 replies=9223372036854775808"] {
+        assert not minute(concat(prefix,bad), [header,row])
+    }
 }

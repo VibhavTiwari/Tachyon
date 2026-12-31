@@ -68,7 +68,7 @@ The allocator reuses small blocks and returns large allocations to the operating
 
 Run `./tools/bench-workers` to compare one and four workers and to time a nested arithmetic loop. The [Vulcan measurements](vulcan.md) include the current limits and test workloads.
 
-Run `./tools/bench-mac > timings.csv` on Apple Silicon or `./tools/bench > timings.csv` on x86-64 Linux. Linux needs GNU time or zsh for this optional benchmark. Use the same host, power settings and background workload when comparing revisions.
+Run `./tools/bench > timings.csv` on Apple Silicon or x86-64 Linux. Linux needs GNU time or zsh for this optional benchmark. Use the same host, power settings and background workload when comparing revisions.
 
 Each row covers 30 timed launches. The median is the mean of samples 15 and 16 in sorted order. The 95th percentile is sample 29. Peak memory is the largest resident high-water mark the OS reports for any single run. A short, small process can fall below the timer's reporting precision. The benchmark marks that measurement separately.
 
