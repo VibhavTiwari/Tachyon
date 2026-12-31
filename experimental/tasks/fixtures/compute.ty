@@ -1,0 +1,23 @@
+// No explicit yield in the computation. A checkpoint also fires for
+// self tail calls and collection iteration.
+fn recurse(n: Int, acc: Int) -> Int {
+    if n == 0 { acc } else { recurse(n-1,acc+1) }
+}
+
+fn work(n: Int) -> Int {
+    if n == -1 { while true { 0 } }
+    if n < 0 { return recurse(-n,0) }
+    var done = 0
+    for i in 0 until n/2 { done = done+1 }
+    while done < n { done = done+1 }
+    done
+}
+
+fn main() {
+    let amount = input[Int]()
+    let limit = input[Int]()
+    worker_quantum(limit)
+    let answer = work(amount)
+    worker_quantum(0)
+    answer
+}

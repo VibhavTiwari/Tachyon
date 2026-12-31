@@ -1,0 +1,118 @@
+module incremental
+from io import argument
+from io import block
+from io import command
+from io import compare
+from io import empty
+from io import ensure
+from io import exact
+from io import extend
+from io import find_text
+from io import invoke
+from io import lines
+from io import load
+from io import put
+from io import append_file
+from io import same
+from io import save
+
+fn code(expression: String) {
+    let scale = f"fn scale(x) {{ var value = x; {expression} }}\n"
+    let banner = "fn banner() {\n    let pair = (\"answer\", [2, 3])\n    print(pair[0])\n    pair[1].sum()\n}\n"
+    save("test program.ty", join_text([scale, banner, "fn main() { scale(banner()) }\n"]))
+}
+
+fn clean(compiler: List[String]) {
+    invoke(extend(compiler, ["--production", "-o", "clean"]))
+}
+
+fn edited(compiler: List[String], label: String, parallel: Bool, fragment: String) {
+    var args = extend(compiler, ["--stats", "--production", "--incremental", "-o", "result"])
+    if parallel { args = extend(args, ["--jobs", "3"]) }
+    command(args, "-", "", label)
+    compare("result", "clean")
+    if fragment != "" { find_text(label, fragment) }
+    0
+}
+
+// A cache replay with an equally long source must never serve stale code.
+// Growing a function also moves callers, string references and field tables.
+fn edits(compiler: List[String], cache: String) {
+    code("value * 2")
+    clean(compiler)
+    edited(compiler, "cold", false, "0 functions loaded")
+    edited(compiler, "warm", false, "identical compiler input")
+    command(["/bin/ls", "-1", cache], "-", "entries", "")
+    var names: List[String] = []
+    for entry in lines("entries") {
+        if entry.split(".").last() == "cache" { names = names.push(entry) }
+    }
+    ensure(names.len() == 1, "Expected one cache snapshot.")
+    let path = f"{cache}/{names.first()}"
+    ensure(path_kind(path) == 1, "Expected a regular cache file.")
+    invoke(["/bin/cp", path, "old.cache"])
+    invoke(["/bin/cp", "result", "old.output"])
+    code("value * 4")
+    clean(compiler)
+    edited(compiler, "change", false, "")
+    ensure(not same("old.output", "result"), "The edited function still runs old code.")
+    invoke(["/bin/cp", "old.cache", path])
+    edited(compiler, "replay", false, "2 functions loaded")
+    code("value * 2 + 3")
+    clean(compiler)
+    edited(compiler, "grow", false, "2 functions loaded")
+    code("value * 2 + 1000000000")
+    clean(compiler)
+    edited(compiler, "parallel", true, "3 functions loaded")
+    edited(compiler, "reuse", true, "identical compiler input")
+    path
+}
+
+fn damage(compiler: List[String], path: String) {
+    for length in [0, 20, 76, 150] {
+        ensure(load(path, 0, length) == length, "Incomplete snapshot before truncation.")
+        block(path, 0, length)
+        edited(compiler, f"cut-{length}", false, "0 functions loaded")
+    }
+    let end = append_file(path, 0)
+    block(path, 0, put(end, "damaged"))
+    edited(compiler, "extra", false, "0 functions loaded")
+    code("x + missing")
+    let bad = extend(compiler, ["--production", "--stats", "--jobs", "3", "-o", "result"])
+    ensure(run_files(bad, "-", "", "error") != 0, "Accepted an invalid edit.")
+    find_text("error", "missing")
+    compare("clean", "result")
+    code("value * 2 + 1000000000")
+    edited(compiler, "recover", false, "identical compiler input")
+}
+
+pub fn incremental(root: String, dir: String) {
+    let driver = if argument(3) == "" { f"{root}/bin/tachyon" } else { argument(3) }
+    let compiler = ["/usr/bin/env", f"HOME={dir}/home", driver, f"{dir}/test program.ty"]
+    let cache = "home/.tachyon-cache"
+    let path = edits(compiler, cache)
+    damage(compiler, path)
+    for target in ["macos-arm64", "linux-x86_64"] {
+        let args = extend(compiler, ["--dev", "--target", target])
+        invoke(extend(args, ["-o", "clean"]))
+        invoke(extend(args, ["--jobs", "3", "-o", "result"]))
+        compare("clean", "result")
+    }
+    // The caller's text and the callee's signature stay fixed across edits.
+    for delta in 1 to 2 {
+        save("test program.ty", f"fn price(x) {{ x * 3 + {delta} }}\nfn main() {{ price(7) }}\n")
+        clean(compiler)
+        edited(compiler, f"inline-{delta}", false, "")
+        command(["./result"], "-", f"answer-{delta}", "")
+        exact(f"answer-{delta}", f"{21+delta}\n")
+    }
+    invoke(["/bin/mv", cache, "private"])
+    ensure(make_directory("shared"), "Cannot make a private symlink target.")
+    invoke(["/bin/ln", "-s", f"{dir}/shared", cache])
+    clean(compiler)
+    edited(compiler, "unsafe", false, "")
+    command(["/bin/ls", "-A", "shared"], "-", "contents", "")
+    ensure(empty("contents"), "Followed a cache symlink.")
+    print("Incremental builds, parallel lowering and cache invalidation passed.")
+    0
+}

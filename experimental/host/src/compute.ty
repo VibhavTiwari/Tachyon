@@ -1,0 +1,150 @@
+module compute
+from io import home
+from io import tool
+from io import base
+from io import ok
+from io import limit
+from io import lines
+from io import contents
+from io import same
+from io import call
+from io import exec_input
+from io import record
+from io import expect
+from io import has
+from io import equal
+from io import test_host
+from io import reject
+from io import project
+from io import points
+
+fn reference(w: String) -> Result[Int,String] {
+    let p = f"{w}/reference"
+    project(p)?
+    ok(["/bin/cp",concat(base("accelerators"),"/cpu.ty"),f"{p}/src/main.ty"])?
+    ok(["/bin/cp",concat(base("data"),"/src/dense.ty"),f"{p}/src/dense.ty"])?
+    ok([tool(),concat(base("accelerators"),"/request.ty"),"--production","-o",f"{w}/request"])
+}
+
+fn matrix(w: String, op: String, input_file: String) -> Result[String,String] {
+    let wire = f"{w}/wire"
+    let out = f"{w}/numbers"
+    match call([f"{w}/request",op],input_file,wire) {
+        Ok(_) => 0
+        Err(_) => { return Err("Check the matrix fields, dimensions and decimal cells.") }
+    }
+    call([f"{w}/cpu"],wire,out)?
+    let fields = lines(wire)?
+    var rows = limit(fields.at(1),64)?
+    let inner = limit(fields.at(2),64)?
+    var cols = inner
+    if op == "matmul" { cols = limit(fields.at(3+rows*inner),64)? }
+    if op == "transpose" { cols = rows; rows = inner }
+    let numbers = lines(out)?
+    expect(numbers.len() == rows*cols,"Incomplete matrix output.")?
+    var values: List[String] = []
+    for n in numbers {
+        let end = textlen(n)
+        if end >= 2 and text_slice(n,end-2,end) == ".0" {
+            values = values.push(text_slice(n,0,end-2))
+        } else { values = values.push(n) }
+    }
+    Ok(f"\"shape\":[{rows},{cols}],\"values\":[{values.join(",")}]")
+}
+
+fn publish(op: String, target: String, result: String) {
+    let reason = if target=="cpu" { "null" } else { "\"Device execution unsupported in this build\"" }
+    print(f"{{\"op\":\"{op}\",\"requested\":\"{target}\",\"executed\":\"cpu\",\"reason\":{reason},{result}}}")
+    0
+}
+
+fn compute(w: String, target: String, op: String, fallback: Bool) -> Result[Int,String] {
+    if fallback and op == "check" { return Err("Acceptance checks forbid fallback.") }
+    if target != "cpu" {
+        if target != "metal" and target != "nvidia" { return Err("Choose cpu, metal or nvidia.") }
+        if not fallback { return Err("Device execution unsupported in this build.") }
+    }
+    reference(w)?
+    ok([tool(),f"{w}/reference","--production","-o",f"{w}/cpu"])?
+    if op == "check" {
+        let path = f"{w}/check"
+        write_scratch(path,"{\"rows\":2,\"inner\":3,\"cols\":2,\"a\":[1,2,3,4,5,6],\"b\":[1,2,3,4,5,6]}\n")?
+        publish("matmul",target,matrix(w,"matmul",path)?)
+        write_scratch(path,"{\"rows\":1,\"inner\":5,\"a\":[-2,0,0.25,1,2]}\n")?
+        publish("relu",target,matrix(w,"relu",path)?)
+    }
+    if op == "check" or op == "train" {
+        let report = exec_input(w,[f"{w}/cpu"],concat("report\n",points()?))?
+        publish("train",target,report.split("\n").join(""))
+    } else {
+        if op != "matmul" and op != "relu" and op != "transpose" { return Err("Choose check, train, matmul, relu or transpose.") }
+        publish(op,target,matrix(w,op,"")?)
+    }
+    Ok(0)
+}
+
+fn accelerator_test(w: String) -> Result[Int,String] {
+    reference(w)?
+    let data = points()?
+    let input_file = f"{w}/input"
+    for mode in ["dev","production"] {
+        let cpu = f"{w}/cpu"
+        ok([tool(),f"{w}/reference",f"--{mode}","-o",cpu])?
+        let trained = exec_input(w,[cpu],concat("train\n1048576\n",data))?
+        let rows = trained.split("\n")
+        expect(rows.len()==64,"Expected 63 training values.")?
+        equal(rows.slice(60,64).join("\n"),"8\n4096\n960\n")?
+        write_scratch(f"{w}/train-{mode}",trained)?
+        let retry = exec_input(w,[cpu],concat("train\n4096\n",data))?
+        equal(rows.slice(0,60).join("\n"),retry.split("\n").slice(0,60).join("\n"))?
+        equal(exec_input(w,[cpu],"matmul\n2\n2\n1000\n2000\n3000\n4000\n1\n500\n-500\n")?,"-0.5\n-0.5\n")?
+        equal(exec_input(w,[cpu],"relu\n1\n3\n-1000\n500\n2000\n")?,"0.0\n0.5\n2.0\n")?
+        for invalid in ["matmul\n65\n","train\n0\n"] {
+            write_scratch(input_file,invalid)?
+            reject(w,[cpu],input_file)?
+        }
+    }
+    same(f"{w}/train-dev",f"{w}/train-production")?
+    print("Both native modes agreed on packed matrix operations and 960 updates after eight overflow retries.")
+    let host = test_host(w)?
+    let check = record(w,[host,home(),"accelerators","run","cpu","check"],"-",0)?
+    for item in ["\"values\":[22,28,49,64]","\"values\":[0,0,0.25,1,2]","\"updates\":960"] {
+        expect(has(check,item),f"Missing {item}.")?
+    }
+    write_scratch(input_file,"{\"rows\":2,\"inner\":2,\"a\":[1,2,3,4]}\n")?
+    for target in ["metal","nvidia"] {
+        let cmd = [host,home(),"accelerators","run",target,"transpose"]
+        reject(w,cmd,input_file)?
+        expect(has(contents(f"{w}/err")?,"unsupported"),"Expected unsupported device.")?
+        let fallback = record(w,cmd.push("--allow-cpu"),input_file,0)?
+        for item in ["\"executed\":\"cpu\"","\"values\":[1,3,2,4]","unsupported"] {
+            expect(has(fallback,item),f"Missing {item}.")?
+        }
+        reject(w,[host,home(),"accelerators","run",target,"check","--allow-cpu"],"-")?
+        expect(has(contents(f"{w}/err")?,"forbid fallback"),"Acceptance used fallback.")?
+    }
+    let relu = [host,home(),"accelerators","run","cpu","relu"]
+    for invalid in ["{\"rows\":65,\"inner\":1,\"a\":[1]}","{\"rows\":1,\"inner\":1,\"a\":[1e400]}","{\"rows\":1,\"inner\":1,\"a\":[1.0001]}","{\"rows\":1,\"inner\":2,\"a\":[1]}","{\"rows\":1,\"inner\":1,\"a\":[3],\"unknown\":0}","{\"rows\":1,\"rows\":1,\"inner\":1,\"a\":[3]}","{\"rows\":1,\"inner\":1,\"a\":[0.1,]}","{\"rows\":1,\"inner\":1,\"a\":[03]}"] {
+        write_scratch(input_file,concat(invalid,"\n"))?
+        equal(reject(w,relu,input_file)?,"")?
+    }
+    write_scratch(input_file,"{\"a\":[-0.001,1.000e0],\"inner\":2,\"rows\":1}\n")?
+    expect(has(record(w,relu,input_file,0)?,"\"values\":[0,1]"),"Valid relu request failed.")?
+    for i in 0 until 131073 { setbyte(i,32) }
+    write_scratch_block(input_file,0,131073)?
+    equal(reject(w,relu,input_file)?,"")?
+    print("Native model metrics, adapter validation and explicit fallback passed. No GPU was selected.")
+    Ok(0)
+}
+
+pub fn accelerators(w: String,a: List[String]) -> Result[Int,String] {
+    if a.first() == "test" {
+        if a.len() == 1 { return accelerator_test(w) }
+        if a.len() == 2 and a.last() == "--metal" { return compute(w,"metal","check",false) }
+        if a.len() == 2 and a.last() == "--nvidia" { return compute(w,"nvidia","check",false) }
+        return Ok(2)
+    }
+    if a.first()!="run" or a.len()<3 or a.len()>4 { return Err("Choose a backend and an operation.") }
+    if a.len()==4 and a.last()!="--allow-cpu" { return Err("Unknown fallback option.") }
+    compute(w,a.at(1),a.at(2),a.len()==4)
+}

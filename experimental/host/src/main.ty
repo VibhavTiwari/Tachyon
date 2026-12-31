@@ -1,0 +1,56 @@
+module main
+from io import home
+from io import tool
+from io import note
+from io import absolute
+from proof import proofs
+from compute import accelerators
+from data import data_command
+from columns import distributed
+from train import training
+
+// Keep the live and previous weights in memory. Only an approved candidate
+// replaces either value. A rollback discards the failing candidate.
+type Service {
+    live: String, weights: String, prior: String, backup: String,
+    newest: String, monitor: String
+}
+
+fn dispatch(group: String, w: String, a: List[String]) -> Result[Int,String] {
+    if a.len() == 0 { return Err("Supply a command.") }
+    if group == "accelerators" { return accelerators(w,a) }
+    if group == "proofs" { return proofs(w,a) }
+    if group == "distributed" { return distributed(w,a) }
+    if group == "data" { return data_command(w,a) }
+    if group == "training" { return training(w,a) }
+    Err("Unknown experiment.")
+}
+
+fn main() {
+    workspace(16385)
+    let root = home()
+    if textbyte(root,0) != 47 or path_kind(tool()) != 1 { note("Supply the absolute checkout path."); quit(2) }
+    let group = match arg(1) { Ok(s) => s, Err(_) => "" }
+    var a: List[String] = []
+    for i in 2 to 128 {
+        match arg(i) {
+            Ok(s) => { a = a.push(s) }
+            Err(reason) => { if reason != "argument" { quit(1) }; break }
+        }
+    }
+    let temp = match get_env("TMPDIR") { Ok(s) => s, Err(_) => "" }
+    var parent = if textbyte(temp,0)==47 { temp } else { "/tmp" }
+    if group == "proofs" and a.len() >= 3 and a.first() == "prove" {
+        let output = match absolute(a.at(2)) { Ok(s) => s, Err(_) => { note("Choose a new proof path."); quit(1); "" } }
+        let parts = output.split("/")
+        parent = if parts.len() == 1 { "." } else { parts.pop().join("/") }
+    }
+    let w = f"{parent}/.tachyon-experiment-{process_id()}-{monotonic_us()}"
+    if not make_directory(w) { note("Could not create a private working directory."); quit(1) }
+    let answer = dispatch(group,w,a)
+    if run_process(["/bin/rm","-rf",w]) != 0 { note("Could not remove temporary files."); quit(1) }
+    match answer {
+        Ok(code) => quit(code)
+        Err(problem) => { note(problem); quit(1) }
+    }
+}

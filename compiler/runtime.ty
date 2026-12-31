@@ -2,7 +2,7 @@
 // Registers x23 and x26 hold the bounds and base of a checked word workspace.
 // x27 and x28 hold the heap metadata and the stack limit.
 
-fn runtime_frame_size() { if mem(157) > 2 {752} else if mem(157) == 2 {720} else if mem(157) != 0 {560} else if mem(156) != 0 {528} else if mem(34) != 0 {208} else if mem(41) == 1 {176} else {160} }
+fn runtime_frame_size() { if mem(157) > 15 {1280} else if mem(157) > 7 {1264} else if mem(157) > 2 {752} else if mem(157) == 2 {720} else if mem(157) != 0 {560} else if mem(156) != 0 {528} else if mem(34) != 0 {208} else if mem(41) == 1 {176} else {160} }
 
 fn runtime_base_0() {
 
@@ -24,6 +24,9 @@ fn runtime_base_0() {
     if mem(157) != 0 { process_environment() }
     if mem(34) != 0 { file_startup() }
     if mem(156) != 0 { worker_startup() }
+    if band(mem(157),2) != 0 { r_str(31,27,592) }
+    if mem(157) > 7 { for i in 94 until 158 { r_str(31,27,i*8) } }
+    if mem(157) > 15 { r_str(31,27,1264); r_str(31,27,1272) }
     if mem(41) == 1 {
         r_str(31, 27, 160)
         r_str(31, 27, 168)
@@ -2495,6 +2498,8 @@ fn runtime() {
     if band(groups,524288) != 0 { poke(157,1) }
     if band(groups,1048576) != 0 { poke(157,2) }
     if band(groups,2097152) != 0 { poke(157,mem(157)+4) }
+    if band(groups,2147483648) != 0 { poke(157,mem(157)+8) }
+    if band(groups,34359738368) != 0 { poke(157,mem(157)+16) }
     if band(groups,262144) != 0 and worker_host() { poke(156,1) }
     if band(groups,16777216) != 0 { poke(39,2) }
     if band(groups,67108864) != 0 { poke(39,mem(39)+4) }
@@ -2546,7 +2551,9 @@ fn runtime() {
         if mem(38) == 0 and mem(39) == 0 { file_path() }
     }
     if mem(157) > 2 { process_redirect() }
+    if mem(157) > 7 { channel_runtime() }
     if band(groups,33554432) != 0 { file_metadata() }
+    host_info(groups)
     if band(groups,4194304) != 0 { read_file_block() }
     if band(groups,8388608) != 0 { runtime_grow_push() }
     if band(groups,65536) != 0 { runtime_sort() }

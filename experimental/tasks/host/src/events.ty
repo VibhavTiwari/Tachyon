@@ -1,0 +1,171 @@
+module events
+from digest import checksum
+from digest import copy_range
+from wire import number
+from wire import check
+from wire import header_line
+from wire import close
+
+// The index uses linear probing at a maximum load of 39 percent.
+// Rows retain the original result, so a retry never applies a delta twice.
+pub fn count() -> Int { mem(6000) }
+pub fn state() -> Int { mem(6001) }
+pub fn uncertain() -> Bool { mem(6002) != 0 }
+pub fn row(n: Int) -> Int { 600000+3*n }
+
+fn key(id: Int) -> Int {
+    var p = id%262144
+    while mem(300000+p) != 0 and mem(mem(300000+p)) != id { p = (p+1)%262144 }
+    300000+p
+}
+
+pub fn find_id(id: Int) -> Int { mem(key(id)) }
+
+pub fn checked(n: Int) -> Result[Int,String] {
+    if n < -1000000000 or n > 1000000000 { return Err("Use a signed counter in the allowed range.") }
+    Ok(n)
+}
+
+fn remember(digest: String) -> Int {
+    for i in 0 until 64 { setbyte(56000+i,textbyte(digest,i)) }
+    0
+}
+
+pub fn current_hash() -> String {
+    let alphabet = "0123456789abcdef"
+    var bytes: List[String] = []
+    for i in 0 until 64 {
+        let c = octet(56000+i)
+        let n = if c < 58 {c-48} else {c-87}
+        bytes = bytes.push(text_slice(alphabet,n,n+1))
+    }
+    join_text(bytes)
+}
+
+fn seal(prefix: String) -> String { concat(prefix,concat(" ",checksum(prefix))) }
+
+fn marker() -> String {
+    let n = count()
+    let total = state()
+    let digest = current_hash()
+    seal(f"{n} {total} {digest}")
+}
+
+fn event(id: Int, delta: Int) -> Result[String,String] {
+    if id < 1 or id > 999999999 or count() >= 100000 or find_id(id) != 0 { return Err("Invalid event ID or capacity.") }
+    checked(delta)?
+    let n = count()+1
+    let total = checked(state()+delta)?
+    let digest = current_hash()
+    Ok(seal(f"{n} {id} {delta} {total} {digest}"))
+}
+
+fn accept(line: String, apply: Bool) -> Result[Int,String] {
+    let fields = line.split(" ")
+    if fields.len() != 6 { return Err("Corrupt event.") }
+    let id = number(fields.at(1))?
+    let delta = number(fields.at(2))?
+    if event(id,delta)? != line { return Err("Corrupt event.") }
+    if apply {
+        let p = row(count()+1)
+        poke(key(id),p)
+        poke(p,id)
+        poke(p+1,delta)
+        poke(p+2,state()+delta)
+        poke(6000,count()+1)
+        poke(6001,mem(p+2))
+        remember(fields.at(5))
+        for i in 0 until 64 { setbyte(34000000+64*count()+i,octet(56000+i)) }
+    }
+    Ok(0)
+}
+
+fn atomic(dir: String, file: String, data: String) -> Result[Int,String] {
+    write_file(f"{dir}/{file}",data)?
+    check(lane_sync_directory(dir) == 0,"Cannot sync state directory.")
+}
+
+pub fn snapshot(dir: String) -> Result[Int,String] {
+    atomic(dir,"snapshot",concat(marker(),"\n"))
+}
+
+fn meta(file: String, absent: String) -> Result[String,String] {
+    if path_kind(file) == 0 { return Ok(absent) }
+    let size = lane_size(file)
+    if size == 0 and absent == "" { return Ok("") }
+    check(size > 0 and size <= 256,"Bad metadata length.")?
+    let text = header_line(file)?
+    check(textlen(text)+1 == size,"Invalid metadata framing.")?
+    Ok(text)
+}
+
+pub fn unlock() -> Int { close(30) }
+
+pub fn recover(dir: String) -> Result[Int,String] {
+    check(band(lane_directory(dir),63) == 0,"Use a private state directory.")?
+    check(lane_lock(30,f"{dir}/lock") == 0,"State directory is in use.")?
+    for i in 0 until 262144 { poke(300000+i,0) }
+    for i in 6000 until 7000 { poke(i,0) }
+    remember("0000000000000000000000000000000000000000000000000000000000000000")
+    let file = f"{dir}/log"
+    if path_kind(file) == 0 { atomic(dir,"log","")? }
+    let size = lane_size(file)
+    check(size >= 0 and size <= 25600000,"Unexpected log size.")?
+    let pending = meta(f"{dir}/pending","")?
+    let head = meta(f"{dir}/head",marker())?
+    let saved = meta(f"{dir}/snapshot","")?
+    var matched = saved == "" or saved == marker()
+    let log = open_file(file)?
+    var bytes = 0
+    var previous = ""
+    var last = ""
+    while bytes < size {
+        let data = read_line(log)?
+        let n = textlen(data)
+        if n >= 256 { return Err("Overlong log entry.") }
+        if bytes+n == size {
+            // Only a verified prefix of the pending row is disposable.
+            accept(pending,false)?
+            check(n < textlen(pending)+1 and text_slice(pending,0,n) == data,"Damaged event tail.")?
+            check(copy_range(file,8388608,25600000)? == size,"Event log changed.")?
+            write_block(file,8388608,bytes)?
+            check(lane_sync_directory(dir) == 0,"Failed to restore tail.")?
+            break
+        }
+        previous = marker()
+        accept(data,true)?
+        last = data
+        bytes = bytes+n+1
+        if not matched and saved == marker() { matched = true }
+    }
+    check(matched,"Snapshot does not match the log.")?
+    if head != marker() {
+        check(previous == head and pending != "" and pending == last,"Missing or altered committed records.")?
+        atomic(dir,"head",concat(marker(),"\n"))?
+    }
+    if pending != "" {
+        if pending != last { accept(pending,false)? }
+        atomic(dir,"pending","")?
+    }
+    Ok(count())
+}
+
+pub fn commit(dir: String, id: Int, delta: Int, interrupt: Bool) -> Result[Int,String] {
+    if uncertain() { return Err("Restart to recover the log.") }
+    let data = event(id,delta)?
+    poke(6002,1)
+    atomic(dir,"pending",concat(data,"\n"))?
+    let text = if interrupt {text_slice(data,0,textlen(data)/2)} else {concat(data,"\n")}
+    check(lane_append(f"{dir}/log",text) == 0,"Could not append event.")?
+    if interrupt {
+        // The test parent kills this process at this exact boundary.
+        print("synced")
+        lane_sleep(10000)
+        return Err("Writer was not interrupted.")
+    }
+    accept(data,true)?
+    atomic(dir,"head",concat(marker(),"\n"))?
+    atomic(dir,"pending","")?
+    poke(6002,0)
+    Ok(state())
+}

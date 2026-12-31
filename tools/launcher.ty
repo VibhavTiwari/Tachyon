@@ -1,0 +1,360 @@
+// Native command line. Compiler input, messages and output stay private
+// until compilation, validation and permission checks have succeeded.
+fn message(s: String) {
+    for i in 0 until textlen(s) { setbyte(i,textbyte(s,i)) }
+    setbyte(textlen(s),10)
+    warn(0,textlen(s)+1)
+}
+
+fn bytes(at: Int, s: String) -> Int {
+    let n = textlen(s)
+    for i in 0 until n { setbyte(at+i,textbyte(s,i)) }
+    at+n
+}
+
+fn copy_source(file: String, at: Int) -> Result[Int, String] {
+    if path_kind(file) != 1 { return Err(f"Expected a regular file at {file}.") }
+    let source = open_file(file)?
+    var cursor = at
+    while true {
+        let space = workspace_size()-cursor
+        if space <= 0 { return Err("This source exceeds the build driver's 64 MiB input budget.") }
+        let n = read_block(source,cursor,space)
+        if n < 0 { return Err(f"Could not read {file}.") }
+        if n == 0 { break }
+        cursor = cursor+n
+    }
+    Ok(cursor)
+}
+
+fn digest(path: String, record: String) -> Result[String,String] {
+    let mac = target_id() == 0
+    let command = if mac { ["/usr/bin/openssl","dgst","-sha256",path] }
+        else { ["/usr/bin/sha256sum",path] }
+    if run_files(command,"-",record,"") != 0 { return Err("Could not calculate the file digest.") }
+    let source = open_file(record)?
+    let row = read_line(source)?
+    if textlen(row) < 64 { return Err("Incomplete digest.") }
+    let start = if mac { textlen(row)-64 } else { 0 }
+    let hash = text_slice(row,start,start+64)
+    for i in 0 until 64 {
+        let c = textbyte(hash,i)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) { return Err("Invalid digest.") }
+    }
+    Ok(hash)
+}
+
+fn missing(i: Int) -> Bool {
+    match arg(i) {
+        Ok(_) => false
+        Err(reason) => reason == "argument"
+    }
+}
+
+fn argument(i: Int) -> String {
+    match arg(i) {
+        Ok(value) => value
+        Err(problem) => { if problem != "argument" { quit(2) }; "" }
+    }
+}
+
+
+fn usage() { print("Usage: tachyon SOURCE.ty [-o OUTPUT] [--target TARGET] [--dev | --production | --check]\n       tachyon run SOURCE.ty|PROJECT [--dev | --production] [-- ARGS...]\n       tachyon test PROJECT [--filter NAME] [--dev | --production]\n       tachyon test [--check]\n       tachyon bootstrap [--verify]\n       tachyon new | fmt | resolve | doc | publish | withdraw | history\n       tachyon lsp | explain | trace | debug | profile | native-check | native-call | edges\n       tachyon tasks PROJECT WORKER.ty [--dev | --production]\n       tachyon theorem GOAL PROOF\n       tachyon prove SOURCE NEW_PROOF [TIMEOUT_MS] | proof-check SOURCE PROOF\n       tachyon contracts SOURCE CALLER [--dev | --production] [--proof PROOF] -o OUTPUT\n       tachyon --list-targets\n       tachyon --permissions SOURCE.ty|PROJECT\n       choose --require-permissions, --stdio-only or --isolate\nBuild options: --stats, --incremental, --jobs N (1 to 16)") }
+
+fn forward(prefix: List[String], start: Int) -> Int {
+    var cmd = prefix
+    var i = start
+    while not missing(i) { cmd = cmd.push(argument(i)); i = i+1 }
+    run_process(cmd)
+}
+
+fn absolute(dir: String, path: String) -> String {
+    if textlen(path) > 0 and textbyte(path,0) == 47 { path } else { f"{dir}/{path}" }
+}
+
+fn parent(path: String) -> String {
+    let dir = path.split("/").pop().join("/")
+    if dir == "" { "/" } else { dir }
+}
+
+fn boot(root: String, host: String, verify: Bool) -> Result[Int,String] {
+    let base = cwd()?
+    let driver = f"{root}/bootstrap/native-{host}"
+    let record = open_file(f"{driver}.sha256")?
+    let pinned = read_line(record)?
+    let id = process_id()
+    let tick = monotonic_us()
+    let log = f"{root}/build/.digest-{id}-{tick}"
+    let actual = digest(driver,log)
+    if run_process(["/bin/rm","-f",log]) != 0 { return Err("Failed to clean digest.") }
+    if actual? != pinned { return Err("Native driver checksum mismatch.") }
+    if target_id() == 0 and run_process(["/usr/bin/codesign","--verify","--strict",driver]) != 0 {
+        return Err("Invalid Apple signature.")
+    }
+    if not change_directory(root) { return Err("Cannot enter compiler directory.") }
+    let cmd = if verify { [driver,"--verify"] } else { [driver] }
+    let status = run_process(cmd)
+    if not change_directory(base) { return Err("Cannot restore working directory.") }
+    if status != 0 { return Err("Bootstrap failed.") }
+    Ok(0)
+}
+
+fn stale(root: String, compiler: String) -> Result[Bool,String] {
+    if path_kind(compiler) != 1 or path_kind(f"{root}/build/modules") != 1 { return Ok(true) }
+    for name in ["compiler","bootstrap","bootstrap/driver.ty","bootstrap/compat.ty","bootstrap/tachyon-arm64",
+        "bootstrap/tachyon-linux-x86_64","bootstrap/native-linux-x86_64","bootstrap/native-macos-arm64",
+        "bootstrap/tachyon-arm64.sha256","bootstrap/tachyon-linux-x86_64.sha256",
+        "bootstrap/native-linux-x86_64.sha256","bootstrap/native-macos-arm64.sha256","tools/launcher.ty"] {
+        if newer_than(f"{root}/{name}",compiler) { return Ok(true) }
+    }
+    let list = open_file(f"{root}/build/modules")?
+    while true {
+        match read_line(list) {
+            Ok(name) => {
+                if newer_than(f"{root}/compiler/{name}",compiler) { return Ok(true) }
+            }
+            Err(problem) => { if problem != "eof" { return Err(problem) }; break }
+        }
+    }
+    Ok(false)
+}
+
+fn helper(root: String, name: String) -> Result[String,String] {
+    let src = f"{root}/tools/{name}.ty"
+    let app = f"{root}/build/{name}"
+    if path_kind(app) != 1 or newer_than(src,app) or newer_than(f"{root}/build/tachyon",app) {
+        if run_process([f"{root}/bin/tachyon",src,"--production","-o",app]) != 0 {
+            return Err(f"Cannot build {name}.")
+        }
+    }
+    Ok(app)
+}
+
+fn finish(root: String, tmp: String, source: String, project: String, filter: String,
+    out: String, prefix: String, jobs: String, run: Bool, start: Int, object: Bool) -> Result[Int,String] {
+    let cli = f"{root}/bin/tachyon"
+    let compiler = f"{root}/build/tachyon"
+    var path = source
+    if project != "" {
+        let load = helper(root,"project")?
+        path = f"{tmp}/frames"
+        let status = run_files([load,project,source,filter,out,tmp,cli],"-",path,"")
+        if status != 0 { return Ok(status) }
+    }
+    let input = f"{tmp}/input"
+    let end = copy_source(path,bytes(0,prefix))?
+    write_scratch_block(input,0,end)?
+    let app = f"{tmp}/program"
+    let log = f"{tmp}/messages"
+    var status = 1
+    if jobs != "" {
+        let inc = helper(root,"incremental")?
+        let home = match get_env("HOME") { Ok(v) => v, Err(_) => "" }
+        let key = absolute(cwd()?,source)
+        status = run_files([inc,compiler,tmp,key,jobs,home],"-",app,log)
+        if status != 0 and run_process(["/bin/rm","-f",app,log]) != 0 { return Err("Cannot reset partial build.") }
+    }
+    if status != 0 { status = run_files([compiler],input,app,log) }
+    var at = 0
+    if status != 0 {
+        if project == "" { at = bytes(0,f"{source}:") }
+        else if project != "U" { at = bytes(0,f"{source}/") }
+        else if source.split("/").len() > 1 { let dir = parent(source); at = bytes(0,f"{dir}/") }
+    }
+    let n = copy_source(log,at)?
+    if status == 0 and prefix == "!c" { return Ok(send(0,n)) }
+    if n > 0 { warn(0,n) }
+    if status != 0 or textbyte(prefix,textlen(prefix)-1) == 99 { return Ok(status) }
+    if lane_size(app) <= 0 { return Err("The compiler produced no output.") }
+    let mode = if object { "644" } else { "755" }
+    if run_process(["/bin/chmod",mode,app]) != 0 { return Err("Could not prepare the executable.") }
+    if run { return Ok(forward([app],start)) }
+    Ok(run_process(["/bin/mv","-f",app,out]))
+}
+
+fn invalid(reason: String) -> Result[Int,String] { message(reason); Ok(2) }
+
+fn build(root: String, host: String, action: String) -> Result[Int,String] {
+    let testing = action == "test"
+    let run = action == "run" or testing
+    var i = if run { 1 } else { 0 }
+    var option = ""
+    var mode = ""
+    var target = host
+    var policy = ""
+    var stats = false
+    var jobs = ""
+    var source = ""
+    var filter = ""
+    var out = ""
+    var explicit = false
+    while not missing(i) {
+        let word = arg(i)?
+        i = i+1
+        if word == "--" {
+            if not run or testing { return invalid("Pass arguments after tachyon run SOURCE --.") }
+            break
+        }
+        if word == "-h" or word == "--help" { usage(); return Ok(0) }
+        if ["--dev","--production","--release","--check"].contains(word) {
+            if mode != "" { return invalid("Choose one build mode.") }
+            mode = word
+        } else if ["--permissions","--stdio-only","--require-permissions","--isolate"].contains(word) {
+            if policy != "" { return invalid("Choose one permission profile.") }
+            policy = if word == "--permissions" { "!" } else if word == "--stdio-only" { "%" }
+                else if word == "--isolate" { "@" } else { "+" }
+        } else if word == "--stats" { stats = true }
+        else if word == "--incremental" { if jobs == "" { jobs = "1" } }
+        else if textlen(word) > 0 and textbyte(word,0) == 45 {
+            let parts = word.split("=")
+            option = parts.at(0)
+            if not ["--filter","--target","--jobs","-o","--output"].contains(option) { return invalid(f"Unknown option {word}.") }
+            var value = ""
+            if parts.len() > 1 { value = text_slice(word,textlen(option)+1,textlen(word)) }
+            else { value = argument(i); i = i+1 }
+            if value == "" { return invalid(f"Give {option} a value.") }
+            if option == "--filter" {
+                if not testing { return invalid("Give tachyon test a name to filter by.") }
+                filter = value
+            } else if option == "--jobs" { jobs = value }
+            else if option == "--target" { target = value }
+            else { explicit = true; out = value }
+        } else {
+            if source != "" { return invalid("Pass one source file.") }
+            source = word
+        }
+    }
+    if source == "" { return invalid("Give Tachyon a source file.") }
+    var project = ""
+    let dir = cwd()?
+    if path_kind(source) == 2 {
+        if not change_directory(source) { return Err("Cannot open project.") }
+        source = cwd()?
+        if not change_directory(dir) { return Err("Cannot restore current directory.") }
+        project = if testing { "T" } else { "P" }
+    } else if path_kind(source) != 1 { return Err(f"Can't read {source}. Check the path and permissions.") }
+    else if testing { project = "U" }
+    if policy == "!" {
+        if run or explicit or mode != "" { return invalid("Inspect permissions without running or building.") }
+        mode = "--check"
+    }
+    let check = mode == "--check"
+    if policy == "@" and (target != "linux-x86_64" or check) {
+        return invalid("Build with --isolate for linux-x86_64. Use --stdio-only for a source check.")
+    }
+    if jobs != "" {
+        if not ["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16"].contains(jobs) {
+            return invalid("Choose 1 to 16 jobs.")
+        }
+        if check { return invalid("Checking doesn't build functions. Omit --incremental and --jobs.") }
+        if policy != "" { return invalid("Permission profiles check every build. Omit --jobs and --incremental.") }
+    }
+    let codes = if target == "macos-arm64" { "dp" } else if target == "linux-arm64" { "lm" }
+        else if target == "linux-x86_64" { "xy" } else if target == "linux-riscv64" { "rs" }
+        else if target == "android-arm64" { "ab" } else if target == "windows-x86_64" { "gh" }
+        else if target == "ios-arm64-object" { "ij" } else { "" }
+    if codes == "" { return invalid(f"Unknown target '{target}'. See --list-targets.") }
+    if run and target != host { return invalid(f"Run builds for {host} here. Choose an output file for a different target.") }
+    if run and (check or explicit) { return invalid("Run uses a temporary executable. Omit -o and --check.") }
+    if not explicit { out = if codes == "ij" { "a.o" } else if codes == "gh" { "a.exe" } else { "a.out" } }
+    var folder = f"{root}/build"
+    if not run and not check {
+        out = absolute(dir,out)
+        let kind = path_kind(out)
+        if kind != 0 and kind != 1 { return Err("Give -o a filename.") }
+        if kind == 1 and same_file(source,out) { return Err("This would overwrite your code. Choose a different output.") }
+        folder = parent(out)
+    }
+    let code = if mode == "--production" or mode == "--release" { 1 } else { 0 }
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let pos = textbyte(codes,code)-97+if stats { 26 } else { 0 }
+    let prefix = concat(policy,if check { "c" } else { text_slice(letters,pos,pos+1) })
+    let pid = process_id()
+    let tick = monotonic_us()
+    let tmp = f"{folder}/.tachyon-{pid}-{tick}"
+    if pid <= 0 or not make_directory(tmp) { return Err(f"Could not reserve a build directory in {folder}.") }
+    let result = finish(root,tmp,source,project,filter,out,prefix,jobs,run,i,codes == "ij")
+    if run_process(["/bin/rm","-rf",tmp]) != 0 { return Err("Could not clean build directory.") }
+    result
+}
+
+fn launch() -> Result[Int,String] {
+    let dir = cwd()?
+    let base = parent(parent(absolute(dir,executable_arg()?)))
+    if not change_directory(base) { return Err("Cannot find Tachyon. Invoke bin/tachyon by path.") }
+    let root = cwd()?
+    if not change_directory(dir) { return Err("Cannot restore current directory.") }
+    let host = if target_id() == 0 { "macos-arm64" } else { "linux-x86_64" }
+    let action = argument(0)
+    if action == "--list-targets" {
+        print("macos-arm64\nlinux-arm64\nlinux-x86_64\nlinux-riscv64\nandroid-arm64\nwindows-x86_64\nios-arm64-object")
+        return Ok(0)
+    }
+    if path_kind(f"{root}/build") == 0 { make_directory(f"{root}/build") }
+    if path_kind(f"{root}/build") != 2 { return Err("Expected a local build directory.") }
+    if action == "bootstrap" {
+        if not missing(2) or (not missing(1) and argument(1) != "--verify") { return Err("Use bootstrap [--verify].") }
+        return boot(root,host,argument(1) == "--verify")
+    }
+    if action == "test" and (missing(1) or argument(1) == "--check") {
+        if not missing(2) { return Err("Use test [--check].") }
+        if not change_directory(root) { return Err("Cannot enter test directory.") }
+        for tool in ["git","cmp","diff","tar","ssh-keygen","openssl"] {
+            if run_files(["/bin/test","-x",f"/usr/bin/{tool}"],"-","-","-") != 0 { return Err(f"Missing {tool}.") }
+        }
+        for file in ["compiler/main.ty","tests-native/prepare.ty","tools/suite.ty","bin/tachyon",f"bootstrap/native-{host}"] {
+            if path_kind(file) != 1 { return Err(f"Missing {file}.") }
+        }
+        if target_id() == 0 and path_kind("/usr/bin/codesign") != 1 { return Err("Missing codesign.") }
+        if target_id() == 2 and run_files(["/bin/test","-x","/usr/bin/sha256sum"],"-","-","-") != 0 { return Err("Missing sha256sum.") }
+        if argument(1) == "--check" { return Ok(0) }
+        let tick = monotonic_us()
+        let info = f"{root}/build/.machine-{tick}"
+        if run_files(["/usr/bin/uname","-srm"],"-",info,"") != 0 { return Err("Cannot identify host.") }
+        let system = read_line(open_file(info)?)?
+        run_process(["/bin/rm","-f",info])
+        if target_id() == 0 {
+            if run_files(["/usr/sbin/sysctl","-n","machdep.cpu.brand_string"],"-",info,"") != 0 { return Err("Cannot identify chip.") }
+            let chip = read_line(open_file(info)?)?
+            run_process(["/bin/rm","-f",info])
+            print(f"Native test host: {system}, {chip}")
+        } else { print(f"Native test host: {system}") }
+        boot(root,host,true)?
+        return Ok(run_process(["/usr/bin/env","-u","TACHYON","-u","RUNNER","LC_ALL=C","./bin/tachyon","run","tools/suite.ty","--production","--",host,root]))
+    }
+    if stale(root,f"{root}/build/tachyon")? { boot(root,host,false)? }
+    let cli = f"{root}/bin/tachyon"
+    if ["new","fmt","resolve","doc","publish","withdraw","history","lsp","explain","trace","debug","profile","native-check","native-call","edges","diagnose","package-files"].contains(action) {
+        return Ok(forward([helper(root,"developer")?,root],0))
+    }
+    if ["prove","proof-check","contracts","theorem"].contains(action) {
+        return Ok(forward([cli,"run",f"{root}/experimental/host","--production","--",root,"proofs"],0))
+    }
+    if ["tasks","live","soak","soak-mac","stress"].contains(action) {
+        return Ok(forward([cli,"run",f"{root}/experimental/tasks/host","--production","--",root],0))
+    }
+    if ["accelerators","data","training","distributed"].contains(action) {
+        return Ok(forward([cli,"run",f"{root}/experimental/host","--production","--",root],0))
+    }
+    if action == "proof-test" {
+        return Ok(forward([cli,"run",f"{root}/experimental/host","--production","--",root,"proofs","test"],1))
+    }
+    if ["target-kit","verify-host","hosts","mobile"].contains(action) {
+        return Ok(forward([cli,"run",f"{root}/tools/platform","--production","--",root],0))
+    }
+    if ["bench","bench-workers","compare-builds"].contains(action) {
+        return Ok(forward([cli,"run",f"{root}/tools/metrics","--production","--",root],0))
+    }
+    if ["package","verify-package","digest","upgrade-check","setup","rehearse","release-check","stable-check","stable-manifest","rollback"].contains(action) {
+        return Ok(forward([helper(root,"maintenance")?,root],0))
+    }
+    build(root,host,action)
+}
+
+fn main() {
+    workspace(8388608)
+    match launch() {
+        Ok(status) => { if status < 0 { quit(1) }; quit(status) }
+        Err(reason) => { message(reason); quit(1) }
+    }
+}

@@ -1,5 +1,10 @@
 fn exercise(dir: String) -> Result[Int,String] {
     if not make_directory(dir) or make_directory(dir) or path_kind(dir) != 2 { return Err("Private directory creation failed.") }
+    if child_peak_rss() != 0 { return Err("Expected an empty initial child record.") }
+    let base = cwd()?
+    if not same_file(base,".") or newer_than(base,".") or textlen(executable_arg()?) == 0 { return Err("Bad host identity.") }
+    if textlen(get_env("PATH")?) == 0 { return Err("No executable search path.") }
+    match get_env("INVALID=NAME") { Ok(_) => { return Err("Invalid environment key.") }, Err(_) => { 0 } }
     let input_path = f"{dir}/a sample.bin"
     let out = f"{dir}/copy"
     let errors = f"{dir}/error"

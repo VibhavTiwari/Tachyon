@@ -1,0 +1,18 @@
+// Test double for a remote worker. Run only in the private test directory.
+fn run() -> Result[Int,String] {
+    let expected = ["-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=5","-o","ForwardAgent=no","-o","ClearAllForwardings=yes"]
+    for i in 0 until expected.len() {
+        if arg(i)? != expected.at(i) { return Err("Unexpected SSH option.") }
+    }
+    let host = arg(11)?
+    if arg(12)? != "tachyon-column-worker" { return Err("Unexpected worker.") }
+    match arg(13) { Ok(_) => quit(3), Err(_) => 0 }
+    let path = executable_arg()?.split("/").pop().join("/")
+    if host == "south" and make_directory(f"{path}/retry") { return Ok(255) }
+    if not ["east","west","south"].contains(host) { return Err("Unexpected host.") }
+    Ok(run_process([f"{path}/worker"]))
+}
+
+fn main() {
+    match run() { Ok(status) => quit(status), Err(_) => quit(3) }
+}

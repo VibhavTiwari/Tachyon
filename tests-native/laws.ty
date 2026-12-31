@@ -1,0 +1,90 @@
+// Rebuild the checker twice, then prove and replay in different processes.
+// The replayer receives only a proposition and the emitted proof file.
+// No in-memory search result or declaration name crosses that boundary.
+fn run(args: List[String], out: String) -> Result[Int,String] {
+    if run_files(args, "-", out, "") != 0 { return Err(args.join(" ")) }
+    Ok(0)
+}
+
+fn reject(args: List[String], name: String) -> Result[Int,String] {
+    let rc = run_files(args, "-", f"{name}.out", f"{name}.err")
+    if rc != 1 { return Err(f"Expected a clean rejection of {name}. Got {rc}.") }
+    let result = open_file(f"{name}.out")?
+    let log = open_file(f"{name}.err")?
+    if read_block(result,0,1) != 0 or read_block(log,0,1) != 1 {
+        return Err(f"Invalid failure streams for {name}.")
+    }
+    Ok(0)
+}
+
+fn catalogue(path: String) -> Result[List[String],String] {
+    let file = open_file(path)?
+    var rows: List[String] = []
+    var names: List[String] = []
+    while true {
+        match read_line(file) {
+            Ok(line) => {
+                let fields = line.split("\t")
+                if fields.len() != 3 or names.contains(fields.first()) or fields.last() == "" {
+                    return Err("Missing or duplicate library declaration.")
+                }
+                names = names.push(fields.first())
+                rows = rows.push(line)
+            }
+            Err(reason) => { if reason != "eof" { return Err(reason) }; break }
+        }
+    }
+    if names.len() != 20 { return Err("Incomplete theorem catalogue.") }
+    Ok(rows)
+}
+
+fn cases(root: String, dir: String) -> Result[Int,String] {
+    if textlen(root) == 0 or textbyte(root,0) != 47 or textlen(dir) == 0 or textbyte(dir,0) != 47 or
+        not make_directory(dir) or not change_directory(dir) {
+        return Err("Give an absolute checkout and a fresh test directory.")
+    }
+    for mode in ["dev","production"] {
+        run([f"{root}/bin/tachyon",f"{root}/experimental/proofs/kernel",f"--{mode}","-o",mode],"")?
+        run([f"./{mode}","catalogue"],f"{mode}.tsv")?
+    }
+    run(["/usr/bin/cmp","dev.tsv","production.tsv"],"")?
+    let entries = catalogue("dev.tsv")?
+    write_scratch("expected", "1\n2\n1\n2\n1\n2\n")?
+    for mode in ["dev","production"] {
+        let writer = f"./{mode}"
+        let checker = if mode == "dev" { "./production" } else { "./dev" }
+        for i in 0 until entries.len() {
+            let row = entries.at(i).split("\t")
+            let file = f"{mode}-{i}.proof"
+            run([writer,"lemma",row.first()],file)?
+            run([checker,"theorem",row.last(),file],"-")?
+            reject([checker,"theorem","0 = succ(0)",file],f"{mode}-{i}-wrong")?
+            if mode == "production" { run(["/usr/bin/cmp",f"dev-{i}.proof",file],"")? }
+        }
+        let specialized = f"{mode}.proof"
+        run([writer,"lemma","mul-comm","x + y","z"],specialized)?
+        run([checker,"theorem","(x+y)*z=z*(x+y)",specialized],"-")?
+        reject([checker,"theorem","(x+y)*z=z*(y+x)",specialized],f"{mode}-other")?
+        reject([writer,"lemma","mul-comm","x","y\nhyp A"],f"{mode}-newline")?
+        reject([writer,"lemma","mul-comm","x","A"],f"{mode}-sort")?
+        reject([writer,"lemma","mul-comm","x","x=y"],f"{mode}-equality")?
+        reject([writer,"lemma","../catalogue"],f"{mode}-name")?
+        reject([writer,"lemma","zero-add","x","y"],f"{mode}-arity")?
+        reject([writer,"family","Bool n*m","empty","recur-tail zero"],f"{mode}-element")?
+        reject([writer,"family","Int n","empty","recur-self"],f"{mode}-descent")?
+        reject([writer,"family","Int n*n","empty","recur-tail head"],f"{mode}-nonlinear")?
+        run([writer,"example","Int n*m","empty","recur-tail other"],f"{mode}.values")?
+        run(["/usr/bin/cmp","expected",f"{mode}.values"],"")?
+    }
+    Ok(entries.len())
+}
+
+fn main() {
+    workspace(16)
+    match ready() {
+        Ok(n) => { print(f"Replayed {n} named proofs across fresh compiler modes. Wrong goals and malformed requests failed."); quit(0) }
+        Err(e) => { print(e); quit(1) }
+    }
+}
+
+fn ready() -> Result[Int,String] { cases(arg(0)?, arg(1)?) }

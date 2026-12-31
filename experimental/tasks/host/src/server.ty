@@ -1,0 +1,135 @@
+module server
+from wire import put
+from wire import close
+from wire import poll
+from wire import line
+from wire import number
+from wire import check
+from wire import yes
+from pool import cancel_ticket
+from pool import enqueue
+from pool import collect
+from pool import pending
+from pool import init
+from pool import depth
+from pool import finish
+from pool import crashes
+
+// Client lanes 32..47 face server lanes 48..63. Each accepted stream
+// has one outstanding actor ticket and bounded, independent framing.
+pub fn connect(port: Int, client: Int) -> Result[Int,String] {
+    check(lane_connect(client,port) == 0 and lane_ready(31,1000) == 1 and
+        lane_accept(31,client+16) == 0,"Cannot connect loopback client.")
+}
+
+pub fn listen() -> Result[Int,String] {
+    let port = lane_listen(31,0)
+    if port <= 0 { return Err("Cannot listen on loopback.") }
+    Ok(port)
+}
+
+pub fn admit(w: String, peer: Int, wait: Int) -> Result[Int,String] {
+    let data = line(peer,256,wait)?
+    let value = number(data)?
+    match enqueue(w,5,value,0,0) {
+        Ok(id) => { poke(360+peer,id); Ok(id) }
+        Err(_) => { put(peer,"busy\n")?; Ok(0) }
+    }
+}
+
+pub fn respond(w: String, peer: Int) -> Result[Int,String] {
+    let ticket = mem(360+peer)
+    if ticket == 0 { return Ok(0) }
+    poke(360+peer,0)
+    match collect(w,ticket,true) {
+        Ok(value) => { put(peer,f"{value}\n")?; Ok(value) }
+        Err(e) => { put(peer,"error\n")?; Err(e) }
+    }
+}
+
+pub fn disconnect(peer: Int) -> Int {
+    let ticket = mem(360+peer)
+    if ticket != 0 { cancel_ticket(ticket); poke(360+peer,0) }
+    close(peer)
+}
+
+pub fn server_checks(w: String) -> Result[Int,String] {
+    init(2,2,2000)
+    let port = listen()?
+    connect(port,32)?
+    put(32,"3\n5\n")?
+    for expected in [3,8] {
+        admit(w,48,2000)?
+        respond(w,48)?
+        check(number(line(32,64,2000)?)? == expected,"Stream reply.")?
+    }
+    put(32,"0\n")?
+    admit(w,48,2000)?
+    close(32)
+    check(poll(48,256,1000) == -1,"Missing disconnect.")?
+    disconnect(48)
+    check(pending() == 0 and worker_poll(5) == -1,"Disconnected request still active.")?
+    connect(port,32)?
+    var data = ""
+    for i in 0 until 300 { data = concat(data,"1") }
+    put(32,data)?
+    check(not yes(admit(w,48,200)),"Accepted oversized input.")?
+    disconnect(48)
+    check(lane_ready(32,1000) == 1,"Oversized stream was not closed.")?
+    close(32)
+    connect(port,32)?
+    put(32,"1")?
+    let start = monotonic_us()
+    check(not yes(admit(w,48,100)) and monotonic_us()-start >= 99000,"Partial line timeout.")?
+    disconnect(48)
+    close(32)
+    close(31)
+    finish()
+    Ok(0)
+}
+
+// Send a whole burst before collecting replies. Overload depends on
+// mailbox capacity rather than on the speed of the host scheduler.
+fn burst(w: String, first: Int, end: Int, drop: Bool, total: Int) -> Result[Int,String] {
+    for c in first until end { put(c,"1\n")? }
+    for c in first until end {
+        let id = admit(w,c+16,2000)?
+        check((id == 0) == (c-first >= 8),"Unexpected backpressure.")?
+    }
+    if drop {
+        check(depth(5) == 8,"Burst did not fill the mailbox.")?
+        close(39)
+        check(poll(55,256,2000) == -1,"Missed queued disconnect.")?
+        disconnect(55)
+        check(depth(5) == 7,"Cancelled update stayed queued.")?
+    }
+    var n = total
+    for c in first until end {
+        if drop and c == 39 { continue }
+        respond(w,c+16)?
+        let answer = line(c,64,2000)?
+        if c-first >= 8 { check(answer == "busy","Missing busy response.")? }
+        else { n = n+1; check(number(answer)? == n,"Lost or duplicate increment.")? }
+    }
+    Ok(n)
+}
+
+pub fn burst_round(w: String, port: Int, round: Int) -> Result[Int,String] {
+    let value = round*2
+    let a = enqueue(w,0,value,0,0)?
+    let b = enqueue(w,0,value+1,0,0)?
+    check(collect(w,a,false)? == value*1048576 and collect(w,b,false)? == (value+1)*1048576,"Tensor sum.")?
+    let start = burst(w,32,33,false,(round-1)*17)?
+    let accepted = burst(w,32,48,true,start)?
+    let retry = burst(w,40,48,false,accepted)?
+    connect(port,39)?
+    check(burst(w,39,40,false,retry)? == round*17,"Wrong burst total.")?
+    Ok(0)
+}
+
+pub fn release_round(w: String, round: Int) -> Result[Int,String] {
+    let a = enqueue(w,0,0,0,0)?
+    let b = enqueue(w,0,1048575,0,0)?
+    check(collect(w,a,false)? == round*2 and collect(w,b,false)? == round*2+1,"Tensor content.")?
+    check(crashes(5) == 0 and pending() == 0,"Unexpected restart or pending request.")
+}

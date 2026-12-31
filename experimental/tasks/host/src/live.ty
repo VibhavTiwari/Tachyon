@@ -1,0 +1,307 @@
+module live
+from digest import image_digest
+from digest import copy_range
+from wire import number
+from wire import check
+from wire import line
+from wire import put
+from wire import ask
+from wire import stop
+from wire import close
+from wire import capture
+from digest import checksum
+from wire import run
+from wire import build
+from wire import root
+from wire import directory
+from wire import header_line
+from events import count
+from events import state
+from events import recover
+from events import unlock
+from events import uncertain
+from events import snapshot
+from events import current_hash
+from events import checked
+from events import find_id
+from events import commit
+from events import row
+
+pub fn name(v: Int) -> String {
+    if v == 1 {"v1"} else if v == 2 {"v2"} else if v == 3 {"broken"} else {"badmigration"}
+}
+
+pub fn images(w: String, mode: String, tests: Bool) -> Result[Int,String] {
+    let base = root()
+    for i in 1 until (if tests {5} else {3}) {
+        let module_name = name(i)
+        build(w,module_name,f"{base}/experimental/live/{module_name}.ty",mode)?
+        let hash = image_digest(f"{w}/{module_name}")?
+        write_file(f"{w}/{module_name}.sha",hash)?
+    }
+    Ok(0)
+}
+
+fn encode(v: Int, n: Int) -> Int { if v == 1 {n} else {2*n+1} }
+fn call(s: Int, value: Int, delta: Int) -> Result[Int,String] { number(ask(s,f"{value}\n{delta}")?) }
+
+pub fn install() -> Result[String,String] {
+    let candidate = mem(6012)
+    let s = 45-mem(6011)
+    poke(6012,0)
+    var valid = false
+    match call(s,-9000000001,state()) {
+        Ok(n) => { valid = n == encode(candidate,state()) }
+        Err(_) => { valid = false }
+    }
+    if not valid {
+        stop(s)
+        poke(6015,mem(6015)+1)
+        return Err("Migration failed. Keeping the old worker.")
+    }
+    poke(6013,mem(6010))
+    poke(6010,candidate)
+    poke(6011,s)
+    poke(6014,encode(candidate,state()))
+    Ok(name(candidate))
+}
+
+// Slots 22 and 23 alternate between the active and candidate process.
+// Validate a private executable copy before any user state crosses over.
+pub fn stage(w: String, version: Int, image: String, hash: String) -> Result[String,String] {
+    if mem(6012) != 0 or version < 1 or version > 4 { return Err("Invalid or pending upgrade.") }
+    let s = 45-mem(6011)
+    stop(s)
+    let pid = process_id()
+    let path = f"{w}/module-{pid}-{s}"
+    let size = copy_range(image,8388608,8388608)?
+    write_block(path,8388608,size)?
+    if image_digest(path)? != hash { return Err("Unapproved module digest.") }
+    run(["/bin/chmod","700",path])?
+    check(lane_spawn(s,[path]) > 0,"Cannot start worker.")?
+    let expected = if version == 1 {710001} else {710002}
+    if call(s,-9000000000,0)? != expected { stop(s); return Err("Wrong module interface.") }
+    if call(s,encode(version,3),4)? != encode(version,7) { stop(s); return Err("Invalid transition.") }
+    poke(6012,version)
+    if mem(6016) != 0 { return Ok("staged") }
+    install()
+}
+
+pub fn upgrade(w: String, version: Int) -> Result[String,String] {
+    let label = name(version)
+    stage(w,version,f"{w}/{label}",header_line(f"{w}/{label}.sha")?)
+}
+
+pub fn start(w: String, dir: String) -> Result[Int,String] {
+    if path_kind(dir) == 0 { directory(dir)? }
+    recover(dir)?
+    poke(6011,23)
+    poke(6023,state())
+    upgrade(w,1)?
+    Ok(0)
+}
+
+pub fn shutdown() -> Int { stop(22); stop(23); unlock() }
+
+fn queue(index: Int) -> Int { 6100+3*((mem(6020)+index)%64) }
+
+pub fn submit(text: String) -> Result[Int,String] {
+    if uncertain() { return Err("Restart after an uncertain write.") }
+    let data = text.split(" ")
+    if not ((data.len() == 3 and data.first() == "v1") or
+        (data.len() == 4 and data.first() == "v2" and data.at(2) == "add")) { return Err("Use v1 ID DELTA or v2 ID add DELTA.") }
+    let id = number(data.at(1))?
+    if id < 1 or id > 999999999 { return Err("Invalid ID.") }
+    let delta = checked(number(data.last())?)?
+    let found = find_id(id)
+    if found != 0 {
+        if mem(found+1) != delta { return Err("Conflicting request ID.") }
+        return Ok(id)
+    }
+    let depth = mem(6021)
+    for i in 0 until depth {
+        let q = queue(i)
+        if mem(q) == id {
+            if mem(q+1) != delta { return Err("Conflicting request ID.") }
+            return Ok(id)
+        }
+    }
+    if depth >= 64 or count()+depth >= 100000 { return Err("Queue full or log at capacity.") }
+    let projected = checked(mem(6023)+delta)?
+    let q = queue(depth)
+    poke(q,id)
+    poke(q+1,delta)
+    poke(q+2,monotonic_us())
+    poke(6021,depth+1)
+    if depth >= mem(6022) { poke(6022,depth+1) }
+    poke(6023,projected)
+    Ok(id)
+}
+
+pub fn begin() -> Result[Int,String] {
+    if mem(6016) != 0 or mem(6021) == 0 { return Err("No ready message.") }
+    let delta = mem(queue(0)+1)
+    let value = mem(6014)
+    put(mem(6011),f"{value}\n{delta}\n")?
+    poke(6016,1)
+    Ok(mem(6010))
+}
+
+pub fn finish_live(w: String, dir: String) -> Result[Int,String] {
+    if mem(6016) == 0 { return Err("No message in progress.") }
+    poke(6016,0)
+    let q = queue(0)
+    let delta = mem(q+1)
+    let expected = encode(mem(6010),state()+delta)
+    var valid = false
+    match line(mem(6011),32,2000) {
+        Ok(data) => { valid = data == text_int(expected) }
+        Err(_) => { valid = false }
+    }
+    if not valid {
+        let old = mem(6013)
+        if old == 0 { return Err("Transition failed.") }
+        poke(6012,0)
+        poke(6015,mem(6015)+1)
+        upgrade(w,old)?
+        poke(6013,0)
+        check(call(mem(6011),mem(6014),delta)? == encode(old,state()+delta),"Rollback failed.")?
+    }
+    let answer = commit(dir,mem(q),delta,false)?
+    poke(6014,encode(mem(6010),answer))
+    poke(6020,(mem(6020)+1)%64)
+    poke(6021,mem(6021)-1)
+    poke(8000+(mem(6024)%1024),monotonic_us()-mem(q+2))
+    poke(6024,mem(6024)+1)
+    if mem(6012) != 0 { install()? }
+    Ok(answer)
+}
+
+pub fn apply_live(w: String, dir: String, text: String) -> Result[Int,String] {
+    let id = submit(text)?
+    while find_id(id) == 0 { begin()?; finish_live(w,dir)? }
+    Ok(mem(find_id(id)+2))
+}
+
+fn rank_latency(n: Int) -> Int { n }
+pub fn stats() -> String {
+    let label = name(mem(6010))
+    let n = count()
+    let digest = current_hash()
+    let peak = mem(6022)
+    let rollbacks = mem(6015)
+    var latencies: List[Int] = []
+    for i in 0 until (if mem(6024) < 1024 {mem(6024)} else {1024}) {
+        latencies = latencies.push(mem(8000+i))
+    }
+    let p99 = if latencies.len() == 0 {0} else {latencies.sort_by(rank_latency).at((latencies.len()*99-1)/100)}
+    f"{label} {n} {digest} peak={peak} p99_us={p99} rollbacks={rollbacks}"
+}
+
+fn respond(w: String, dir: String, command: String, role: Int) -> Result[String,String] {
+    if command == "stats" { return Ok(stats()) }
+    if command == "snapshot" { snapshot(dir)?; return Ok("saved") }
+    if command == "upgrade" { return upgrade(w,2) }
+    if command == "rollback" { return upgrade(w,1) }
+    if role >= 0 {
+        let words = command.split(" ")
+        if words.first() == "switch" and words.len() == 2 { return upgrade(w,number(words.last())?) }
+        if words.first() == "verify" and words.len() == 3 {
+            let n = number(words.at(1))?
+            if n < 1 or n > count() or textlen(words.last()) != 64 { return Err("Bad replica cursor.") }
+            for i in 0 until 64 {
+                if octet(34000000+64*n+i) != textbyte(words.last(),i) { return Err("Replica diverged.") }
+            }
+            return Ok("verified")
+        }
+        if words.first() == "event" and words.len() == 2 {
+            let i = number(words.last())?
+            if i < 1 or i > count() { return Err("No such event.") }
+            let id = mem(row(i))
+            let delta = mem(row(i)+1)
+            return Ok(f"v1 {id} {delta}")
+        }
+        if role != 0 {
+            if words.len() != 4 or words.first() != "append" { return Err("Writes require the primary.") }
+            return Ok(text_int(apply_live(w,dir,text_slice(command,7,textlen(command)))?))
+        }
+    }
+    Ok(text_int(apply_live(w,dir,command)?))
+}
+
+// The parent discovers an ephemeral port for each attachment. A random
+// one-use credential is distributed in the private state directory. The
+// TCP handshake proves possession without sending the credential itself.
+fn serve_stream(w: String, dir: String, role: Int, secret: String) -> Result[Int,String] {
+    let greeting = line(28,128,2000)?
+    if greeting != checksum(concat("client ",secret)) { return Err("Invalid peer credential.") }
+    put(28,concat(checksum(concat("server ",secret)),"\n"))?
+    while true {
+        match line(28,510,15000) {
+            Ok(text) => {
+                match respond(w,dir,text,role) {
+                    Ok(reply) => { put(28,concat(reply,"\n"))? }
+                    Err(e) => {
+                        if uncertain() { return Err(e) }
+                        put(28,f"error {e}\n")?
+                    }
+                }
+            }
+            Err(e) => { if e == "eof" { break }; return Err(e) }
+        }
+    }
+    Ok(0)
+}
+
+fn attach(w: String, dir: String, role: Int) -> Result[Int,String] {
+    let secret = capture(dir,["/usr/bin/openssl","rand","-hex","32"])?
+    check(textlen(secret) == 64,"Missing random bytes.")?
+    let port = lane_listen(29,0)
+    check(port > 0,"Cannot listen for replica traffic.")?
+    let pid = process_id()
+    write_file(f"{dir}/endpoint",f"v1 {role} {pid} {port} {secret}\n")?
+    print("ready")
+    let ready = lane_ready(29,3000)
+    if ready == 1 and lane_accept(29,28) == 0 {
+        close(29)
+        let outcome = serve_stream(w,dir,role,secret)
+        close(28)
+        if uncertain() { return Err("Recover the log before reconnecting.") }
+        match outcome {
+            Ok(_) => print("detached")
+            Err(_) => print("rejected")
+        }
+    } else {
+        close(29)
+        print("rejected")
+    }
+    Ok(0)
+}
+
+pub fn console(w: String, dir: String, role: Int) -> Result[Int,String] {
+    start(w,dir)?
+    var failed = false
+    while true {
+        match read_input() {
+            Ok(text) => {
+                if role >= 0 {
+                    if text != "attach" { return Err("Unknown control command.") }
+                    attach(w,dir,role)?
+                    continue
+                }
+                match respond(w,dir,text,role) {
+                    Ok(reply) => print(reply)
+                    Err(e) => {
+                        if uncertain() { return Err(e) }
+                        print(f"error {e}")
+                        failed = true
+                    }
+                }
+            }
+            Err(e) => { if e == "eof" { break }; return Err(e) }
+        }
+    }
+    shutdown()
+    if failed and role < 0 { return Err("One or more commands failed.") }
+    Ok(0)
+}

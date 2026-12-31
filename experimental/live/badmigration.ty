@@ -1,0 +1,16 @@
+// Control words are outside the allowed counter state range.
+fn transition(state: Int, delta: Int) {
+    if state == -9000000000 { return 710002 }
+    if state == -9000000001 and delta == 13 { return 0 }
+    if state == -9000000001 { return delta * 2 + 1 }
+    state + delta * 2
+}
+
+fn main() {
+    while true {
+        match read_input[Int]() {
+            Ok(state) => print(transition(state, input[Int]()))
+            Err(_) => quit(0)
+        }
+    }
+}

@@ -1,0 +1,9 @@
+// Negative input never replies. Zero blocks waiting for another message.
+fn main() {
+    while true {
+        let value = input[Int]()
+        if value < 0 { while true { 0 } }
+        if value == 0 { print(input[Int]()) }
+        else { print(value * value) }
+    }
+}

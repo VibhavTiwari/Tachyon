@@ -1,8 +1,12 @@
 module main
 from library import library
+from laws import catalogue
+from laws import lemma
 from vector import vector
 from vector import family
 from vector import run_vector
+from indices import integers
+from indices import booleans
 from protocol import explore
 from schedules import schedules
 from schedules import trace
@@ -25,18 +29,50 @@ type Contract {
     name: String, minimum: Int, strict: Int, start: Int,
     delta: Int, expected: Int, pre: String, post: String, body: String
 }
+fn absent(i: Int) {
+    match arg(i) { Err(reason) => reason == "argument", Ok(_) => false }
+}
+
+fn example(signature: String) -> Result[String,String] {
+    if absent(2) {
+        let values = run_vector(signature, [3, 5, 8])?
+        for x in values { print(x) }
+        return Ok("")
+    }
+    if not absent(4) or textlen(signature) > 101 { return Err("Use an indexed signature and two branches.") }
+    let fields = signature.split(" ")
+    if fields.len() != 2 { return Err("Use Int or Bool followed by one length expression.") }
+    let base = arg(2)?
+    let step = arg(3)?
+    if fields.first() == "Int" {
+        let values = integers(fields.last(), base, step, [3, 5, 8], [1, 2])?
+        for x in values { print(x) }
+    } else if fields.first() == "Bool" {
+        let flags = booleans(fields.last(), base, step, [true, false, true], [false, true])?
+        for flag in flags { print(flag) }
+    } else { return Err("Expected Int or Bool.") }
+    Ok("")
+}
+
 fn verify() -> Result[String, String] {
     let cmd = arg(0)?
     if cmd == "ready" { return Ok("") }
     if cmd == "quiet-search" { search(arg(1)?)?; return Ok("") }
-    if cmd == "library" { return library() }
-    if cmd == "vector" { return vector(arg(1)?) }
-    if cmd == "family" { return family(arg(1)?,arg(2)?,arg(3)?) }
-    if cmd == "example" {
-        let values = run_vector(arg(1)?, [3, 5, 8])?
-        for x in values { print(x) }
-        return Ok("")
+    if cmd == "library" and absent(1) { return library() }
+    if cmd == "catalogue" and absent(1) { return Ok(catalogue()) }
+    if cmd == "lemma" or cmd == "statement" {
+        var terms: List[String] = []
+        for i in 2 to 6 {
+            match arg(i) {
+                Ok(term) => { terms = terms.push(term) }
+                Err(e) => { if e != "argument" { return Err(e) }; break }
+            }
+        }
+        return lemma(arg(1)?, terms, cmd == "statement")
     }
+    if cmd == "vector" { return vector(arg(1)?) }
+    if cmd == "family" and absent(4) { return family(arg(1)?,arg(2)?,arg(3)?) }
+    if cmd == "example" { return example(arg(1)?) }
     if cmd == "model" {
         let mode = arg(1)?
         if ["mailbox","replica","race","deadlock","reorder"].contains(mode) { return explore(mode) }

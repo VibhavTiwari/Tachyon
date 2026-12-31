@@ -81,7 +81,7 @@ sed 's/n + 0/n - 1/' "$p/prefix.tyc" >"$w/short.tyc"
 ./bin/tachyon prove "$w/short.tyc" "$w/bad"
 ```
 
-With an empty list and `n = 0` the requested end is −1. Arithmetic succeeds, bounds are refuted and the unavailable result leaves the postcondition unknown. No proof is written. A timeout also returns unknown. Pass a timeout in milliseconds as the last argument to `prove` (default 1,000, use 0 to exercise the timeout). The budget applies to the solver process. The launcher supervises it with the host timeout utility or the system zsh timer. Before publishing a new proof it independently replays the certificate and compares every byte. Compilation, input snapshots and final replay are outside the solver budget. Exit status 0 means a proof was written, 1 means a claim was refuted and 2 denotes an incomplete decision without a refutation. Parsing and file failures are reported separately.
+With an empty list and `n = 0` the requested end is −1. Arithmetic succeeds, bounds are refuted and the unavailable result leaves the postcondition unknown. No proof is written. A timeout also returns unknown. Pass a timeout in milliseconds as the last argument to `prove` (default 1,000, use 0 to exercise the timeout). The budget applies to the solver process. The launcher checks a monotonic deadline and reaps the solver if time runs out. Before publishing a new proof it independently replays the certificate and compares every byte. Compilation, input snapshots and final replay are outside the solver budget. Exit status 0 means a proof was written, 1 means a claim was refuted and 2 denotes an incomplete decision without a refutation. Parsing and file failures are reported separately.
 
 ### Exact subset
 
@@ -100,9 +100,9 @@ All constants are nonnegative signed 64-bit literals. The result excludes the en
 Let L be the input length, M the largest signed 64-bit integer and d either 0 for the inclusive bound or 1 for the strict bound. Every valid input lies in the triangle `K ≤ n ≤ L − d`, `L ≤ M`. Every expression is linear plus a constant.
 
 - The [Tachyon prover](../experimental/proofs/kernel/src/contract.ty) computes tight ranges for the end, result length and remaining space. It checks available headroom before each potentially overflowing sum.
-- A separate function evaluates the three vertices of the triangle. Every affine expression reaches its extremes at vertices, so checking those points covers all allowed integer pairs. The checker reconstructs all expected steps, including the exact source digest and rewrite rule. The [launcher](../experimental/proofs/run) compares every byte of the supplied certificate before allowing the rewrite.
+- A separate function evaluates the three vertices of the triangle. Every affine expression reaches its extremes at vertices, so checking those points covers all allowed integer pairs. The checker reconstructs all expected steps, including the exact source digest and rewrite rule. The [launcher](../experimental/host/src/proof.ty) compares every byte of the supplied certificate before allowing the rewrite.
 - The translator uses the same private source snapshot. A production build with a verified proof can replace `n + 0` by `n`. This identity preserves every signed integer and cannot overflow. All builds retain contract, arithmetic and bounds guards.
-- The [test suite](../experimental/proofs/test) checks both modes and rejects altered proofs, stale sources, leaked assumptions, malformed inputs and unsafe arithmetic. A bounded sweep checks 1,960 offset and bound combinations against concrete inputs. Timer tests cover failure, missing output, partial writes and late completion. Run it with `./experimental/proofs/test`.
+- The [test suite](../experimental/host/src/proof.ty) checks both modes and rejects altered proofs, stale sources, leaked assumptions, malformed inputs and unsafe arithmetic. A bounded sweep checks 1,960 offset and bound combinations against concrete inputs. Timer tests cover failure, missing output, partial writes and late completion. Run it with `./bin/tachyon proof-test`.
 
 The slice proof depends on the restricted parser, vertex checker, launcher, digest utility, compiler, runtime and host. Applying the result also depends on the translator. The certificate covers the source-level slice property and one identity rewrite. It does not certify the complete executable or other Vulcan optimizations.
 
@@ -174,7 +174,21 @@ Nested induction also proves `x + y = y + x` and `x * (y + z) = x * y + x * z`. 
 ./bin/tachyon run experimental/proofs/kernel --production -- search 'x * (y + z) = x * y + x * z'
 ```
 
-The [mathematics examples](../experimental/proofs/kernel/src/library.ty) replay seven general proofs for natural numbers. These cover two zero identities, a successor on each side of addition, associativity, commutativity and multiplication over a sum. Four other checks exhaust finite domains directly in Tachyon. The formal derivative satisfies the product rule on all 729 pairs of quadratic-or-lower polynomials with coefficients in −1, 0 and 1. Interior preserves binary intersections and is idempotent for all subsets of all 29 labelled three-point topologies. Inclusion and exclusion agree for all 256 pairs of events with four outcome weights 1, 2, 3 and 4. Manhattan distance satisfies the triangle inequality on all 15,625 triples of a five-by-five grid. Finite enumeration trusts its own definitions and checker. These checks do not prove analogues for arbitrary spaces.
+### Reuse a theorem
+
+The [mathematics library](../experimental/proofs/kernel/src/laws.ty) replays 20 named theorem schemas. The catalogue lists the name, parameter order and claim. Use `statement` to see the chosen instance and `lemma` to print the steps. Omit all arguments after the name for the general theorem.
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- catalogue
+./bin/tachyon run experimental/proofs/kernel --production -- statement mul-comm 'x + y' z
+./bin/tachyon run experimental/proofs/kernel --production -- lemma mul-comm 'x + y' z
+```
+
+Here `mul-comm` proves `(x + y) * z = z * (x + y)`. Substitutions are simultaneous. Giving `y` then `x` swaps the variables. A proposition, a malformed term, an incorrect argument count or a proof over budget fails. Save the printed steps alone to a proof file to replay with `theorem`. The [cross-mode test](../tests-native/laws.ty) builds two fresh checkers. Each replays the other build's files and rejects the same files against an incorrect goal. The kernel has no rule for trusting a lemma by name.
+
+The 445-step `monomial-product` proof establishes the coefficient identity `(z*w)*(x+y) = (z*x)*w + z*(w*y)` for two monomials with natural coefficients and exponents. The examples include area identities, discrete differences, inclusion and exclusion for masses split into two exclusive parts and one shared part, and pointwise set identities. For `interior-idempotent`, fix a point. Let `A`, `B` and `C` mean that it lies in a set, its interior and the interior of that interior. Let `D` mean the first interior is open. The implication derives both directions between `B` and `C` from contraction, a monotonicity instance, openness and the inclusion of an open set in its own interior. These are pointwise assumptions. The checker does not infer a topology or prove general real analysis.
+
+Four [additional checks](../experimental/proofs/kernel/src/library.ty) exhaust finite domains directly in Tachyon. The formal derivative satisfies the product rule on all 729 pairs of quadratic-or-lower polynomials with coefficients in −1, 0 and 1. Interior preserves binary intersections and is idempotent for all subsets of all 29 labelled three-point topologies. Inclusion and exclusion agree for all 256 pairs of events with four outcome weights 1, 2, 3 and 4. Manhattan distance satisfies the triangle inequality on all 15,625 triples of a five-by-five grid. Finite enumeration trusts its own definitions and checker. These checks do not prove analogues for arbitrary spaces.
 
 ### Check an outside suggestion
 
@@ -209,13 +223,24 @@ The [vector checker](../experimental/proofs/kernel/src/vector.ty) handles a smal
 
 The example reverses 3, 5, 8 and prints 8, 5, 3. The proof establishes length, element type and termination. It does not establish that elements appear in reverse order. The concrete interpreter permits one recursive call site and at most 64 items. Try `recur` for a rejection or `tail same` to see the failing length for a one-element input.
 
-A second checker allows affine output lengths. This example turns a Boolean vector of length `n` into one of length `2*n+1`.
+A second checker allows polynomial output lengths. This example turns a Boolean vector of length `n` into one of length `2*n+1`.
 
 ```text
 ./bin/tachyon run experimental/proofs/kernel --production -- family 'Bool 2 1' true 'recur-tail head head'
 ```
 
-The signature gives `Int` or `Bool`, then a single-digit multiplier and offset. Both branches start with an empty output. The empty-input branch appends one Boolean. The nonempty branch appends the recursively transformed tail and two copies of the original head. Only `recur-tail` may recurse. Other operations append the original tail (`tail`), append a typed literal (`true` or `zero`), remove a provably present item (`drop`) or leave the output unchanged (`empty`). The checker compares the constant and linear coefficients at each branch exit. The symbolic proof works for every length.
+The compact affine form takes `Int` or `Bool`, followed by a multiplier and offset. Both branches start with an empty output. The empty-input branch appends one Boolean. The nonempty branch appends the recursively transformed tail and two copies of the original head. Only `recur-tail` may recurse. Other operations append the original tail (`tail`), append a typed literal (`true` or `zero`), remove a provably present item (`drop`) or leave the output unchanged (`empty`). The checker compares the symbolic coefficients at each branch exit.
+
+The [two-input checker](../experimental/proofs/kernel/src/indices.ty) accepts lengths `n` and `m`. Its output has length `(n+1)*(m+1)`.
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- family "Int (n+1)*(m+1)" "other zero" "recur-tail other head"
+./bin/tachyon run experimental/proofs/kernel --production -- example "Int n*m" empty "recur-tail other"
+```
+
+The first base branch copies the second input and adds a zero. The recursive branch appends that input and one head after each shorter call. The second example runs with `[3, 5, 8]` and `[1, 2]`. It prints 1 and 2 three times. For `Bool` the example inputs are `[true, false, true]` and `[false, true]`. The module functions `integers` and `booleans` accept custom input lists. Both check the program before execution.
+
+The base case substitutes zero for `n`. The recursive case compares the inferred coefficients with those of the output polynomial at `n=k+1`, using the induction hypothesis at `n=k`. This establishes length for every pair of natural numbers. It does not establish equality of the elements. Use `other` to append all `m` items. Use `repeat-other` or `repeat-tail` to repeat the accumulated result `m` or `k` times. Only `n` may control recursion. Write natural polynomial expressions without spaces using `+`, `*` and parentheses. The checker bounds the degree in each variable at 8 and coefficients at one billion, including after substituting `n=k+1`. Each branch has a 128-byte limit. The expression has a 96-byte limit and at most 32 levels of recursive parsing. Concrete examples are limited to 64 items per input, 4,096 result items and 262,144 appends.
 
 ## Explore all schedules of a bounded protocol
 

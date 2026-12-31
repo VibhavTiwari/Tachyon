@@ -1,0 +1,132 @@
+module bench
+from common import require
+from common import call
+from common import invoke
+from common import generated
+from common import compare
+from common import lines
+from common import single
+from common import save
+from timing import record
+from timing import sample
+from timing import summary
+
+fn run_samples(mode: String, label: String, app: String, answer: String) {
+    var samples: List[Int] = []
+    for i in 0 until 30 {
+        let tag = f"{mode}-{label}-{i}"
+        samples = record(samples, sample([app], tag))
+        require(single(f"{tag}.out") == answer, f"Wrong result for {tag}.")
+    }
+    print(summary(mode, label, samples))
+    0
+}
+
+fn lowered_once(path: String) {
+    for row in lines(path) {
+        let fields = row.split(" functions loaded, 1 lowered")
+        if fields.len() != 2 { continue }
+        let digits = fields.first()
+        if textlen(digits) == 0 or textbyte(digits, 0) == 48 { continue }
+        for i in 0 until textlen(digits) {
+            let c = textbyte(digits, i)
+            if c < 48 or c > 57 { return false }
+        }
+        return true
+    }
+    false
+}
+
+fn builds(cli: String, mode: String) {
+    for n in 1 to 2 {
+        invoke([cli, f"{n}.ty", f"--{mode}", "-o", f"expected{n}"])
+        let out = f"{mode}-reference-{n}"
+        call([f"./expected{n}"], "-", out, "")
+        require(single(out) == f"{131328+n}", "Incorrect reference result.")
+    }
+    invoke(["/bin/cp", "1.ty", "sample.ty"])
+    var clean: List[Int] = []
+    let build = [cli, "sample.ty", f"--{mode}", "-o", "clean"]
+    for i in 0 until 30 {
+        clean = record(clean, sample(build, f"{mode}-clean-{i}"))
+        compare("expected1", "clean")
+    }
+    print(summary(mode, "clean-build", clean))
+    let edit = [cli, "sample.ty", f"--{mode}", "--incremental", "--stats", "-o", "edit"]
+    call(edit, "-", "", f"setup-{mode}")
+    compare("expected1", "edit")
+    var edits: List[Int] = []
+    for i in 0 until 30 {
+        let n = 2 - i % 2
+        invoke(["/bin/cp", f"{n}.ty", "sample.ty"])
+        let tag = f"{mode}-edit-{i}"
+        edits = record(edits, sample(edit, tag))
+        require(lowered_once(f"{tag}.log"), "Expected exactly one function to need lowering.")
+        compare(f"expected{n}", "edit")
+    }
+    print(summary(mode, "one-function-edit", edits))
+    0
+}
+
+pub fn bench(cli: String) {
+    for n in 1 to 2 { generated(f"ty\n512\n{n}\n", f"{n}.ty") }
+    save("sum.ty", "fn sum(n, total) {\n    if n == 0 { total } else { sum(n - 1, total + n) }\n}\nfn main() { sum(10000000, 0) }\n")
+    save("tensor.ty", "fn main() { fill(3, [2048, 1024]).flatten().sum() }\n")
+    for mode in ["dev", "production"] {
+        builds(cli, mode)
+        for program in ["sum", "tensor"] {
+            invoke([cli, f"{program}.ty", f"--{mode}", "-o", "app"])
+            let answer = if program == "sum" { "50000005000000" } else { "6291456" }
+            let out = f"warmup-{mode}-{program}"
+            call(["./app"], "-", out, "")
+            require(single(out) == answer, f"Wrong result for {program}.")
+            run_samples(mode, f"run-{program}", "./app", answer)
+        }
+    }
+    0
+}
+
+fn worker_stats(path: String) {
+    var checks = 0
+    var complete = false
+    for row in lines(path) {
+        if row.split("Parsed and checked once for all workers").first() == "" { checks = checks + 1 }
+        if row.split("functions loaded, 0 lowered").len() > 1 { complete = true }
+    }
+    require(checks == 1 and complete, "Expected one front-end pass and a complete set of worker bundles.")
+}
+
+pub fn workers(cli: String, work: String) {
+    require(make_directory("app") and make_directory("app/src"), "Cannot make worker project.")
+    save("app/Tachyon.toml", "entry = \"main\"\n")
+    save("app/src/main.ty", "module main\nfrom arithmetic import calculate\nfn main() { calculate(1) }\n")
+    for functions in [8, 1024] {
+        generated(f"workers\n{functions}\n", f"arithmetic-{functions}")
+        invoke(["/bin/mv", f"arithmetic-{functions}", "app/src/arithmetic.ty"])
+        invoke([cli, "app", "--production", "-o", "ref"])
+        call(["./ref"], "-", f"ref-{functions}", "")
+        require(single(f"ref-{functions}") == f"{functions*(functions+3)/2}", "Incorrect worker reference.")
+        for jobs in [1, 4] {
+            var samples: List[Int] = []
+            for i in 0 until 30 {
+                let tag = f"{functions}-{jobs}-{i}"
+                let home = f"{work}/fresh-{tag}"
+                require(make_directory(home), "Cannot make a fresh cache directory.")
+                let args = ["/usr/bin/env", f"HOME={home}", cli, "app", "--production", "--stats", "--jobs", f"{jobs}", "-o", "result"]
+                samples = record(samples, sample(args, tag))
+                if jobs > 1 { worker_stats(f"{tag}.log") }
+                compare("ref", "result")
+                invoke(["/bin/rm", "-rf", home])
+            }
+            print(summary("production", f"{functions+2}-functions-{jobs}-workers", samples))
+        }
+    }
+    let helpers = "fn twice(x) { x+x }\nfn add(x,y) { x+y }\n"
+    let body = "fn main() {\n    var total = 0\n    for i in 1 to 10000000 { total = add(total,twice(i)) }\n    total\n}\n"
+    save("loop.ty", concat(helpers, body))
+    for mode in ["dev", "production"] {
+        invoke([cli, "loop.ty", f"--{mode}", "--stats", "-o", "nested"])
+        run_samples(mode, "nested-calls", "./nested", "100000010000000")
+    }
+    0
+}

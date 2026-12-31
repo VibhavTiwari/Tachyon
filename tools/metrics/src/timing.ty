@@ -1,0 +1,62 @@
+module timing
+from common import require
+from common import note
+from common import lines
+
+// Round to nearest with ties to even. Keep integers until formatting CSV.
+fn rounded(n, divisor) {
+    let q = n / divisor
+    let twice = n % divisor * 2
+    if twice > divisor or (twice == divisor and q % 2 == 1) { q + 1 } else { q }
+}
+
+fn fixed(n, scale) {
+    let padded = f"{scale + n % scale}"
+    let fraction = text_slice(padded, 1, textlen(padded))
+    f"{n / scale}.{fraction}"
+}
+
+// Each reading is [elapsed microseconds, peak thousandths of a MiB].
+// Capture wait4's high-water mark before starting any validation command.
+pub fn sample(args: List[String], tag: String) {
+    let output = f"{tag}.out"
+    let log = f"{tag}.log"
+    let start = monotonic_us()
+    let rc = run_files(args, "-", output, log)
+    let end = monotonic_us()
+    let rss = child_peak_rss()
+    if rc != 0 {
+        for row in lines(log) { note(row) }
+        require(false, f"Sample {tag} failed with status {rc}.")
+    }
+    require(start >= 0 and end >= start and rss >= 0, "Cannot measure the child process.")
+    let unit = if target_id() == 0 { 1048576 } else { 1024 }
+    [end-start, rounded(rss * 1000, unit)]
+}
+
+pub fn record(samples: List[Int], reading: List[Int]) {
+    samples.push(reading.first()).push(reading.last())
+}
+
+pub fn raw(reading: List[Int]) {
+    let ms = fixed(reading.first(), 1000)
+    let mib = fixed(reading.last(), 1000)
+    f"{ms},{mib}"
+}
+
+pub fn summary(mode: String, workload: String, samples: List[Int]) {
+    require(samples.len() == 60, "Expected 30 complete timing and memory samples.")
+    var values: List[Int] = []
+    var peak = 0
+    for i in 0 until 30 {
+        values = values.push(samples.at(2*i))
+        let rss = samples.at(2*i+1)
+        if rss > peak { peak = rss }
+    }
+    let times = values.sort_by(fn(x) { x })
+    // Mean of ranks 15 and 16, then nearest-rank 95th percentile.
+    let median = fixed(rounded(times.at(14) + times.at(15), 20), 100)
+    let p95 = fixed(rounded(times.at(28), 10), 100)
+    let memory = if peak == 0 { "below-resolution" } else { fixed(rounded(peak, 10), 100) }
+    f"{mode},{workload},30,{median},{p95},{memory}"
+}

@@ -162,7 +162,8 @@ fn policy_check(bit,path,state) {
 }
 
 fn policy_call(id,args,at) {
-    if isname(id,"open_file") or isname(id,"path_kind") { policy_require(1,args,at) }
+    if isname(id,"get_env") or isname(id,"cwd") or isname(id,"executable_arg") or isname(id,"same_file") or isname(id,"newer_than") { policy_require(64,0,at) }
+    else if isname(id,"open_file") or isname(id,"path_kind") { policy_require(1,args,at) }
     else if isname(id,"read_line") or isname(id,"read_block") { policy_require(1,0,at) }
     else if isname(id,"write_file") or isname(id,"write_block") or isname(id,"write_scratch") or isname(id,"write_scratch_block") or isname(id,"make_directory") {
         policy_require(2,args,at)
@@ -171,7 +172,7 @@ fn policy_call(id,args,at) {
     else if isname(id,"worker_fork") or isname(id,"worker_join") or isname(id,"worker_cancel") or isname(id,"worker_poll") or
             isname(id,"shared_words") or isname(id,"shared_load") or isname(id,"shared_store") or isname(id,"workers_supported") or isname(id,"process_id") {
         policy_require(16,0,at)
-    } else if isname(id,"spawn_files") or isname(id,"run_files") or isname(id,"run_process") or isname(id,"time_process") { policy_require(32,0,at) }
+    } else if isname(id,"spawn_files") or isname(id,"run_files") or isname(id,"run_process") or isname(id,"time_process") or isname(id,"child_peak_rss") { policy_require(32,0,at) }
     else if isname(id,"change_directory") { policy_require(64,0,at) }
     else { 0 }
 }

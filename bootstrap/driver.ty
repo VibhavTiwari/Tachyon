@@ -212,7 +212,16 @@ fn bootstrap(tmp: String, verify: Bool) -> Result[Int,String] {
         if target_id() == 0 { message("Verified all four Apple code signatures.") }
         message("The second and third compiler builds are byte-identical.")
     }
-    publish(f"{tmp}/stage2","./build/tachyon")
+    publish(f"{tmp}/stage2","./build/tachyon")?
+    if path_kind("./tools/launcher.ty") == 0 { return Ok(0) }
+    if path_kind("./bin") == 0 { make_directory("./bin") }
+    if path_kind("./bin") != 2 { return Err("Expected a local bin directory.") }
+    setbyte(0,native_mode())
+    let end = copy_source("./tools/launcher.ty",1)?
+    write_block(f"{tmp}/cli",0,end)?
+    stage("./build/tachyon",f"{tmp}/cli",f"{tmp}/launcher")?
+    publish(f"{tmp}/modules","./build/modules")?
+    publish(f"{tmp}/launcher","./bin/tachyon")
 }
 
 fn missing(i: Int) -> Bool {
@@ -309,7 +318,8 @@ fn main() {
     if path_kind("./build") == 0 { make_directory("./build") }
     if path_kind("./build") != 2 { message("Expected a local build directory."); quit(1) }
     let pid = process_id()
-    let tmp = f"./build/.native-{pid}"
+    let tick = monotonic_us()
+    let tmp = f"./build/.native-{pid}-{tick}"
     if pid <= 0 or not make_directory(tmp) { message("Cannot reserve a private build directory."); quit(1) }
     let result = direct(tmp,argument(0))
     if run_process(["/bin/rm","-rf",tmp]) != 0 { message("Could not clean the private build directory."); quit(1) }

@@ -248,6 +248,7 @@ pub fn replication_check(directory: String) -> Result[Int, String] {
     let divergent = commit(commit(prefix(leader, 7)?, SwitchTo(51))?, Add(1000))?
     if not same(divergent.live, leader.live) { return Err("Invalid conflict fixture.") }
     save(foreign, divergent)?
+    save(f"{directory}/conflict.tyq", divergent)?
     let expected = f"Actor 13 message 8 differs at {a} row 11 slot 7 and {foreign} row 11 slot 7."
     for trial in 1 to 2 {
         if not refused(catch_up(a, foreign, 5000000)) or explain_conflict(a, foreign)? != expected {

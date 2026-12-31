@@ -135,6 +135,7 @@ fn cg_close(stop) {
 }
 
 fn cg_loop_start() {
+    if mem(157) > 15 { cg_call_native(rt("rt_quantum_tick")) }
     let loop = alloc(4)
     poke(loop, mem(104))
     poke(loop + 1, mem(103))
@@ -945,6 +946,7 @@ fn cg_frame(body, locals, params, self) -> Int {
         i = i + 1
     }
     poke(108, 0)
+    if mem(157) > 15 { cg_call_native(rt("rt_quantum_tick")) }
     cg_expr(body, locals, 1)
     cg_close(0)
     var item = mem(108)
@@ -1082,7 +1084,8 @@ fn lower(body, locals, params, self) -> Int {
     poke(104, 0)
     poke(105, 0)
     cg_prepare()
-    var leaf = mem(106) != 0 and mem(self+43) == 0 and (locals <= 5 or mem(body) == 1)
+    // A checkpoint may call into the runtime, so save the return address.
+    var leaf = mem(157) <= 15 and mem(106) != 0 and mem(self+43) == 0 and (locals <= 5 or mem(body) == 1)
     for i in 0 until params {
         if layout(paramtype(self, i)) >= 0 { leaf = false }
     }

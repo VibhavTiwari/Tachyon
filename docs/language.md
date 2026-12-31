@@ -82,4 +82,16 @@ An evaluation step changes the current expression, local slots, live owners and 
 5. On a normal exit, return, loop exit or propagated error, release owned temporaries and exited slots exactly once, excluding transferred results. Shared buffers remain alive until the final owner releases them. A process trap offers no user cleanup guarantee.
 6. A valid optimization preserves output order, the answer or first trap and ownership obligations. In particular, multiplying by zero cannot discard a failing operand. A constant branch cannot hide an invalid type.
 
-The [inference cases](../tests-native/inference_p4.cases), [ownership cases](../tests-native/ownership_p4.cases), [optimizer cases](../tests-native/vulcan_p4.cases) and [independent integer oracle](../tests-native/differential) provide executable checks. The [proof checker](proofs.md) covers a smaller logic. These tests do not establish a proof of compiler correctness.
+The [inference cases](../tests-native/inference_p4.cases), [ownership cases](../tests-native/ownership_p4.cases), [optimizer cases](../tests-native/vulcan_p4.cases) and [independent integer oracle](../tests-native/gates/src/differential.ty) provide executable checks. The [proof checker](proofs.md) covers a smaller logic. These tests do not establish a proof of compiler correctness.
+
+## Replay the reference model
+
+The [seeded evaluator](../tools/replay.ty) calculates expected values and visible effects from each generated operation before compilation. Run it from the checkout, replacing the first argument below with a fresh absolute directory. The suite uses seed 42. Other seeds from 1 through 2,147,483,646 select different operands and orders.
+
+```text
+./bin/tachyon run tools/replay.ty --production -- /absolute/path/to/new-directory 42
+```
+
+Each seed exercises six scalar cases and forty compound cases in both modes. A compound program permutes 18 operations. The reference model represents a list and its saved copy as four integers plus a separate running score. It checks snapshots, slices, records, tuples, maps, closure captures, move and borrow rules, named calls, integer arithmetic, error propagation and cancellation. For Boolean, option, result and three-variant enum matches it exercises every nonempty set of explicit cases, partial sets with a wildcard and the wildcard alone.
+
+A static error must precede all effects and produce the same diagnostic in check-only mode. Execution must match the expected output byte for byte, including any lines printed before the first trap. The evaluator deliberately changes a final value and reverses two observable argument effects to check its failure detector. Removing irrelevant operations leaves zero operations for the changed value and one for the reversed pair. The model covers these generated forms. It does not parse arbitrary source, model allocator state or prove compiler correctness.

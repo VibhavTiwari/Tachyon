@@ -1,6 +1,6 @@
-// A small executable model for sequences of value operations. Code generation
-// and evaluation are separate. In particular the model has no move instruction
-// in its output, no compiler IR, and never executes generated expressions.
+// Executable models for the versioned scalar and compound language rules.
+// The reference path computes values directly from the operations. It never
+// parses the generated source, consumes compiler IR or invokes compiled code.
 type Case { steps: List[Int], finish: Int }
 type Outcome { result: String, output: String }
 
@@ -26,6 +26,7 @@ fn generate(seed: Int, finish: Int) -> Case {
 }
 
 fn evaluate(c: Case) -> Outcome {
+    if c.finish >= 6 { return interpret(c) }
     // A type error takes precedence over any runtime effects.
     if c.finish == 3 or c.finish == 4 { return Outcome(result:"reject",output:"") }
     var n = 7
@@ -47,6 +48,7 @@ fn evaluate(c: Case) -> Outcome {
 }
 
 fn source(c: Case) -> String {
+    if c.finish >= 6 { return program(c) }
     let operations = ["n = n+3","n = twice(n)","n = n-1","if n < 12 { n = n+2 }","print(n)",
         "n = n + total(borrowed)",
         "for k in 1 to 4 { if k == 2 { continue }; if k == 4 { break }; n = n + k + 1 - (k / 3) }",
@@ -66,6 +68,221 @@ fn source(c: Case) -> String {
     lines.push(concat("    ",endings.at(c.finish))).push("}").push("").join("\n")
 }
 
+// Keep the scalar corpus above stable for existing seeds. A second
+// generator permutes 18 operations and chooses small operands. The
+// reference state holds five integers. It models snapshots by copying
+// two scalars, without using the compiler's collection or pattern code.
+fn compound(seed: Int, finish: Int) -> Case {
+    var random = (seed+finish-1)%2147483646+1
+    let shift = random%18
+    var steps: List[Int] = []
+    for i in 0 until 18 {
+        random = (random*48271)%2147483647
+        steps = steps.push((shift+5*i)%18 * 7 + random%7)
+    }
+    Case(steps:steps,finish:finish)
+}
+
+// 6..13 choose a result, first trap or illegal use. For 14 and above,
+// encode a pattern family, a three-bit coverage set and a wildcard bit.
+// Every nonempty subset is exercised with and without a final wildcard
+// except when adding the wildcard itself would be unreachable.
+fn endings() {
+    var all = [6,7,8,9,10,11,12,13]
+    for family in 0 until 4 {
+        let full = if family == 3 { 7 } else { 3 }
+        all = all.push(14 + family*16 + 8)
+        for mask in 1 to full {
+            let id = 14 + family*16 + mask
+            all = all.push(id)
+            if mask != full { all = all.push(id+8) }
+        }
+    }
+    all
+}
+
+fn static_error(finish: Int) -> String {
+    if finish == 3 or finish == 10 { return "needs Int" }
+    if finish == 4 or finish == 11 { return "has moved" }
+    if finish == 12 { return "is borrowed here" }
+    if finish == 13 { return "needs Int" }
+    if finish < 14 or finish == 78 { return "" }
+    let family = (finish-14)/16
+    let mask = (finish-14)%16
+    if mask >= 8 { return "" }
+    if family == 3 {
+        let variants = ["Stop","Left","Both"]
+        for i in 0 until variants.len() {
+            if band(mask,shl(1,i)) == 0 { return f"'{variants.at(i)}' is missing from this match" }
+        }
+        return ""
+    }
+    if mask == 3 { return "" }
+    if family == 0 { return if mask == 1 { "missing false" } else { "missing true" } }
+    if family == 1 { return if mask == 1 { "Add 'None" } else { "Add 'Some" } }
+    if mask == 1 { "Add 'Err" } else { "Add 'Ok" }
+}
+
+fn interpret(c: Case) -> Outcome {
+    // Exhaustiveness, ownership and types are checked before any effects.
+    if static_error(c.finish) != "" { return Outcome(result:"reject",output:"") }
+    var a = 3
+    var b = 8
+    var first = a
+    var second = b
+    var score = 7
+    var output: List[String] = []
+    for encoded in c.steps {
+        let op = encoded/7
+        let k = encoded%7
+        if op == 0 {
+            first = a
+            second = b
+            a = score+k
+            score = first+second
+        } else if op == 1 {
+            score = score+b
+            b = k
+        } else if op == 2 {
+            score = score+a
+        } else if op == 3 {
+            if k%3 == 0 { score = a+b }
+            else if k%3 == 1 { score = first+second }
+            else { score = -4 }
+        } else if op == 4 {
+            if k%3 == 0 { score = 0 }
+            else if k%3 == 1 { score = a }
+            else { score = score+a+b }
+        } else if op == 5 {
+            if k%4 == 1 { score = a }
+            else if k%4 == 2 { score = b }
+            else { score = -1 }
+        } else if op == 6 {
+            if k == 0 or k == 1 {
+                output = output.push("ok\n")
+                score = if k == 0 { a+1 } else { b+1 }
+            } else {
+                output = output.push(if k == 4 { "cancelled\n" } else { "absent\n" })
+                score = -2
+            }
+        } else if op == 7 { score = if k%2 == 0 { a } else { b } }
+        else if op == 8 { score = if k == 0 { first } else if k == 1 { second } else { score+3 } }
+        else if op == 9 { score = if k == 3 { 17 } else { score-2 } }
+        else if op == 10 { a = a+score; b = b+score; score = 0 }
+        else if op == 11 { score = a+b; a = k }
+        else if op == 12 {
+            output = output.push("left\n").push("right\n")
+            score = a-b
+        } else if op == 13 { b = k; score = score+a+b }
+        else if op == 14 { score = score+a+b }
+        else if op == 15 { score = score + (if k%2 == 0 { first } else { second }) }
+        else if op == 16 { score = score + [-11,-7,-4,0,4,7,11].at(k) }
+        else { output = output.push(f"{score}\n").push(f"{a+b}\n").push(f"{first+second}\n") }
+    }
+    if c.finish == 7 { return Outcome(result:"bounds",output:output.join("")) }
+    if c.finish == 8 { return Outcome(result:"missing",output:output.join("")) }
+    if c.finish == 9 { return Outcome(result:"byte",output:output.join("")) }
+    var value = score+a+b+first+second
+    if c.finish >= 14 and c.finish != 78 {
+        let family = (c.finish-14)/16
+        let count = if family == 3 { 3 } else { 2 }
+        let choice = (score%count+count)%count
+        let mask = (c.finish-14)%8
+        if band(mask,shl(1,choice)) == 0 { value = -9 }
+        else if family == 0 { value = if choice == 0 { a } else { b } }
+        else if family == 1 { value = if choice == 0 { score } else { 0 } }
+        else if family == 2 { value = if choice == 0 { score+1 } else { -1 } }
+        else if choice == 0 { value = 0 }
+        else if choice == 1 { value = a }
+        else { value = score+a+b }
+    }
+    Outcome(result:"value",output:output.push(f"{value}\n").join(""))
+}
+
+fn final_expression(id: Int) -> String {
+    if id == 78 { return "score + data.sum() + saved.sum()" }
+    if id < 14 {
+        let choices = ["score + data.sum() + saved.sum()",
+            "data.at(2) + (1 / 0)",
+            "table.at(9) + (9223372036854775807 + 1)",
+            "bytes([3, 256]).len() + (1 / 0)",
+            "if false { Pair(items: data, score: true).score } else { score }",
+            "let taken = move(saved); saved.sum()",
+            "let view = borrow(data); data = data.update(0, 1); view.sum()",
+            "match data[0] { Some(n) => n, None => false }"]
+        return choices.at(id-6)
+    }
+    let kind = (id-14)/16
+    let mask = (id-14)%16
+    let heads = ["score % 2 == 0","optional(score)","decision(score)","route(data, score, (score%3+3)%3)"]
+    let branches = [["true => data.first()", "false => data.last()"],
+        ["Some(n) => n", "None => 0"], ["Ok(n) => n + 1", "Err(_) => -1"],
+        ["Stop => 0", "Left(n) => n", "Both(p) => p.score + p.items.sum()"]]
+    let options = branches.at(kind)
+    var arms: List[String] = []
+    for i in 0 until options.len() {
+        if band(mask, shl(1,i)) != 0 { arms = arms.push(options.at(i)) }
+    }
+    if mask >= 8 { arms = arms.push("_ => -9") }
+    let cases = arms.join(", ")
+    f"match {heads.at(kind)} {{ {cases} }}"
+}
+
+fn program(c: Case) -> String {
+    var code = [
+        "type Pair { items: List[Int], score: Int }",
+        "enum Route { Stop, Left(Int), Both(Pair) }",
+        "fn route(xs: List[Int], n: Int, k: Int) -> Route {",
+        "    if k == 0 { Stop } else if k == 1 { Left(xs.first()) } else { Both(Pair(items: xs, score: n)) }",
+        "}",
+        "fn optional(n: Int) -> Option[Int] { if n%2 == 0 { Some(n) } else { None } }",
+        "fn decision(n: Int) -> Result[Int,String] { if n%2 == 0 { Ok(n) } else { Err(\"odd\") } }",
+        "fn lookup(xs: List[Int], k: Int) -> Result[Int,String] {",
+        "    match xs[k] { Some(v) => Ok(v), None => Err(\"absent\") }",
+        "}",
+        "fn checked(xs: List[Int], k: Int) -> Result[Int,String] {",
+        "    if k == 4 { cancel() }",
+        "    let n = lookup(xs,k)?",
+        "    print(\"ok\")",
+        "    Ok(n+1)",
+        "}",
+        "fn total(read xs: List[Int]) { xs.sum() }",
+        "fn tap(label: String, value: Int) { print(label); value }",
+        "fn subtract(left: Int, right: Int) { left - right }",
+        "fn main() {",
+        "    var data = [3,8]",
+        "    var saved = data",
+        "    var score = 7"]
+    let expressions = [
+        "saved = data; data = data.update(0, score+k); score = saved.sum()",
+        "let p = Pair(items: data, score: score); data = data.update(1,k); score = p.items.last()+p.score",
+        "let pair = (score,data); score = pair[0] + pair[1].first()",
+        "let map = {0:data,1:saved}; score = match map[k%3] { Some(xs) => xs.sum(), None => -4 }",
+        "score = match route(data,score,k%3) { Stop => 0, Left(n) => n, Both(p) => p.items.sum()+p.score }",
+        "score = match data[k%4-1] { Some(n) => n, None => -1 }",
+        "score = match checked(data,k) { Ok(n) => n, Err(s) => { print(s); -2 } }",
+        "score = match k%2 == 0 { true => data.first(), false => data.last() }",
+        "score = match k { 0 => saved.first(), 1 => saved.last(), _ => score+3 }",
+        "let word = if k == 3 { \"yes\" } else { \"no\" }; score = match word { \"yes\" => 17, _ => score-2 }",
+        "let bump = fn(v) { v+score }; score = 0; data = data.map(bump)",
+        "let old = data[0 until 2]; data = data.update(0,k); score = old.sum()",
+        "score = tap(\"left\",data.first()).subtract(right: tap(\"right\",data.last()))",
+        "let edit = exclusive(data); edit = edit.update(1,k); score = score+edit.sum()",
+        "let view = borrow(data); score = score+total(view)",
+        "let copy = saved; let taken = move(copy); score = score+taken.at(k%2)",
+        "score = score + (k-3)*7/2 + (k-3)%2",
+        "print(score); print(data.sum()); print(saved.sum())"]
+    for encoded in c.steps {
+        // In the negative control only, reverse the observable call order.
+        let operation = if c.finish == 78 and encoded/7 == 12 {
+            "score = tap(\"right\",data.first()).subtract(right: tap(\"left\",data.last()))"
+        } else { expressions.at(encoded/7) }
+        code = code.push(f"    if true {{ let k = {encoded%7}; {operation} }}")
+    }
+    if c.finish == 8 { code = code.push("    let table = {0:score}") }
+    code.push(concat("    ",final_expression(c.finish))).push("}").push("").join("\n")
+}
+
 fn read_text(path: String) -> Result[String,String] {
     let f = open_file(path)?
     var lines: List[String] = []
@@ -81,6 +298,37 @@ fn read_text(path: String) -> Result[String,String] {
     Ok(lines.join(""))
 }
 
+// Comparisons include all bytes, even trailing newlines and text printed
+// before a trap. Read an extra byte so a matching prefix cannot pass.
+fn exact(path: String, expected: String) -> Result[Bool,String] {
+    let file = open_file(path)?
+    let limit = textlen(expected)+1
+    if limit > workspace_size() { return Err("Generated output exceeds the comparison workspace.") }
+    var n = 0
+    while n < limit {
+        let got = read_block(file,n,limit-n)
+        if got < 0 { return Err(f"Cannot read {path}.") }
+        if got == 0 { break }
+        n = n+got
+    }
+    if n != limit-1 { return Ok(false) }
+    for i in 0 until n {
+        if octet(i) != textbyte(expected,i) { return Ok(false) }
+    }
+    Ok(true)
+}
+
+fn trap_text(reason: String) -> Result[String,String] {
+    let key = if reason == "divide" { "divzero" } else { reason }
+    let file = open_file("tests-native/traps.tsv")?
+    while true {
+        let row = read_line(file)?
+        let parts = row.split("\t")
+        if parts.len() == 2 and parts.first() == key { return Ok(concat(parts.last(),"\n")) }
+    }
+    Err("Missing trap expectation.")
+}
+
 fn run_case(c: Case, mode: String, prefix: String) -> Result[String,String] {
     let src = concat(prefix,".ty")
     let out = concat(prefix,".out")
@@ -88,27 +336,30 @@ fn run_case(c: Case, mode: String, prefix: String) -> Result[String,String] {
     let build = concat(prefix,".log")
     write_scratch(src,source(c))?
     let expected = evaluate(c)
-    let code = run_files(["./bin/tachyon",src,mode,"-o",prefix],"-","-",build)
+    let events = concat(prefix,".build-out")
+    let code = run_files(["./bin/tachyon",src,mode,"-o",prefix],"-",events,build)
+    if not exact(events,"")? { return Ok("compiler output") }
     if code != 0 {
         if code != 1 or path_kind(prefix) != 0 { return Err(f"Compiler failed at {src}.") }
         let report = read_text(build)?
         if expected.result != "reject" or report == "" { return Ok("unexpected rejection") }
-        let clue = if c.finish == 3 { "needs Int" } else { "has moved" }
+        let clue = static_error(c.finish)
         if report.split(clue).len() < 2 { return Ok("different diagnostic") }
+        let log = concat(prefix,".check")
+        let check = run_files(["./bin/tachyon",src,"--check","-o",prefix],"-","-",log)
+        if check != 1 or path_kind(prefix) != 0 or not exact(log,report)? { return Ok("check-only diagnostic") }
         return Ok("")
     }
     if expected.result == "reject" { return Ok("unexpected acceptance") }
+    if not exact(build,"")? { return Ok("unexpected build diagnostic") }
     let status = run_files([prefix],"-",out,err)
     if status != 0 and status != 1 { return Err(f"Unexpected process status {status}.") }
-    let stdout = read_text(out)?
-    let stderr = read_text(err)?
     if status == 0 and expected.result != "value" { return Ok("missing trap") }
     if status == 1 {
         if expected.result == "value" { return Ok("unexpected trap") }
-        let message = if expected.result == "divide" { "divide by zero" } else { "out of range" }
-        if stderr.split(message).len() != 2 { return Ok("wrong trap") }
-    } else if stderr != "" { return Ok("unexpected diagnostic") }
-    if stdout != expected.output { return Ok("value or order") }
+        if not exact(err,trap_text(expected.result)?)? { return Ok("wrong trap") }
+    } else if not exact(err,"")? { return Ok("unexpected diagnostic") }
+    if not exact(out,expected.output)? { return Ok("value or order") }
     Ok("")
 }
 
@@ -213,13 +464,30 @@ fn replay() -> Result[Int,String] {
                 }
             } else if finish == 5 { return Err("Missed the intentionally changed result.") }
         }
+        for finish in endings() {
+            let c = compound(seed,finish)
+            let prefix = f"{dir}/{seed}{mode}-{finish}"
+            let failure = run_case(c,mode,prefix)?
+            if failure != "" {
+                reduce(c,mode,failure,f"{prefix}-reduced")?
+                return Err(f"Seed {seed} failed. See {prefix}-reduced.ty for {failure}.")
+            }
+        }
+        let mutation = compound(seed,78)
+        let path = f"{dir}/{seed}{mode}-order"
+        let problem = run_case(mutation,mode,path)?
+        if problem != "value or order" or reduce(mutation,mode,problem,f"{path}-reduced")? != 1 {
+            return Err("Expected exactly one reversed call to remain after reduction.")
+        }
         control(dir,mode)?
     }
-    print(f"Seed {seed} passed in both modes. Reduced the injected mismatch from 12 operations to zero.")
+    print(f"Seed {seed} passed in both modes with six scalar and {endings().len()} compound cases.")
+    print("Reduced the value mutation to zero operations and the ordering mutation to one.")
     Ok(0)
 }
 
 fn main() {
+    workspace(4096)
     let result = match arg(0) {
         Ok(flag) => {
             if flag == "compare" { time_pair(arg_or_empty(1),arg_or_empty(2)) } else { replay() }

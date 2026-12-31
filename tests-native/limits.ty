@@ -1,0 +1,55 @@
+// Test-only entry for the ARM64 emitter. Produce a small executable that
+// applies a resource limit to one child before executing it with the original
+// environment. Never lower the parent test driver's limits.
+fn emit_limit(resource: Int, maximum: Int) {
+    r_mov(19,1)
+    r_mov(20,2)
+    r_sub_imm(31,31,32)
+    if resource == 1 {
+        // Darwin __sigaction, SIGXFSZ = 25. Explicitly ignore the signal so
+        // the write returns EFBIG and the program can clean up its temporary.
+        r_mov_imm(9,1)
+        r_str(9,31,0)
+        r_str(31,31,8)
+        r_str(31,31,16)
+        r_str(31,31,24)
+        r_mov_imm(0,25)
+        r_add_imm(1,31,0)
+        r_mov_imm(2,0)
+        host_syscall(46)
+        r_b_cond(2,"failed")
+    }
+    r_mov_imm(9,maximum)
+    r_str(9,31,0)
+    r_str(9,31,8)
+    r_mov_imm(0,resource)
+    r_add_imm(1,31,0)
+    host_syscall(195) // setrlimit
+    r_b_cond(2,"failed")
+    r_ldr(0,19,8)
+    r_add_imm(1,19,8)
+    r_mov(2,20)
+    host_syscall(59) // execve(argv[1], argv + 1, envp)
+    r_label("failed")
+    r_mov_imm(0,126)
+    host_syscall(1)
+    r_resolve()
+}
+
+fn main() {
+    init()
+    match arg(0) {
+        Ok(kind) => {
+            if kind == "cpu" { emit_limit(0,120) }
+            else if kind == "files" { emit_limit(8,32) }
+            else if kind == "size" { emit_limit(1,2048) }
+            else { quit(2) }
+        }
+        Err(_) => quit(2)
+    }
+    let base = mem(21) * 8 - 4096
+    let count = image(base,pos()*4)
+    if count == 0 { quit(1) }
+    send(base,count)
+    quit(0)
+}

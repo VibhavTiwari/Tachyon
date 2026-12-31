@@ -35,10 +35,10 @@ Each emulated target had 1,000 cases in each mode, for 12,000 checks in total. P
 From the repository root, select a fresh directory for each target.
 
 ```sh
-./tools/target-kit linux-arm64 build/kit-arm
-./tools/target-kit windows-x86_64 build/kit-win
-./tools/target-kit linux-riscv64 build/kit-rv
-./tools/target-kit android-arm64 build/kit-android
+./bin/tachyon target-kit linux-arm64 build/kit-arm
+./bin/tachyon target-kit windows-x86_64 build/kit-win
+./bin/tachyon target-kit linux-riscv64 build/kit-rv
+./bin/tachyon target-kit android-arm64 build/kit-android
 ```
 
 Use `linux-x86_64` for a local control. Each kit contains two independently checked builds of the examples, one for each mode. The input `41` should print `true` and `42` on separate lines. A second program uses the same input as an invalid index. It must exit with code 1, no standard output and the expected diagnostic.
@@ -48,12 +48,47 @@ Copy each kit to a private, executable directory on its destination. Compare `SH
 | System | Command |
 | --- | --- |
 | Linux | `./verify-host` |
-| Windows Command Prompt | `.\verify-host.cmd` |
-| Android device shell | `sh ./verify-host` in an executable test directory such as a private subdirectory of `/data/local/tmp` |
+| Windows x86-64 | Follow the Windows checks below. |
+| Android ARM64 | Run `./verify-host` in a private executable directory under `/data/local/tmp`. |
 
-On Windows, compare the launcher and verifier hashes with the trusted manifest before starting the kit. The launcher uses Windows file redirection to preserve binary data. The native [checker](../tools/verify-windows.ty) requires the complete Windows inventory in order, the right target marker and a matching SHA-256 digest for every entry. The launcher allows five minutes per compiler or test process, checks exit codes and both output streams, and compares each rebuilt compiler before using it. Record the Windows page size separately. The Windows launcher still needs an end-to-end run on a physical Windows host.
+The [Linux verifier](../tools/verify-linux.ty) reads the operating system, processor, model and page size, compares the complete inventory and tests the examples. The Android kit uses the ARM64 Linux syscall ABI for the verifier and the Android target for both example binaries. A device policy that blocks process creation or execution prevents verification.
 
-The Linux ARM64, Linux x86-64 and Windows kits include a cross-built compiler and the exact source inputs. The verifier compares the seed with two successive rebuilds, then compares a sample from the last compiler with the original production program. Record the revision, model, OS, page size, printed hashes and exit status. Omit serial numbers, credentials and signing material.
+The Linux ARM64, Linux x86-64 and Windows kits also include a cross-built compiler and the exact source inputs. Compare the seed with two successive rebuilds, then compare a sample from the last compiler with the original production program. Record the revision, model, OS, page size, printed hashes and exit status. Omit serial numbers, credentials and signing material.
+
+### Windows checks
+
+Use a trusted x86-64 Command Prompt. Compare the manifest and verifier hashes against the originals before starting. The [stream verifier](../tools/windows-stream.ty) uses fixed file lengths and SHA-256. The [independent checker](../tools/verify-windows.ty) can also accept the manifest followed by the target file and one independently computed hexadecimal SHA-256 per line in manifest order.
+
+Run each command separately in a fresh kit. Check the exit code after every process and stop on unexpected results. Use a five-minute limit per process. The Windows target currently requires manual process supervision. The first two commands verify the transferred files. The first reads the files in manifest order, preserving all binary bytes.
+
+```text
+copy /b SHA256SUMS+bounds-dev.exe+bounds-production.exe+bounds.ty+compiler.input+error+expected+sample.input+seed.exe+smoke-dev.exe+smoke-production.exe+smoke.ty+stdin+target+verify-files.exe+verify-host.exe kit.bin
+.\verify-host.exe <kit.bin
+```
+
+The smoke checks must exit with status 0 and empty error files. The bounds checks must exit with status 1 and empty output files. Check the last exit status with `echo %ERRORLEVEL%` immediately after each command.
+
+```text
+.\smoke-dev.exe <stdin >smoke1.out 2>smoke1.err
+.\smoke-production.exe <stdin >smoke2.out 2>smoke2.err
+.\bounds-dev.exe <stdin >bounds1.out 2>bounds1.err
+.\bounds-production.exe <stdin >bounds2.out 2>bounds2.err
+```
+
+Every command below must succeed. Stop before running any compiler that differs from the previous one. The final check compares both smoke results, both bounds diagnostics, the two compiler rebuilds and the compiled sample with their trusted hashes.
+
+```text
+.\seed.exe <compiler.input >stage2.exe
+fc /b seed.exe stage2.exe
+.\stage2.exe <compiler.input >stage3.exe
+fc /b stage2.exe stage3.exe
+.\stage3.exe <sample.input >app.exe
+fc /b smoke-production.exe app.exe
+copy /b target+SHA256SUMS+smoke1.out+smoke2.out+bounds1.err+bounds2.err+stage2.exe+stage3.exe+app.exe results.bin
+.\verify-host.exe <results.bin
+```
+
+The [host controls](../tools/platform/src/kit.ty) cross-build all five kits and exercise both Windows verifiers against valid and intentionally damaged inputs on the build host. Running the complete checks on Windows and Android remains open.
 
 ## Mobile apps
 
@@ -61,9 +96,9 @@ Follow the [phone integration checks](../examples/mobile/README.md) for both bui
 
 ## Compare compiler timings
 
-Run `./tools/compare-builds --fixtures build/comparison` in a fresh location to create [Rattle](https://github.com/anthropics/rattle/blob/main/rattle/README.md) Rust-dialect and Tachyon examples with 8 and 512 helpers. A one-line edit changes an addition from 1 to 2. All four Tachyon control runs passed. This step produces no comparative timing.
+Run `./bin/tachyon compare-builds --fixtures build/comparison` in a fresh location to create [Rattle](https://github.com/anthropics/rattle/blob/main/rattle/README.md) Rust-dialect and Tachyon examples with 8 and 512 helpers. A one-line edit changes an addition from 1 to 2. All four Tachyon control runs passed. This step produces no comparative timing.
 
-On Linux x86-64, use `./tools/compare-builds --run /absolute/path/to/driver build/paired` with a trusted, installed compiler and an independently reviewed adapter.
+On Linux x86-64, use `./bin/tachyon compare-builds --run /absolute/path/to/driver build/paired` with a trusted, installed compiler and an independently reviewed adapter.
 
 - `driver describe` must print separate lines for `rattle=REVISION`, `proofs=enabled` and `checks=DESCRIPTION`. Review the actual [language rules](https://github.com/anthropics/rattle/blob/main/rattle/docs/GUIDE.md), proof obligations and arithmetic settings before accepting a comparison.
 - `driver build SOURCE.rt OUTPUT PRIVATE_DIR` must produce an executable. Use only the supplied private directory for the build cache. Each pair starts with a new home directory and reuses it for the edit.

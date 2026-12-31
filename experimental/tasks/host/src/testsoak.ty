@@ -1,0 +1,83 @@
+module testsoak
+from wire import root
+from wire import run
+from wire import yes
+from wire import check
+from wire import header_line
+from soak import duration
+from soak import faults
+from soak import minute
+from pool import drained
+from pool import init
+
+fn has(line: String, word: String) -> Bool { line.split(" ").contains(word) }
+
+fn reject(cmd: List[String]) -> Result[Int,String] {
+    check(run_files(cmd,"-","-","-") != 0,"Unexpected success.")
+}
+
+fn timing(w: String) -> Result[Int,String] {
+    let valid = ["60","60s","1m","24h","86401","7d","30d","100d","forever"]
+    let seconds = [60,60,60,86400,86401,604800,2592000,8640000,0]
+    for i in 0 until valid.len() { check(duration(valid.at(i))? == seconds.at(i),"Incorrect duration.")? }
+    for invalid in ["0","-1","x","01","30 d","7days","3.5","9223372036854775808","9223372036854775807d"] {
+        check(not yes(duration(invalid)),"Malformed duration accepted.")?
+    }
+    check(faults(60,60) == 7 and faults(86400,0) == 7 and faults(604800,604800) == 49 and faults(2592000,0) == 210,"Fault schedule.")?
+    init(8,1,2000)
+    poke(304,2147483647)
+    poke(597,1)
+    check(not drained(0),"Unexpected restart ignored.")?
+    poke(300,1)
+    check(not drained(1),"Pending work ignored.")?
+    poke(300,0)
+    check(drained(1) and mem(304) == 0 and mem(302) == 1 and mem(597) == 0,"Restart budget.")?
+    let history = f"{w}/history"
+    minute(history,"1\t2\t3\t4\t5\t6\t7\t8\n")?
+    let file = f"{history}.minutes"
+    let size = lane_size(file)
+    check(size > 0,"Missing history.")?
+    let data = open_file(file)?
+    check(read_block(data,8388608,size) == size,"Read history.")?
+    write_block(file,8388608,8388608)?
+    minute(history,"2\t3\t4\t5\t6\t7\t8\t9\n")?
+    check(lane_size(f"{file}.1") == 8388608 and lane_size(file) > 0 and lane_size(file) < 512,"History rotation.")
+}
+
+pub fn test_soak(w: String) -> Result[Int,String] {
+    timing(w)?
+    let exe = executable_arg()?
+    let dir = root()
+    let path = f"{w}/run"
+    reject([exe,dir,"soak","0","--output",path])?
+    reject([exe,dir,"soak","forever","--output"])?
+    check(path_kind(path) == 0,"Unrequested output.")?
+    write_file(f"{w}/other","personal\n")?
+    run(["/bin/ln","-s",f"{w}/other",f"{w}/link"])?
+    for suffix in ["other","link"] { reject([exe,dir,"soak","1","--output",f"{w}/{suffix}"])? }
+    check(header_line(f"{w}/other")? == "personal","Unrelated file overwritten.")?
+    reject([exe,dir,"wrong-counter",f"{w}/failed"])?
+    let failure = header_line(f"{w}/failed")?
+    check(has(failure,"status=failed") and has(failure,"reason=Counter_mismatch"),"Faulty worker did not fail closed.")?
+    let child = spawn_files([exe,dir,"soak","forever","--output",path],"-","-","",29)
+    check(child > 0,"Could not start interruption test.")?
+    let deadline = monotonic_us()+30000000
+    while true {
+        check(monotonic_us() < deadline and worker_poll(29) == -3,"Background worker failed to start.")?
+        if path_kind(path) == 1 and has(header_line(path)?,"status=running") { break }
+        lane_sleep(20)
+    }
+    let error_file = f"{w}/collision"
+    check(run_files([exe,dir,"soak","1","--output",path],"-",error_file,"-") != 0 and
+        has(header_line(error_file)?,"already"),"Writer collision.")?
+    check(worker_poll(29) == -3,"Worker exited before termination test.")?
+    run(["/bin/kill","-TERM",text_int(child)])?
+    check(worker_join(29) != 0,"Interrupted task passed.")?
+    let saved = header_line(path)?
+    check(has(saved,"status=interrupted") and has(saved,"reason=TERM"),"Missing interruption status.")?
+    run([exe,dir,"soak","60","--output",path])?
+    check(header_line(f"{path}.previous")? == saved,"Previous status lost.")?
+    run([f"{dir}/bin/tachyon","run",f"{dir}/tools/evidence.ty","--production","--","minute",path])?
+    print("Duration, isolation, interruption, stress and one-minute progress checks passed.")
+    Ok(0)
+}

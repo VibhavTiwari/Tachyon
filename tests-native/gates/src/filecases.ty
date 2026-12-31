@@ -1,0 +1,133 @@
+module filecases
+from io import ensure
+from io import invoke
+from io import command
+from io import save
+from io import lines
+from io import empty
+from io import exact
+from io import extend
+from io import limit
+from io import block
+from io import put
+
+// Extract the opening example, including blank lines, from the user guide.
+fn guide(root: String) {
+    var inside = false
+    var body: List[String] = []
+    for line in lines(f"{root}/docs/files.md") {
+        if line == "```tachyon" { inside = true }
+        else if inside and line == "```" { inside = false; break }
+        else if inside { body = body.push(line) }
+    }
+    ensure(body.len() > 0 and not inside, "Missing Tachyon example in docs/files.md.")
+    save("count.ty", body.push("").join("\n"))
+    save("my notes.txt", "first\n\nlast")
+}
+
+fn inputs() {
+    // A euro sign straddles the 4,032-byte boundary. Include CRLF,
+    // an empty line, an invalid byte and a last line without an LF.
+    for i in 0 until 4031 { setbyte(i, 48) }
+    let n = put(4031, "€\r\nsecond\n\n")
+    setbyte(n, 192)
+    block("data file", 0, put(n+1, "\nlast"))
+    setbyte(0, 237)
+    setbyte(1, 160)
+    setbyte(2, 128)
+    setbyte(3, 10)
+    block("bad", 0, 4)
+    setbyte(0, 192)
+    setbyte(1, 0)
+    block("invalid-argument", 0, 2)
+    save("stdin", "alpha\nbeta\n")
+    save("destination", "first")
+    invoke(["/bin/ln", "-s", "destination", "link"])
+    invoke(["/bin/ln", "destination", "hardlink"])
+    save("hello", "hello world\n")
+    save("blank", "\n")
+    save("text", "bad\n")
+    for i in 0 until 32768 { setbyte(i, 48) }
+    setbyte(32768, 10)
+    block("large", 0, 32769)
+}
+
+fn reject_invalid(ty: String) {
+    let invalid = ["read_line(0)", "read_line(\"data file\")", "open_file(1)", "arg(true)",
+        "write_file(\"out\", \"text\", 3)", "write_file(\"out\", 2)", "File(3)"]
+    for i in 0 until invalid.len() {
+        let expr = invalid.at(i)
+        save("reject.ty", f"fn main() {{ {expr}; 0 }}\n")
+        let err = f"reject-{i}"
+        let rc = run_files([ty, "reject.ty", "--check"], "-", "-", err)
+        ensure(rc == 1 and not empty(err), f"Expected rejection of {expr}.")
+    }
+    0
+}
+
+fn expect(argv: List[String], input_path: String, name: String, expected: String) {
+    command(argv, input_path, name, "")
+    exact(name, expected)
+}
+
+fn exercise(ty: String, mode: String, files: List[String], size: List[String]) {
+    let count = [ty, "run", "count.ty", f"--{mode}", "--"]
+    expect(extend(count, ["my notes.txt", "count.txt"]), "-", f"{mode}-guide", "Count saved.\n")
+    exact("count.txt", "3\n")
+    let rc = run_files(extend(count, ["bad", "count.txt"]), "-", f"{mode}-bad", "")
+    ensure(rc == 1, "A failed read should return status 1.")
+    exact(f"{mode}-bad", "utf8\n")
+    exact("count.txt", "3\n")
+    for name in ["read", "write", "arg", "path", "protected"] {
+        invoke([ty, f"{name}.ty", f"--{mode}", "-o", f"{name}.app"])
+    }
+    // Tachyon String cannot contain an invalid UTF-8 byte. Pass the raw
+    // NUL-delimited argument through xargs, which calls the binary directly.
+    let args = ["/usr/bin/env", "LC_ALL=C", "/usr/bin/xargs", "-0", "./arg.app", "", "hello world"]
+    expect(args, "invalid-argument", f"{mode}-args", "argument\n\nhello world\nutf8\nargument\nargument\n")
+    save("report", "keep")
+    expect(["./path.app"], "-", f"{mode}-nul", "path\npath\n")
+    exact("report", "keep")
+    expect(["./read.app", "nowhere"], "-", f"{mode}-missing", "open\n")
+    expect(extend(files, ["./read.app", "data file", "bad"]), "stdin", f"{mode}-read",
+        "alpha\n4034\nsecond\nbeta\n\nutf8\nlast\neof\n")
+    expect(["./write.app", "data out"], "hello", f"{mode}-write", "11\n")
+    exact("data out", "hello world")
+    expect(["./write.app", "data out"], "blank", f"{mode}-blank", "0\n")
+    exact("data out", "")
+    expect(["./write.app", "link"], "text", f"{mode}-link", "replace\n")
+    ensure(path_kind("link") == 3, "Replaced a symlink.")
+    exact("destination", "first")
+    expect(["./protected.app", "destination", "./destination"], "-", f"{mode}-self", "same_file\n")
+    expect(["./protected.app", "destination", "hardlink"], "-", f"{mode}-hard", "same_file\n")
+    expect(["./protected.app", "link", "destination"], "-", f"{mode}-alias", "same_file\n")
+    expect(["./protected.app", "destination", "link"], "-", f"{mode}-replace", "replace\n")
+    exact("destination", "first")
+    expect(["./protected.app", "destination", "data out"], "-", f"{mode}-safe", "6\n")
+    exact("data out", "report")
+    expect(["./write.app", "."], "text", f"{mode}-folder", "replace\n")
+    expect(["./write.app", "missing/file"], "text", f"{mode}-create", "create\n")
+    // Force an actual partial write, then check atomicity and cleanup.
+    expect(extend(size, ["./write.app", "report"]), "large", f"{mode}-limit", "write\n")
+    exact("report", "keep")
+    command(["/bin/ls", "-1A"], "-", f"{mode}-contents", "")
+    for path in lines(f"{mode}-contents") {
+        ensure(path.split("report.tmp.").first() != "", "Leaked an incomplete report.")
+    }
+    0
+}
+
+pub fn file_cases(root: String) {
+    let ty = f"{root}/bin/tachyon"
+    guide(root)
+    inputs()
+    for name in ["read", "write", "arg", "path", "protected"] {
+        invoke(["/bin/cp", f"{root}/tests-native/gates/fixtures/{name}.ty", f"{name}.ty"])
+    }
+    let files = limit(root, "files")
+    let size = limit(root, "size")
+    reject_invalid(ty)
+    for mode in ["dev", "production"] { exercise(ty, mode, files, size) }
+    print("File lifetime, streaming UTF-8, arguments and atomic replacement passed in both modes.")
+    0
+}

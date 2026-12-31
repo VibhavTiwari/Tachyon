@@ -1,0 +1,80 @@
+// Installed as an executable in Git's local hooks directory.
+// Test each distinct committed tree with the clone's Git settings removed.
+fn say(text: String) {
+    let n = textlen(text)
+    for i in 0 until n { setbyte(i,textbyte(text,i)) }
+    setbyte(n,10)
+    warn(0,n+1)
+}
+
+fn attest(tmp: String) -> Result[Int,String] {
+    let file = f"{tmp}/vars"
+    if run_files(["/usr/bin/env","git","rev-parse","--local-env-vars"],"-",file,"") != 0 { return Err("Cannot read Git settings.") }
+    let vars = open_file(file)?
+    var clean = ["/usr/bin/env"]
+    while true {
+        match read_line(vars) {
+            Ok(name) => { clean = clean.push("-u").push(name) }
+            Err(reason) => { if reason != "eof" { return Err(reason) }; break }
+        }
+    }
+    let start = cwd()?
+    var done: Set[String] = set()
+    var i = 0
+    while true {
+        match read_input() {
+            Err(reason) => { if reason != "eof" { return Err(reason) }; break }
+            Ok(line) => {
+                let fields = line.split(" ")
+                if fields.len() != 4 { return Err("Malformed ref update.") }
+                let oid = fields.at(1)
+                if textlen(oid) != 40 and textlen(oid) != 64 { return Err("Invalid object name.") }
+                var deleted = true
+                for j in 0 until textlen(oid) {
+                    let c = textbyte(oid,j)
+                    if (c < 48 or c > 57) and (c < 97 or c > 102) { return Err("Invalid object name.") }
+                    if c != 48 { deleted = false }
+                }
+                if deleted { continue }
+                let target = fields.at(2)
+                i = i+1
+                let rev = f"{tmp}/revision{i}"
+                if run_files(["/usr/bin/env","git","rev-parse","--verify",concat(oid,"^{commit}")],"-",rev,"") != 0 {
+                    return Err(f"Cannot test {target}. It needs to point to a commit.")
+                }
+                let commit = read_line(open_file(rev)?)?
+                if done.contains(commit) { continue }
+                done = done.insert(commit)
+                say(f"Testing {target} at {commit} before push.")
+                let dir = f"{tmp}/snapshot{i}"
+                let archive = f"{dir}.tar"
+                if not make_directory(dir) or run_files(["/usr/bin/env","git","archive","--format=tar",f"--output={archive}",commit],"-","","") != 0 {
+                    return Err("Cannot archive this revision.")
+                }
+                if run_files(["/usr/bin/env","-u","TAR_OPTIONS","tar","-xf",archive,"-C",dir],"-","","") != 0 or not change_directory(dir) {
+                    return Err("Cannot open the test snapshot.")
+                }
+                let driver = if target_id() == 0 { "./bootstrap/native-macos-arm64" } else { "./bootstrap/native-linux-x86_64" }
+                if path_kind(driver) != 1 or run_files(clean.push(driver).push("--verify"),"-","","") != 0 or path_kind("./bin/tachyon") != 1 or run_files(clean.push("./bin/tachyon").push("test"),"-","","") != 0 {
+                    return Err(f"Push stopped. Fix the failing checks for {target} and push again.")
+                }
+                if not change_directory(start) { return Err("Cannot restore checkout.") }
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn main() {
+    workspace(65536)
+    let pid = process_id()
+    let tick = monotonic_us()
+    let tmp = f"/tmp/tachyon-push-{pid}-{tick}"
+    if pid <= 0 or not make_directory(tmp) { say("Cannot reserve private push directory."); quit(1) }
+    let result = attest(tmp)
+    if run_process(["/bin/rm","-rf",tmp]) != 0 { quit(1) }
+    match result {
+        Ok(status) => quit(status)
+        Err(reason) => { say(reason); quit(1) }
+    }
+}

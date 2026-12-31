@@ -1,0 +1,164 @@
+// Standalone native verifier for Linux and the Android ARM64 test kit.
+// Compare the manifest and this executable with the trusted copy first.
+// Commands and file paths come exclusively from this program.
+fn android() { path_kind("/system/bin/getprop")!=0 }
+
+fn system(name: String) -> String {
+    if android() { return concat("/system/bin/",name) }
+    let full = concat("/usr/bin/",name)
+    if path_kind(full)==0 { return concat("/bin/",name) }
+    full
+}
+
+fn expect(condition: Bool,reason: String) -> Result[Int,String] {
+    if not condition { return Err(reason) }
+    Ok(0)
+}
+
+fn checked(command: List[String]) -> Result[Int,String] {
+    expect(run_process(command)==0,f"Failed to run {command.first()}.")
+}
+
+fn compare(a: String,b: String) -> Result[Int,String] {
+    expect(run_process([system("cmp"),"-s",a,b])==0,f"Files {a} and {b} differ.")
+}
+
+fn empty(path: String) -> Result[Int,String] {
+    let file = open_file(path)?
+    expect(read_block(file,0,1)==0,f"Expected empty file {path}.")
+}
+
+fn capture(w: String,cmd: List[String],src: String) -> Result[String,String] {
+    let path = f"{w}/capture"
+    let rc = run_files(cmd,src,path,"")
+    let file = open_file(path)?
+    checked([system("rm"),"-f",path])?
+    expect(rc==0,f"Could not run {cmd.join(" ")}.")?
+    Ok(read_line(file)?.trim())
+}
+
+fn board() -> Result[String,String] {
+    if path_kind("/proc/device-tree/model")!=0 {
+        let path = open_file("/proc/device-tree/model")?
+        let data = read_line(path)?
+        var n = 0
+        while n<textlen(data) and textbyte(data,n)!=0 { n = n+1 }
+        if n>0 { return Ok(text_slice(data,0,n)) }
+    }
+    let cpu = open_file("/proc/cpuinfo")?
+    while true {
+        match read_line(cpu) {
+            Ok(line) => {
+                let halves = line.split(":")
+                if halves.len()==2 and halves.first().trim()=="model name" { return Ok(halves.last().trim()) }
+            }
+            Err(_) => { break }
+        }
+    }
+    match get_env("DEVICE_MODEL") {
+        Ok(name) => Ok(name)
+        Err(_) => Err("Set DEVICE_MODEL to the actual board model.")
+    }
+}
+
+fn hash(w: String,name: String) -> Result[String,String] {
+    expect(path_kind(name)==1,f"Expected a regular file for {name}.")?
+    let digest = capture(w,[system("sha256sum")],name)?.split(" ").first()
+    expect(textlen(digest)==64,"Expected a SHA-256 digest.")?
+    Ok(digest)
+}
+
+fn integrity(w: String,target: String,compiler: Bool) -> Result[Int,String] {
+    var files = ["bounds-dev","bounds-production","bounds.ty"]
+    if compiler { files = files.push("compiler.input") }
+    files = files.push("error").push("expected")
+    if compiler { files = files.push("sample.input").push("seed") }
+    for name in ["smoke-dev","smoke-production","smoke.ty","stdin","target","verify-host"] { files = files.push(name) }
+    var sums: List[String] = []
+    for name in files { sums = sums.push(f"{hash(w,name)?}  {name}\n") }
+    write_scratch(f"{w}/SHA256SUMS",sums.join(""))?
+    compare("SHA256SUMS",f"{w}/SHA256SUMS")?
+    write_scratch(f"{w}/target",concat(target,"\n"))?
+    compare("target",f"{w}/target")
+}
+
+fn exercise(w: String,name: String,app: String,src: String,expected: Int) -> Result[String,String] {
+    let path = f"{w}/{name}"
+    let err = f"{path}.err"
+    let status = run_files([app],src,path,err)
+    expect(status==expected,f"Unexpected exit status {status} from {name}.")?
+    if expected==0 { empty(err)? }
+    else {
+        empty(path)?
+        compare("error",err)?
+    }
+    Ok(path)
+}
+
+fn verify(w: String) -> Result[Int,String] {
+    let kernel = capture(w,[system("uname"),"-s"],"-")?
+    let machine = capture(w,[system("uname"),"-m"],"-")?
+    expect(kernel=="Linux","Expected Linux or Android.")?
+    let target = if machine=="aarch64" {
+        if android() { "android-arm64" } else { "linux-arm64" }
+    } else if machine=="x86_64" and not android() { "linux-x86_64" }
+    else if machine=="riscv64" and not android() { "linux-riscv64" }
+    else { return Err("Unsupported machine.") }
+    let compiler = target=="linux-x86_64" or target=="linux-arm64"
+    integrity(w,target,compiler)?
+    var model = ""
+    if android() {
+        model = capture(w,[system("getprop"),"ro.product.model"],"-")?
+        let release = capture(w,[system("getprop"),"ro.build.version.release"],"-")?
+        let maker = capture(w,[system("getprop"),"ro.product.manufacturer"],"-")?
+        print(f"Android {release}, {maker}")
+    } else { model = board()? }
+    expect(model!="","Expected a board model.")?
+    let os = capture(w,[system("uname"),"-srmo"],"-")?
+    print(f"{target}  {model}  {os}")
+    let pages = match capture(w,[system("getconf"),"PAGESIZE"],"-") {
+        Ok(value) => value
+        Err(_) => capture(w,[system("getconf"),"PAGE_SIZE"],"-")?
+    }
+    expect(textlen(pages)>0 and textbyte(pages,0)!=48,"Invalid page size.")?
+    for i in 0 until textlen(pages) { expect(textbyte(pages,i)>=48 and textbyte(pages,i)<=57,"Invalid page size.")? }
+    print(f"Page size {pages}")
+    for mode in ["dev","production"] {
+        let out = exercise(w,f"smoke-{mode}",f"./smoke-{mode}","stdin",0)?
+        compare("expected",out)?
+        exercise(w,f"bounds-{mode}",f"./bounds-{mode}","stdin",1)?
+        print(f"Passed {mode} console, floating point, array access and bounds checks.")
+    }
+    if compiler {
+        let second = exercise(w,"stage2","./seed","compiler.input",0)?
+        compare("seed",second)?
+        checked([system("chmod"),"700",second])?
+        let third = exercise(w,"stage3",second,"compiler.input",0)?
+        compare(second,third)?
+        checked([system("chmod"),"700",third])?
+        let app = exercise(w,"app",third,"sample.input",0)?
+        compare("smoke-production",app)?
+        checked([system("sha256sum"),"seed",second,third,app])?
+    }
+    print("All checks passed on this host.")
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let executable = executable_arg()?
+    let directory = executable.split("/").pop().join("/")
+    if directory!="" { expect(change_directory(directory),"Cannot enter the kit directory.")? }
+    let w = f"./verify-{process_id()}-{monotonic_us()}"
+    expect(make_directory(w),"Cannot make a private verification directory.")?
+    let result = verify(w)
+    checked([system("rm"),"-rf",w])?
+    result
+}
+
+fn main() {
+    workspace(128)
+    match run() {
+        Ok(rc) => quit(rc)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

@@ -326,7 +326,8 @@ fn x86_linux(call) {
         else if call == 1 {60} else if call == 4 {1} else if call == 3 {0}
         else if call == 5 {2} else if call == 6 {3} else if call == 10 {87}
         else if call == 20 {39} else if call == 95 {74} else if call == 128 {82}
-        else if call == 339 {5} else if call == 340 {6}
+        else if call == 459 {79} else if call == 339 {5} else if call == 340 {6}
+        else if call >= 500 and call < 900 {call-500}
         else {fail("Unsupported Linux system service.")}
     x86_get(7,0)
     x86_get(6,1)
@@ -335,7 +336,8 @@ fn x86_linux(call) {
         x86_3(69,49,210) // xor r10d,r10d
         x86_3(69,49,192) // xor r8d,r8d
     }
-    if call == 7 or call == 46 or call == 456 { x86_get(10,3) } // rusage or kernel sigset size
+    if call == 544 { x86_get(8,4); x86_get(9,5) }
+    if call == 553 or call == 544 or call == 7 or call == 46 or call == 456 { x86_get(10,3) } // rusage or kernel sigset size
     if call == 197 or call == 451 {
         x86_2(65,186) // anonymous private heap or shared worker words
         x86_u32(if call == 197 {34} else {33})

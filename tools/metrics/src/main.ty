@@ -1,0 +1,101 @@
+module main
+from common import require
+from common import note
+from common import call
+from common import invoke
+from common import single
+from bench import bench
+from bench import workers
+from paired import paired
+from paired import controls
+
+fn argument(i: Int) -> String {
+    match arg(i) {
+        Ok(value) => { require(value != "", "Unexpected empty argument."); value }
+        Err(e) => { require(e == "argument", "Cannot read argument."); "" }
+    }
+}
+
+fn full(base: String, value: String) {
+    if textbyte(value, 0) == 47 { value } else { f"{base}/{value}" }
+}
+
+fn host(cli: String) {
+    call([cli, "test", "--check"], "-", "preflight", "")
+    call([cli, "bootstrap", "--verify"], "-", "verify", "")
+    call(["/usr/bin/uname", "-srm"], "-", "host", "")
+    let platform = single("host")
+    note(f"Host: {platform}")
+    if target_id() == 0 {
+        call(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], "-", "processor", "")
+        note(single("processor"))
+    }
+    note("Warm filesystem. Measurements include process launch. Peak RSS comes from wait4.")
+}
+
+fn child(root: String, action: String, work: String, driver: String, dest: String) {
+    let cli = f"{root}/bin/tachyon"
+    require(make_directory(work) and change_directory(work), "Cannot start a private benchmark.")
+    if action != "fixtures" { host(cli) }
+    invoke([cli, f"{root}/tools/workloads.ty", "--production", "-o", "generate"])
+    if action == "bench" or action == "bench-workers" {
+        print("mode,workload,samples,median_ms,p95_ms,peak_rss_mib")
+        if action == "bench" { bench(cli) } else { workers(cli, work) }
+    } else if action == "fixtures" or action == "compare-builds" {
+        controls(cli, dest)
+        if action == "fixtures" { print("Tachyon controls passed. No other compiler was timed.") }
+        else { paired(root, work, driver, dest) }
+    } else { require(false, "Unknown benchmark.") }
+    0
+}
+
+// A short-lived supervisor removes the private cache, generated programs
+// and input snapshots even when a control or a measured command fails.
+fn run() -> Result[Int,String] {
+    let base = cwd()?
+    let root = argument(0)
+    let action = argument(1)
+    if action == "--worker" {
+        child(root, argument(2), argument(3), argument(4), argument(5))
+        return Ok(0)
+    }
+    var task = action
+    var driver = "-"
+    var dest = "-"
+    if action == "compare-builds" {
+        if argument(2) == "--fixtures" and argument(3) != "" and argument(4) == "" {
+            task = "fixtures"
+            dest = full(base, argument(3))
+        } else if argument(2) == "--run" and argument(3) != "" and argument(4) != "" and argument(5) == "" {
+            driver = argument(3)
+            require(target_id() == 2 and textbyte(driver, 0) == 47 and path_kind(driver) == 1,
+                "Use an absolute driver path on x86-64 Linux.")
+            invoke(["/bin/test", "-x", driver])
+            dest = full(base, argument(4))
+        } else { return Err("Use compare-builds --fixtures NEW_DIR or --run ABSOLUTE_DRIVER NEW_DIR.") }
+        require(make_directory(dest), "Give a new result directory.")
+    } else if (action != "bench" and action != "bench-workers") or argument(2) != "" {
+        return Err("Use bench or bench-workers without arguments.")
+    }
+    let program = full(base, executable_arg()?)
+    let pid = process_id()
+    let dir = f"{root}/build/.metrics-{pid}"
+    require(pid > 0 and make_directory(dir), "Cannot make a private metrics directory.")
+    if not make_directory(f"{dir}/home") {
+        run_process(["/bin/rmdir", dir])
+        return Err("Cannot make a private home directory.")
+    }
+    let args = ["/usr/bin/env", "LC_ALL=C", f"HOME={dir}/home", program, root, "--worker", task, f"{dir}/work", driver, dest]
+    let rc = run_process(args)
+    if run_process(["/bin/rm", "-rf", dir]) != 0 { return Err("Cannot clean the metrics directory.") }
+    if rc != 0 { return Err("Benchmark failed.") }
+    Ok(0)
+}
+
+fn main() {
+    workspace(131072)
+    match run() {
+        Ok(n) => quit(n)
+        Err(e) => { note(e); quit(1) }
+    }
+}

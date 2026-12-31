@@ -1,0 +1,322 @@
+module data
+from io import home
+from io import tool
+from io import base
+from io import emit
+from io import ok
+from io import directory
+from io import remove_file
+from io import limit
+from io import fill
+from io import lines
+from io import contents
+from io import same
+from io import call
+from io import digest_of
+from io import exec_input
+from io import record
+from io import repeat_text
+from io import until_exit
+from io import expect
+from io import has
+from io import equal
+from io import test_host
+from io import reject
+from io import project
+from io import absolute
+from io import cancel_all
+from io import cap_memory
+from io import transmit
+from io import request
+from io import receive
+from model import model
+
+fn manifest(w: String,app: String) -> Result[String,String] {
+    var sums: List[String] = []
+    for dir in ["src","training/src"] {
+        let names = record(w,["/bin/ls","-1Aq",f"{app}/{dir}"],"-",0)?
+        let expected = if dir=="src" { "dense.ty\nmain.ty\n" } else { "dense.ty\nmain.ty\nmodel.ty\ntable.ty\n" }
+        equal(names,expected)?
+    }
+    for name in ["seed","points.csv","model.tn","metrics","result","Tachyon.lock","dependencies.txt","Tachyon.toml","src/dense.ty","src/main.ty","training/Tachyon.toml","training/src/dense.ty","training/src/main.ty","training/src/model.ty","training/src/table.ty"] {
+        let path = f"{app}/{name}"
+        expect(path_kind(path)==1,"Expected a regular file in the experiment.")?
+        let hash = digest_of(w,path)?
+        sums = sums.push(f"{hash}  {name}\n")
+    }
+    Ok(sums.join(""))
+}
+
+fn replay(w: String,path: String) -> Result[Int,String] {
+    let app = absolute(path)?
+    write_scratch(f"{w}/sums",manifest(w,app)?)?
+    same(f"{w}/sums",f"{app}/SHA256SUMS")?
+    let seed = contents(f"{app}/seed")?.trim()
+    for mode in ["--dev","--production"] {
+        call([tool(),"test",app,mode],"-","-")?
+        call([tool(),"run",app,mode],"-",f"{w}/result")?
+        same(f"{app}/result",f"{w}/result")?
+        call([tool(),"run",f"{app}/training",mode,"--","train",seed,f"{w}/model{mode}"],f"{app}/points.csv",f"{w}/metrics")?
+        same(f"{app}/model.tn",f"{w}/model{mode}")?
+        same(f"{app}/metrics",f"{w}/metrics")?
+    }
+    ok(["/bin/cat",f"{app}/result"])
+}
+
+fn header(app: String) -> Result[String,String] {
+    let model = lines(f"{app}/model.tn")?
+    if model.len()!=2 { return Err("Invalid model file.") }
+    let weights = model.last().split(",")
+    expect(weights.len()==6,"Expected six weights.")?
+    var terms: List[String] = []
+    for weight in weights {
+        let start = if textbyte(weight,0)==45 { 1 } else { 0 }
+        limit(text_slice(weight,start,textlen(weight)),1000000000)?
+        terms = terms.push(f"Float64({weight}) / 1000000.0")
+    }
+    Ok(join_text(["module main\nfrom params import experiment_seed\nfrom dense import predict\nfrom dense import derivative_of_square\n",
+        "type Dual { value: Float64, tangent: Float64 }\nfn model(x, y) {\n    let weights = [",
+        terms.join(", "),"]\n    predict(weights, Float64(x), Float64(y))\n}\nfn main() {\n    let seed = experiment_seed()\n"]))
+}
+
+fn cell(w: String,app: String,prefix: String,expression: String) -> Result[Bool,String] {
+    let path = f"{app}/src/main.ty"
+    write_scratch(path,join_text([prefix,"    ",expression,"\n}\n"]))?
+    let out = f"{w}/result"
+    remove_file(out)?
+    if run_files([tool(),"run",app,"--production"],"-",out,"")!=0 { return Ok(false) }
+    ok(["/bin/cp",path,f"{w}/last"])?
+    ok(["/bin/cp",out,f"{app}/result"])?
+    Ok(true)
+}
+
+fn repl(w: String,seed: String,path: String) -> Result[Int,String] {
+    let d = base("data")
+    limit(seed,65535)?
+    expect(path_kind(path)==1,"Use a regular CSV file.")?
+    let app = f"{w}/run"
+    project(app)?
+    project(f"{app}/training")?
+    directory(f"{w}/params")?
+    directory(f"{w}/params/src")?
+    ok(["/bin/cp","-R",f"{d}/src/.",f"{app}/training/src/"])?
+    let csv = f"{app}/points.csv"
+    call(["/usr/bin/head","-c","4199424"],path,csv)?
+    same(absolute(path)?,csv)?
+    write_scratch(f"{app}/seed",concat(seed,"\n"))?
+    if run_files([tool(),"run",f"{app}/training","--production","--","train",seed,f"{app}/model.tn"],csv,f"{app}/metrics","")!=0 {
+        return Err(contents(f"{app}/metrics")?)
+    }
+    write_scratch(f"{w}/params/src/params.ty",f"module params\npub fn experiment_seed() {{ {seed} }}\n")?
+    call([tool(),"publish",f"{w}/params","params","1.0.0",f"{w}/registry"],"-","-")?
+    write_scratch(f"{app}/dependencies.txt","params 1.0.0\n")?
+    ok(["/bin/cp",f"{d}/src/dense.ty",f"{app}/src/dense.ty"])?
+    call([tool(),"resolve",app,f"{w}/registry"],"-","-")?
+    var prefix = header(app)?
+    expect(cell(w,app,prefix,"model(2, 3)")?,"Initial cell failed.")?
+    print("Try a Tachyon expression, a let binding, :metrics, :export DIRECTORY or :quit.")
+    let interactive = run_process(["/bin/test","-t","0"])==0
+    while true {
+        if interactive { emit("> ",false) }
+        let line = match read_input() {
+            Ok(text) => text
+            Err(problem) => { if problem=="eof" { break }; return Err(problem) }
+        }
+        if line==":quit" { break }
+        if line==":metrics" {
+            ok(["/bin/cat",f"{app}/metrics"])?
+        } else if textlen(line)>=8 and text_slice(line,0,8)==":export " {
+            let dst = absolute(text_slice(line,8,textlen(line)))?
+            ok(["/bin/cp",f"{w}/last",f"{app}/src/main.ty"])?
+            call([tool(),"test",app,"--production"],"-","-")?
+            write_file(f"{app}/SHA256SUMS",manifest(w,app)?)?
+            directory(dst)?
+            ok(["/bin/cp","-R",f"{app}/.",f"{dst}/"])?
+            print(f"Exported {dst}")
+        } else if textlen(line)>=4 and text_slice(line,0,4)=="let " {
+            if cell(w,app,prefix,concat(line,"\n    seed"))? { prefix = join_text([prefix,"    ",line,"\n"]) }
+        } else if line!="" and cell(w,app,prefix,line)? {
+            ok(["/bin/cat",f"{app}/result"])?
+        }
+    }
+    Ok(0)
+}
+
+fn refused(w: String,cmd: List[String],input_file: String) -> Result[Int,String] {
+    let message = record(w,cmd,input_file,1)?
+    expect(message!="" and contents(f"{w}/err")?=="",f"Expected a checked rejection from {cmd.join(" ")}.")
+}
+
+fn validate_group(w: String,app: String) -> Result[Int,String] {
+    let d = base("data")
+    let countries = f"{d}/countries.csv"
+    let json = [app,"group-json",countries]
+    let csv = [app,"group",countries]
+    let groups = "group,total\n10,43\n20,24\n"
+    equal(record(w,csv,f"{d}/transactions.csv",0)?,groups)?
+    let records = ["{\"key\":1,\"amount\":32}","{\"amount\":11,\"key\":2}","{\"key\":1,\"amount\":null}","{\"key\":2, \"amount\": -1 }","{\"key\":3,\"amount\":24}","{\"key\":4,\"amount\":2}","{\"key\":null,\"amount\":55}","{\"key\":5,\"amount\":10}"]
+    equal(exec_input(w,json,concat(records.join("\n"),"\n"))?,groups)?
+    let row = "{\"key\":1,\"amount\":2}"
+    let spaces = repeat_text(" ",1025)
+    var indented: List[String] = []
+    for i in 0 until 256 { indented = indented.push(concat(text_slice(spaces,0,1024-i%64-textlen(row)),row)) }
+    equal(exec_input(w,json,concat(indented.join("\n"),"\n"))?,"group,total\n10,512\n")?
+    let path = f"{w}/input"
+    write_scratch(path,join_text([text_slice(spaces,0,1025-textlen(row)),row,"\n"]))?
+    refused(w,json,path)?
+    equal(exec_input(w,csv,"key,amount\r\n1,\"43\"\r\n3,24")?,groups)?
+    equal(exec_input(w,csv,concat("key,amount\n",repeat_text("1,3\n",17024)))?,"group,total\n10,51072\n")?
+    write_scratch(path,"key,group\n1,2\n1,3\n")?
+    refused(w,[app,"group",path],f"{d}/transactions.csv")?
+    for invalid in ["1,2,3","1,1000000001","0.5,3","1,\"23"] {
+        write_scratch(path,f"key,amount\n{invalid}\n")?
+        refused(w,csv,path)?
+    }
+    for invalid in ["{\"key\":1,\"key\":2}","{\"key\":1,\"amount\":00}","{\"amount\":null}","{\"key\":1,\"amount\":2}x","{\"key\":1,\"amount\":\"3\"}","[]"] {
+        write_scratch(path,concat(invalid,"\n"))?
+        refused(w,json,path)?
+    }
+    write_scratch(path,spaces)?
+    refused(w,json,path)
+}
+
+fn validate_model(w: String,app: String,mode: String) -> Result[Int,String] {
+    let csv = concat(base("data"),"/points.csv")
+    let metrics = [f"{w}/metrics"]
+    let model = f"{w}/model-{mode}"
+    let report = record(w,[app,"train","42",model],csv,0)?
+    write_scratch(f"{w}/metrics-{mode}",report)?
+    expect(report.split("\n").len()==8,"Expected seven metric lines.")?
+    exec_input(w,metrics,concat("metrics\n",report))?
+    let predict = [app,"predict","2","3"]
+    let prediction = record(w,predict,model,0)?
+    equal(prediction,concat(report.trim().split("\n").last(),"\n"))?
+    write_scratch(f"{w}/prediction",prediction)?
+    let rows = lines(csv)?
+    var held = 0
+    for i in 1 until rows.len() step 5 {
+        let fields = rows.at(i).split(",")
+        let actual = record(w,[app,"predict",fields.at(0),fields.at(1)],model,0)?
+        exec_input(w,metrics,f"prediction\n{actual}{fields.last()}\n")?
+        held = held+1
+    }
+    expect(held==25,"Expected 25 held-out examples.")?
+    let old = f"{w}/old"
+    let input_file = f"{w}/input"
+    write_scratch(old,"keep\n")?
+    refused(w,[app,"train","-1",old],csv)?
+    refused(w,[app,"train","42",old],csv)?
+    write_scratch(input_file,concat("x,y,target\n",repeat_text("0,0,1\n",10)))?
+    refused(w,[app,"train","7",f"{w}/skipped"],input_file)?
+    equal(contents(old)?,"keep\n")?
+    expect(path_kind(f"{w}/skipped")==0,"Published invalid model.")?
+    let tag = "TachyonDense1,i32e6,2,2,relu,1,6"
+    let reference = concat(tag,"\n1000000,0,0,1000000,2000000,3000000\n")
+    equal(exec_input(w,[app,"predict","-2","3"],reference)?,"9.0\n")?
+    equal(exec_input(w,predict,reference)?,"13.0\n")?
+    for bad in ["i32e6,3,2,relu,1,6","f32,2,2,relu,1,6","i32e6,2,2,relu,1,999999999"] {
+        write_scratch(input_file,f"TachyonDense1,{bad}\n0,0,0,0,0,0\n")?
+        refused(w,predict,input_file)?
+    }
+    for bad in ["0,0,0","0,0,0,0,0,0,0","0,0,0,0,0,1e2","0,0,0,0,0,1000000001"] {
+        write_scratch(input_file,f"{tag}\n{bad}\n")?
+        refused(w,predict,input_file)?
+    }
+    write_scratch(input_file,concat(reference,"extra\n"))?
+    refused(w,predict,input_file)?
+    write_scratch(input_file,reference)?
+    refused(w,[app,"predict","11","3"],input_file)
+}
+
+fn stream_physical(cycles: Int) -> Result[Int,String] {
+    let start = monotonic_us()+30000000
+    request(1,f"physical\n{cycles}\n",start)?
+    expect(lane_shutdown(1)==0,"Could not close generator input.")?
+    var total = 0
+    while true {
+        expect(lane_ready(1,30000)>0,"Producer stalled.")?
+        let n = lane_read(1,0,131072)
+        if n==0 { break }
+        if n<0 { return Err("Generator read error.") }
+        transmit(2,n,monotonic_us()+30000000)?
+        total = total+n
+    }
+    expect(total==cycles*15*1024,"Generator stopped early.")?
+    expect(lane_shutdown(2)==0,"Could not close stream.")?
+    let deadline = monotonic_us()+30000000
+    let result = receive(2,0,1024,deadline)?
+    equal(result,f"group,total\n10,{cycles*30}\n20,{cycles*15}\n")?
+    expect(until_exit(1,deadline)==0 and until_exit(2,deadline)==0,"Streaming process failed.")?
+    emit(result,false)
+    print("The complete stream exceeded physical RAM. Production totals matched under an 8 MiB address-space limit.")
+    Ok(0)
+}
+
+fn memory_test(w: String,mode: String) -> Result[Int,String] {
+    if target_id()==0 { return Err("Run memory-limited checks on Linux.") }
+    let metrics = f"{w}/metrics"
+    let lookup = concat(base("data"),"/countries.csv")
+    if mode=="--large" {
+        write_scratch(f"{w}/request","large\n")?
+        call([metrics],f"{w}/request",f"{w}/large")?
+        let bytes = record(w,["/usr/bin/wc","-c"],f"{w}/large",0)?.trim()
+        equal(bytes,"12600000")?
+        for binary in ["dev","production"] {
+            let command = cap_memory([f"{w}/{binary}","group-json",lookup],8388608)
+            equal(record(w,command,f"{w}/large",0)?,"group,total\n10,1200000\n20,600000\n")?
+        }
+        print("600,000 JSON records (12,600,000 bytes) passed in both modes under an 8 MiB address-space limit.")
+        return Ok(0)
+    }
+    let memory = lines("/proc/meminfo")?.first().split(":")
+    equal(memory.first(),"MemTotal")?
+    let ram = limit(memory.last().trim().split(" ").first(),1000000000000)?
+    expect(ram>0,"Cannot determine physical RAM.")?
+    let cycles = (ram/15000+10)*1000
+    print(f"Streaming {cycles*15} rows ({cycles*15*1024} bytes) on a host with {ram*1024} bytes RAM.")
+    if lane_spawn(1,[metrics])<=0 { return Err("Cannot start generator.") }
+    let app = cap_memory([f"{w}/production","group-json",lookup],8388608)
+    if lane_spawn(2,app)<=0 { cancel_all(1); return Err("Cannot start consumer.") }
+    let answer = stream_physical(cycles)
+    lane_close(1)
+    lane_close(2)
+    cancel_all(2)
+    answer
+}
+
+fn data_test(w: String,mode: String) -> Result[Int,String] {
+    let d = base("data")
+    ok([tool(),concat(home(),"/tests-native/metrics.ty"),"--production","-o",f"{w}/metrics"])?
+    for build in ["dev","production"] {
+        let app = f"{w}/{build}"
+        ok([tool(),"test",d,f"--{build}"])?
+        ok([tool(),d,f"--{build}","-o",app])?
+        validate_group(w,app)?
+        validate_model(w,app,build)?
+    }
+    same(f"{w}/model-dev",f"{w}/model-production")?
+    same(f"{w}/metrics-dev",f"{w}/metrics-production")?
+    emit(contents(f"{w}/metrics-production")?,false)
+    let host = test_host(w)?
+    let session = f"{w}/session"
+    let dst = f"{w}/export"
+    write_scratch(session,f"seed\nlet x = 3\nderivative_of_square(Float64(x))\nmodel(2,x)\ninvalid_call()\n:export {dst}\n:quit\n")?
+    let messages = record(w,[host,home(),"data","repl","42",f"{d}/points.csv"],session,0)?
+    expect(has(messages,"\n6.0\n") and has(contents(f"{w}/err")?,"invalid_call"),"Incorrect interactive reply.")?
+    expect(fill(f"{dst}/Tachyon.lock",0,1)?==1,"Missing lock.")?
+    let rerun = [host,home(),"data","replay",dst]
+    record(w,rerun,"-",0)?
+    same(f"{w}/prediction",f"{w}/out")?
+    write_scratch(f"{dst}/points.csv",concat(contents(f"{dst}/points.csv")?,"0,0,0\n"))?
+    reject(w,rerun,"-")?
+    print("Native grouping, gradients, training, model checks and offline replay passed.")
+    if mode!="" { return memory_test(w,mode) }
+    Ok(0)
+}
+
+pub fn data_command(w: String,a: List[String]) -> Result[Int,String] {
+    if a.first()=="repl" and a.len()==3 { return repl(w,a.at(1),a.at(2)) }
+    if a.first()=="replay" and a.len()==2 { return replay(w,a.at(1)) }
+    if a.first()=="test" and (a.len()==1 or (a.len()==2 and ["--large","--physical"].contains(a.last()))) { return data_test(w,a.get_or(1,"")) }
+    Err("Use repl SEED CSV, replay DIRECTORY or test [--large|--physical].")
+}

@@ -1,5 +1,5 @@
-// Windows provides standard streams in both compiler modes. The launcher
-// feeds the unmodified manifest, the target marker, and independent SHA-256
+// Windows provides standard streams in both compiler modes. Independent mode
+// accepts the unmodified manifest, the target marker, and independent SHA-256
 // readings of a fixed inventory. No path is ever taken from the manifest.
 fn expected(at: Int, s: String) -> Bool {
     for i in 0 until textlen(s) {
@@ -17,7 +17,7 @@ fn verify(size: Int) -> Bool {
         "bounds-dev.exe", "bounds-production.exe", "bounds.ty", "compiler.input",
         "error", "expected", "sample.input", "seed.exe", "smoke-dev.exe",
         "smoke-production.exe", "smoke.ty", "stdin", "target",
-        "verify-host.cmd", "verify-host.exe"
+        "verify-files.exe", "verify-host.exe"
     ]
     var pos = 0
     var offsets: List[Int] = []

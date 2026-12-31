@@ -1,0 +1,33 @@
+module main
+from common import root
+from common import cli
+from phone import mobile
+from kit import platform
+
+fn dispatch(w: String,cmd: String,args: List[String]) -> Result[Int,String] {
+    if cmd=="mobile" { return mobile(w,args) }
+    platform(w,cmd,args)
+}
+
+fn main() {
+    workspace(4194304)
+    if textbyte(root(),0)!=47 or path_kind(cli())!=1 { quit(2) }
+    let cmd = match arg(1) { Ok(s) => s, Err(_) => "" }
+    var args: List[String] = []
+    for i in 2 until 8 {
+        match arg(i) { Ok(s) => { args = args.push(s) }, Err(_) => { break } }
+    }
+    let w = f"/tmp/.tachyon-kit-{process_id()}-{monotonic_us()}"
+    if not make_directory(w) { quit(1) }
+    let outcome = dispatch(w,cmd,args)
+    if run_process(["/bin/rm","-rf",w])!=0 { quit(1) }
+    match outcome {
+        Ok(rc) => quit(rc)
+        Err(reason) => {
+            let message = concat(reason,"\n")
+            for i in 0 until textlen(message) { setbyte(i,textbyte(message,i)) }
+            warn(0,textlen(message))
+            quit(1)
+        }
+    }
+}

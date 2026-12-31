@@ -1,0 +1,308 @@
+module soak
+from wire import root
+from wire import build
+from wire import put
+from wire import line
+from wire import close
+from wire import check
+from wire import number
+from wire import optional
+from wire import run
+from wire import capture
+from wire import header_line
+from wire import directory
+from wire import yes
+from pool import init
+from pool import finish
+from pool import pid
+from pool import drained
+from pool import pending
+from pool import enqueue
+from pool import collect
+from server import listen
+from server import connect
+from server import admit
+from server import respond
+from server import disconnect
+from server import burst_round
+from server import release_round
+from live import images
+from live import start
+from live import shutdown
+from cluster import swaps
+from digest import image_digest
+
+pub fn stress(w: String) -> Result[Int,String] {
+    let dir = root()
+    build(w,"worker",f"{dir}/experimental/tasks/pressure.ty","--production")?
+    build(w,"counter",f"{dir}/experimental/tasks/counter.ty","--production")?
+    images(w,"--production",false)?
+    let state = f"{w}/live"
+    start(w,state)?
+    init(8,2,10000)
+    let port = listen()?
+    for c in 32 until 48 { connect(port,c)? }
+    for round in 1 to 3 {
+        burst_round(w,port,round)?
+        swaps(w,state,round)?
+        release_round(w,round)?
+    }
+    shutdown()
+    finish()
+    print("bursts=3 clients=16 busy=24 disconnected=3 completed=51 held_payload_mib=16 swaps=3")
+    Ok(0)
+}
+
+pub fn duration(text: String) -> Result[Int,String] {
+    if text == "forever" { return Ok(0) }
+    let n = textlen(text)
+    if n == 0 { return Err("Use a positive duration or forever.") }
+    let suffix = textbyte(text,n-1)
+    let scale = if suffix == 100 {86400} else if suffix == 104 {3600} else if suffix == 109 {60} else {1}
+    let digits = if scale == 1 and suffix != 115 {text} else {text_slice(text,0,n-1)}
+    let amount = number(digits)?
+    if amount <= 0 or amount > 9223372036854775807/scale { return Err("Duration must fit in positive signed seconds.") }
+    Ok(amount*scale)
+}
+
+pub fn faults(seconds: Int, length: Int) -> Int {
+    let period = if length == 0 or length > 86400 {86400} else {length}
+    7*(seconds/period)+8*(seconds%period)/period
+}
+
+fn due(elapsed: Int, length: Int) -> Int {
+    let period = if length == 0 or length > 86400 {86400} else {length}
+    let interval = period*1000000
+    7*(elapsed/interval)+8*(elapsed%interval)/interval
+}
+
+fn columns() -> String {
+    "started_unix\tupdated_unix\tseconds\treplies\tfaults\tp99_us_at_most\trss_kib\tstress_rounds"
+}
+
+fn allowed(path: String, prefix: String) -> Result[Int,String] {
+    if path_kind(path) == 0 { return Ok(0) }
+    check(lane_size(path) > 0,"Unsafe progress file.")?
+    let line = header_line(path)?
+    let n = textlen(prefix)
+    check(textlen(line) >= n and text_slice(line,0,n) == prefix,"Refusing to replace unrelated data.")?
+    Ok(1)
+}
+
+fn protect(path: String) -> Result[Int,String] {
+    let n = textlen(path)
+    var sep = -1
+    for i in 0 until n {
+        let c = textbyte(path,i)
+        if c < 32 { return Err("Choose a progress filename.") }
+        if c == 47 { sep = i }
+    }
+    let parent = if sep == -1 {"."} else if sep == 0 {"/"} else {text_slice(path,0,sep)}
+    check(n > 0 and sep < n-1 and band(lane_directory(parent),18) == 0,"Use a private directory you own.")?
+    check(lane_lock(30,f"{path}.lock") == 0 and lane_size(f"{path}.lock") == 0,"A test already writes here or the lock is unsafe.")?
+    let prior = allowed(path,"tachyon_soak=1 ")?
+    allowed(f"{path}.previous","tachyon_soak=1 ")?
+    allowed(f"{path}.minutes",columns())?
+    allowed(f"{path}.minutes.1",columns())?
+    if prior == 1 { write_file(f"{path}.previous",concat(header_line(path)?,"\n"))? }
+    Ok(0)
+}
+
+pub fn minute(path: String, data: String) -> Result[Int,String] {
+    let file = f"{path}.minutes"
+    if lane_size(file) >= 8388608 { run(["/bin/mv","-f",file,f"{file}.1"])? }
+    let row = if path_kind(file) == 0 {concat(columns(),concat("\n",data))} else {data}
+    check(lane_append(file,row) == 0,"Could not save minute history.")
+}
+
+pub fn wall(w: String) -> Result[Int,String] {
+    number(capture(w,["/bin/date","+%s"])?)
+}
+
+// Fixed counter slots 3100..3120 and a bounded microsecond histogram
+// avoid allocating one measurement per request during indefinite runs.
+fn memory(w: String) -> Result[Int,String] {
+    let owner = process_id()
+    let child = pid(5)
+    let path = f"{w}/rss"
+    check(run_files(["/bin/ps","-o","rss=","-p",f"{owner},{child}"],"-",path,"") == 0,"Cannot sample memory.")?
+    let file = open_file(path)?
+    let a = number(read_line(file)?.trim())?
+    let b = number(read_line(file)?.trim())?
+    run(["/bin/rm","-f",path])?
+    check(a > 0 and b > 0,"Missing memory sample.")?
+    poke(3106,a+b)
+    if mem(3104) == 0 { poke(3104,a+b) }
+    if mem(3105) < a+b { poke(3105,a+b) }
+    Ok(a+b)
+}
+
+fn percentile() -> Int {
+    var seen = 0
+    for i in 0 until 4096 {
+        seen = seen+mem(14000+i)
+        if seen*100 >= mem(3100)*99 { return if i < 100 {(i+1)*10} else {(i-98)*1000} }
+    }
+    0
+}
+
+fn save(w: String, path: String, duration_text: String, hash: String, status: String, periodic: Bool, reason: String) -> Result[Int,String] {
+    let time = monotonic_us()-mem(3101)
+    let whole = time/1000000
+    let fraction = text_slice(text_int(1000+(time/1000)%1000),1,4)
+    let seconds = f"{whole}.{fraction}"
+    let stamp = wall(w)?
+    let started = mem(3102)
+    let failures = mem(3103)
+    let replies = mem(3100)
+    let first = mem(3104)
+    let peak = mem(3105)
+    let last = mem(3106)
+    let rounds = mem(3107)
+    let p99 = percentile()
+    let reconnects = mem(3113)
+    if periodic {
+        if duration(duration_text)? >= 86400 and (stamp-started-whole > 10 or whole-stamp+started > 10) {
+            return Err("Clock_gap")
+        }
+        minute(path,f"{started}\t{stamp}\t{seconds}\t{replies}\t{failures}\t{p99}\t{last}\t{rounds}\n")?
+        poke(3108,mem(3108)+1)
+    }
+    let minutes = mem(3108)
+    let accepted = mem(3111)
+    let depth = if accepted > 0 {1} else {0}
+    let lost = accepted-replies
+    let active = pending()
+    let owner = process_id()
+    let suffix = if reason == "" {""} else {concat(" reason=",reason)}
+    let summary = f"tachyon_soak=1 status={status} started_unix={started} updated_unix={stamp} pid={owner} duration={duration_text} seconds={seconds} compiler_sha256={hash} seed=731 accepted={accepted} replies={replies} faults={failures} lost={lost} pending={active} p99_us_at_most={p99} peak_depth={depth} rss_kib_start={first} rss_kib_peak={peak} rss_kib_end={last} reconnects={reconnects} stress_rounds={rounds} minutes_saved={minutes}{suffix}"
+    write_file(path,concat(summary,"\n"))?
+    if status != "running" and status != "starting" { print(summary) }
+    Ok(0)
+}
+
+
+fn request(w: String, inject: Bool) -> Result[Int,String] {
+    let seed = mem(3109)*48271%2147483647
+    poke(3109,seed)
+    let delta = 1+seed%9
+    let start = monotonic_us()
+    put(32,f"{delta}\n")?
+    if inject {
+        // Kill the current worker at a confirmed reply boundary. The
+        // next submission observes a closed stream and must retry once.
+        check(worker_cancel(5) == -2,"Missed_injection")?
+    }
+    check(admit(w,48,2000)? > 0,"Counter_busy")?
+    poke(3111,mem(3111)+1)
+    respond(w,48)?
+    let total = mem(3110)+delta
+    check(number(line(32,32,2000)?)? == total,"Counter_mismatch")?
+    let kills = if inject {1} else {0}
+    check(drained(kills),"Unexpected_restart")?
+    poke(3103,mem(3103)+kills)
+    poke(3110,total)
+    let end = monotonic_us()
+    let elapsed = end-start
+    check(elapsed <= 3000000,"Request_deadline")?
+    let bin = if elapsed < 1000 {elapsed/10} else {99+elapsed/1000}
+    poke(14000+bin,mem(14000+bin)+1)
+    poke(3100,mem(3100)+1)
+    poke(3112,end)
+    Ok(0)
+}
+
+fn perform(w: String, path: String, text: String, hash: String, wrong: Bool) -> Result[Int,String] {
+    let dir = root()
+    let length = duration(text)?
+    if wrong { write_file(f"{w}/wrong.ty","fn main() { while true { input[Int](); input[Int](); print(0) } }")? }
+    build(w,"counter",if wrong {f"{w}/wrong.ty"} else {f"{dir}/experimental/tasks/counter.ty"},"--production")?
+    init(8,1,2000)
+    let port = listen()?
+    connect(port,32)?
+    check(watch_stop() == 0,"Signal_setup_failed")?
+    poke(3109,731)
+    poke(3102,wall(w)?)
+    poke(3101,monotonic_us())
+    request(w,false)?
+    memory(w)?
+    save(w,path,text,hash,"running",false,"")?
+    var minute_due = 60
+    var stress_due = 0
+    var poll_at = 0
+    var stress_running = false
+    let target = faults(length,length)
+    while stop_reason() == 0 {
+        let elapsed = monotonic_us()-mem(3101)
+        let seconds = elapsed/1000000
+        if stress_running and elapsed >= poll_at {
+            let status = worker_poll(24)
+            if status == 0 { stress_running = false; poke(3107,mem(3107)+1) }
+            else if status != -3 { return Err("Stress_failed") }
+            poll_at = elapsed+50000
+        }
+        if seconds >= minute_due {
+            if length >= 86400 and seconds-minute_due > 10 { return Err("Missed_checkpoint") }
+            memory(w)?
+            save(w,path,text,hash,"running",true,"")?
+            minute_due = 60*(1+seconds/60)
+        }
+        let done = length > 0 and seconds >= length
+        if done and mem(3103) >= target and not stress_running { break }
+        if (length == 0 or length >= 60) and not done and not stress_running and seconds >= stress_due {
+            let cmd = [executable_arg()?,dir,"stress"]
+            check(spawn_files(cmd,"-","-","",24) > 0,"Stress_launch_failed")?
+            stress_running = true
+            stress_due = 3600*(1+seconds/3600)
+        }
+        if length == 0 and monotonic_us()-mem(3112) > 1000000 {
+            close(32)
+            disconnect(48)
+            connect(port,32)?
+            poke(3113,mem(3113)+1)
+        }
+        request(w,mem(3103) < (if done {target} else {due(elapsed,length)}))?
+        if length == 0 { lane_sleep(10) }
+    }
+    memory(w)?
+    if stop_reason() != 0 { return Ok(0) }
+    check(length > 0 and mem(3100) > 0 and mem(3100) == mem(3111) and pending() == 0 and mem(3103) == target and
+        (length < 60 or mem(3107) > 0),"Incomplete_soak")
+}
+
+pub fn soak(w: String, text: String, file: String, wrong: Bool) -> Result[Int,String] {
+    duration(text)?
+    let here = cwd()?
+    let path = if textlen(file) > 0 and textbyte(file,0) == 47 {file} else {f"{here}/{file}"}
+    protect(path)?
+    let dir = root()
+    let hash = image_digest(f"{dir}/build/tachyon")?
+    poke(3101,monotonic_us())
+    poke(3102,wall(w)?)
+    save(w,path,text,hash,"starting",false,"")?
+    let outcome = perform(w,path,text,hash,wrong)
+    let signal = stop_reason()
+    if signal != 0 {
+        let name = if band(signal,16384) != 0 {"TERM"} else if band(signal,2) != 0 {"INT"} else {"HUP"}
+        save(w,path,text,hash,"interrupted",false,name)?
+        return Err("Interrupted.")
+    }
+    match outcome {
+        Ok(_) => save(w,path,text,hash,"passed",false,"")
+        Err(e) => { save(w,path,text,hash,"failed",false,e)?; Err(e) }
+    }
+}
+
+pub fn launch(w: String) -> Result[Int,String] {
+    let text = arg(2)?
+    if text == "--help" or text == "-h" { print("tachyon soak 60|24h|7d|forever [--output FILE]"); return Ok(0) }
+    duration(text)?
+    let option = optional(3,"")
+    if option == "--output" and optional(5,"") == "" { return soak(w,text,arg(4)?,false) }
+    if option != "" { return Err("Use --output FILE.") }
+    let home = get_env("HOME")?
+    if textlen(home) == 0 or textbyte(home,0) != 47 { return Err("Set HOME or pass --output FILE.") }
+    let dir = f"{home}/.tachyon"
+    if path_kind(dir) == 0 { directory(dir)? }
+    soak(w,text,f"{dir}/soak.status",false)
+}

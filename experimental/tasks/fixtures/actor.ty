@@ -1,0 +1,9 @@
+fn main() {
+    while true {
+        let state = input[Int]()
+        let value = input[Int]()
+        if value == 0 { while true { 0 } }
+        if value < 0 { quit(1) }
+        print(state + value)
+    }
+}

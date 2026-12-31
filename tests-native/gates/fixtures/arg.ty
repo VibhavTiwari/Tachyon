@@ -1,0 +1,14 @@
+fn show(n) {
+    match arg(n) {
+        Ok(value) => print(value)
+        Err(e) => print(e)
+    }
+}
+fn main() {
+    show(-1)
+    show(0)
+    show(1)
+    show(2)
+    show(3)
+    show(9223372036854775807)
+}

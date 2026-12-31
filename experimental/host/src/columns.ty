@@ -1,0 +1,238 @@
+module columns
+from io import home
+from io import tool
+from io import base
+from io import emit
+from io import note
+from io import ok
+from io import directory
+from io import remove_file
+from io import limit
+from io import fill
+from io import contents
+from io import call
+from io import record
+from io import until_exit
+from io import expect
+from io import has
+from io import equal
+from io import test_host
+from io import reject
+from io import absolute
+from io import cancel_all
+from io import cap_memory
+
+// Only canonical SSH aliases enter the transport argument vector.
+fn valid_alias(host: String) -> Bool {
+    if textlen(host)==0 or textlen(host)>128 { return false }
+    for i in 0 until textlen(host) {
+        let c = textbyte(host,i)
+        let alpha = (c>=65 and c<=90) or (c>=97 and c<=122)
+        if not alpha and (c<48 or c>57) and (i==0 or (c!=45 and c!=46)) { return false }
+    }
+    true
+}
+
+fn partition(w: String,codec: String,src: String,jobs: Int) -> Result[Int,String] {
+    let input_path = if src=="-" { "" } else { src }
+    if jobs==1 { return call([codec,"partition","1","0",f"{w}/0.rows",f"{w}/groups"],input_path,f"{w}/0.in") }
+    // tee opens the three private pipes once. Readers spill disjoint blocks.
+    var tee = ["/usr/bin/tee"]
+    for i in 0 until jobs {
+        let pipe = f"{w}/{i}.pipe"
+        ok(["/usr/bin/mkfifo",pipe])?
+        tee = tee.push(pipe)
+    }
+    for i in 0 until jobs {
+        let command = [codec,"partition","3",text_int(i),f"{w}/{i}.rows",f"{w}/groups",f"{w}/{i}.pipe"]
+        if spawn_files(command,"-",f"{w}/{i}.in","",i+1)<=0 { cancel_all(i); return Err("Could not start partition reader.") }
+    }
+    if spawn_files(tee,input_path,"-","",4)<=0 { cancel_all(jobs); return Err("Could not feed partitions.") }
+    // A failed pipe open or invalid stream must also release blocked peers.
+    var finished = 0
+    var complete = [false,false,false,false]
+    while finished<4 {
+        for i in 0 until 4 {
+            if not complete.at(i) {
+                let status = worker_poll(i+1)
+                if status==0 { complete = complete.update(i,true); finished = finished+1 }
+                else if status!= -3 { cancel_all(4); return Err("Invalid column stream or incomplete spill.") }
+            }
+        }
+        if finished<4 { lane_sleep(1) }
+    }
+    Ok(0)
+}
+
+fn attempts(w: String,app: String,jobs: Int,inject: Bool,hosts: List[String],ssh: String,budget: Int) -> Result[Int,String] {
+    var retry = [true,true,true]
+    for attempt in 1 to 2 {
+        let deadline = monotonic_us()+budget
+        for i in 0 until jobs {
+            if retry.at(i) {
+                var command = [app]
+                if hosts.len()==3 {
+                    command = [ssh,"-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes","-o","ConnectTimeout=5","-o","ForwardAgent=no","-o","ClearAllForwardings=yes",hosts.at(i),"tachyon-column-worker"]
+                } else if inject and i==jobs-1 and attempt==1 { command = command.push("--interrupt") }
+                if spawn_files(command,f"{w}/{i}.in",f"{w}/{i}.out","",i+1)<=0 {
+                    cancel_all(jobs)
+                    return Err("Could not start shard worker.")
+                }
+            }
+        }
+        for i in 0 until jobs {
+            if retry.at(i) {
+                if until_exit(i+1,deadline)==0 {
+                    retry = retry.update(i,false)
+                } else if attempt==1 {
+                    note(f"Retrying shard {i}")
+                } else {
+                    cancel_all(jobs)
+                    return Err(f"Shard {i} failed twice.")
+                }
+            }
+        }
+        for i in 0 until jobs { if retry.at(i) { remove_file(f"{w}/{i}.out")? } }
+    }
+    Ok(0)
+}
+
+fn aggregate(w: String,a: List[String],ssh: String,budget: Int,destination: String) -> Result[Int,String] {
+    let usage = "Supply [--codec COLUMNS] WORKER KEYS.csv FILE.tycol 1|3|HOST1 HOST2 HOST3 [--interrupt]."
+    let external = a.get_or(1,"")=="--codec"
+    let start = if external { 3 } else { 1 }
+    let count = a.len()-start-3
+    if count<1 or count>3 { return Err(usage) }
+    let keys = a.at(start+1)
+    let src = a.at(start+2)
+    var jobs = 3
+    var hosts: List[String] = []
+    var app = a.at(start)
+    if count==3 {
+        for i in start+3 until a.len() {
+            let alias = a.at(i)
+            if not valid_alias(alias) or hosts.contains(alias) { return Err("Use three distinct SSH aliases.") }
+            hosts = hosts.push(alias)
+        }
+    } else {
+        app = absolute(app)?
+        jobs = limit(a.at(start+3),3)?
+        if (jobs!=1 and jobs!=3) or (count==2 and a.last()!="--interrupt") { return Err(usage) }
+    }
+    expect(path_kind(keys)==1,"Use a regular key file.")?
+    expect(src=="-" or path_kind(src)==1,"Use a regular column file or standard input.")?
+    var codec = f"{w}/columns"
+    if external { codec = absolute(a.at(2))? }
+    else { ok([tool(),concat(base("distributed"),"/columns.ty"),"--production","-o",codec])? }
+    call([codec,"lookup"],keys,f"{w}/groups")?
+    partition(w,codec,src,jobs)?
+    attempts(w,app,jobs,count==2,hosts,ssh,budget)?
+    var merge = [codec,"merge",text_int(jobs)]
+    for i in 0 until jobs {
+        expect(fill(f"{w}/{i}.out",4104*i,4105)?==4104,f"Invalid reply size from shard {i}.")?
+        merge = merge.push(contents(f"{w}/{i}.rows")?.trim())
+    }
+    write_scratch_block(f"{w}/replies",0,4104*jobs)?
+    call(merge,f"{w}/replies",destination)
+}
+
+fn remote_test(w: String,a: List[String],want: String) -> Result[Int,String] {
+    let transport = f"{w}/transport"
+    let remote = f"{w}/remote"
+    directory(remote)?
+    // Compile a local transport double. It checks every option, drops
+    // the third reply once and then uses the same worker as the local run.
+    ok([tool(),concat(base("distributed"),"/transport.ty"),"--production","-o",transport])?
+    let cmd = a.push("east").push("west").push("south")
+    aggregate(remote,cmd,transport,120000000,f"{remote}/result")?
+    equal(contents(f"{remote}/result")?,want)?
+    expect(path_kind(f"{w}/retry")==2,"The injected SSH loss did not occur.")?
+    ok(["/bin/rmdir",f"{w}/retry"])?
+    ok(["/bin/rm","-rf",remote])?
+    directory(remote)?
+    let pause = f"{w}/late"
+    write_scratch(f"{w}/late.ty","fn main() { lane_sleep(2000); quit(0) }\n")?
+    ok([tool(),f"{w}/late.ty","-o",pause])?
+    let late = a.update(3,pause).push("1")
+    let start = monotonic_us()
+    match aggregate(remote,late,transport,50000,f"{remote}/result") {
+        Ok(_) => { return Err("A stalled worker succeeded.") }
+        Err(detail) => { equal(detail,"Shard 0 failed twice.")? }
+    }
+    let elapsed = monotonic_us()-start
+    expect(elapsed>=100000 and elapsed<2000000 and path_kind(f"{remote}/result")==0,"Deadline or retry failed.")?
+    ok(["/bin/rm","-rf",remote])
+}
+
+fn distributed_test(w: String,large: Bool) -> Result[Int,String] {
+    let blocks = if large { 192 } else { 4 }
+    if large and target_id()==0 { return Err("The memory cap requires Linux.") }
+    let host = test_host(w)?
+    let gen = [host,home(),"distributed","generate"]
+    let src = f"{w}/input"
+    call(gen.push(text_int(blocks)),"-",src)?
+    for bad in ["0","0001","10001","-1","2x"] { equal(reject(w,gen.push(bad),"-")?,"")? }
+    let want = f"group,count,total\n10,{32768*blocks},{81920*blocks}\n20,{16384*blocks},{180224*blocks}\n"
+    if large {
+        let bytes = record(w,["/usr/bin/wc","-c"],src,0)?.trim()
+        expect(limit(bytes,1000000000)?>134217728,"Expected input larger than four times the process limit.")?
+    }
+    let d = base("distributed")
+    let worker = f"{w}/worker"
+    let codec = f"{w}/columns"
+    let keys = f"{d}/keys.csv"
+    let args = ["aggregate","--codec",codec,worker,keys,src]
+    var aggregate_cmd = [host,home(),"distributed","aggregate","--codec",codec]
+    if large { aggregate_cmd = cap_memory(aggregate_cmd,33554432) }
+    let run = aggregate_cmd.push(worker)
+    let cmd = run.push(keys).push(src)
+    write_scratch(f"{w}/truncated","TYC1")?
+    write_scratch(f"{w}/keys",concat(contents(keys)?,"1,30\n"))?
+    for i in 0 until 36 { setbyte(i,0) }
+    for i in 0 until 4 { setbyte(i,textbyte("TYC1",i)) }
+    setbyte(12,120)
+    write_scratch_block(f"{w}/trailing",0,13)?
+    setbyte(12,0)
+    setbyte(4,1)
+    setbyte(13,1)
+    setbyte(20,7)
+    write_scratch_block(f"{w}/bad",0,36)?
+    for mode in ["--dev","--production"] {
+        ok([tool(),f"{d}/worker.ty",mode,"-o",worker])?
+        ok([tool(),f"{d}/columns.ty",mode,"-o",codec])?
+        equal(record(w,cmd.push("1"),"-",0)?,want)?
+        equal(record(w,cmd.push("3").push("--interrupt"),"-",0)?,want)?
+        expect(has(contents(f"{w}/err")?,"Retrying shard 2"),"Missing interrupted shard.")?
+        if not large {
+            remote_test(w,args,want)?
+            equal(record(w,run.push(keys).push("-").push("3"),src,0)?,want)?
+            for hosts in ["east east south","east west -other","east west north:22"] {
+                let names = hosts.split(" ")
+                equal(reject(w,cmd.push(names.first()).push(names.at(1)).push(names.last()),"-")?,"")?
+            }
+            for size in 4103 to 4105 {
+                write_scratch(f"{w}/invalid.ty",f"fn main() {{ workspace(514); send(0,{size}); quit(0) }}\n")?
+                ok([tool(),f"{w}/invalid.ty","-o",f"{w}/invalid"])?
+                equal(reject(w,aggregate_cmd.push(f"{w}/invalid").push(keys).push(src).push("3"),"-")?,"")?
+            }
+        }
+        for bad in ["truncated","bad","trailing"] {
+            for count in ["1","3"] { equal(reject(w,run.push(keys).push(f"{w}/{bad}").push(count),"-")?,"")? }
+        }
+        equal(reject(w,run.push(f"{w}/keys").push(src).push("3"),"-")?,"")?
+    }
+    print(f"{blocks*65536} rows matched the reference in both modes after shard retry.")
+    emit(want,false)
+    Ok(0)
+}
+
+pub fn distributed(w: String,a: List[String]) -> Result[Int,String] {
+    if a.first()=="generate" and a.len()==2 {
+        expect(limit(a.last(),10000)?>0,"Choose between 1 and 10000 blocks.")?
+        if run_process(["/bin/test","-t","1"])==0 { return Err("Redirect the binary output to a file.") }
+        return ok([tool(),"run",concat(base("distributed"),"/generate.ty"),"--production","--",a.last()])
+    }
+    if a.first()=="aggregate" { return aggregate(w,a,"/usr/bin/ssh",120000000,"") }
+    if a.first()=="test" and (a.len()==1 or (a.len()==2 and a.last()=="--large")) { return distributed_test(w,a.len()==2) }
+    Err("Use aggregate, generate or test [--large].")
+}

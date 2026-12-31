@@ -117,12 +117,12 @@ fn after_group(p,left,right) {
     cursor
 }
 
-// A single literal or local can determine the item type of a singleton
-// list or Some. Leave the full parse to check ownership and all tokens.
+// A known leaf can constrain the result of a recursive branch.
 fn base_item(at) {
     let k = mem(at)
     var t = -1
     if k == 271 { t = 1 }
+    if k == 272 { t = 10 }
     if k == 310 or k == 311 { t = 2 }
     if k == 273 { t = 3 }
     if k == 270 {
@@ -130,6 +130,62 @@ fn base_item(at) {
         if entry != 0 and mem(entry+5) == 0 { t = mem(entry+2) }
     }
     t
+}
+
+// Inspect only constructors with an unambiguous layout. Advance a private
+// cursor, never the parser, and stop on incomplete or conflicting evidence.
+// The ordinary parse still enforces moves, conversions and all delimiters.
+fn result_pattern(cursor,depth) -> Int {
+    let p = mem(cursor)
+    let k = mem(p)
+    var result = -1
+    if depth <= 48 and k != 0 {
+        if k == 270 and isname(mem(p+1),"Some") and mem(p+4) == 40 {
+            poke(cursor,p+8)
+            let item = result_pattern(cursor,depth+1)
+            if item > 0 and mem(mem(cursor)) == 41 {
+                poke(cursor,mem(cursor)+4)
+                result = type2(28,item,0)
+            }
+        } else if k == 40 or k == 91 {
+            poke(cursor,p+4)
+            result = pattern_items(cursor,depth,k)
+        } else {
+            poke(cursor,p+4)
+            result = base_item(p)
+        }
+    }
+    result
+}
+
+fn pattern_items(cursor,depth,k) -> Int {
+    let end = if k == 40 { 41 } else { 93 }
+    var first = -1
+    var count = 0
+    var head = 0
+    var tail = 0
+    while mem(mem(cursor)) != end {
+        let item = result_pattern(cursor,depth+1)
+        if item <= 0 { count = 0; break }
+        if count == 0 { first = item }
+        if k == 91 {
+            if item != first { count = 0; break }
+        } else {
+            let node = ir(0,0,0,0,0,item)
+            if tail == 0 { head = node } else { linknodes(tail,node) }
+            tail = node
+        }
+        count = count+1
+        if mem(mem(cursor)) == end { break }
+        if mem(mem(cursor)) != 44 { count = 0; break }
+        poke(cursor,mem(cursor)+4)
+    }
+    if count == 0 { -1 } else {
+        poke(cursor,mem(cursor)+4)
+        if k == 91 { type2(20,first,0) }
+        else if count == 1 { first }
+        else { type2(30,head,count) }
+    }
 }
 
 // A chain consisting only of forwarding calls carries no information
@@ -162,17 +218,14 @@ fn recursive_arm_context() {
             if mem(at) == 40 {
                 let q = after_group(at,40,41)
                 if mem(q) == 125 and mem(q+4) == 304 and mem(q+8) == 123 {
-                    let at_base = q+12
-                    let k = mem(at_base)
-                    if k != 0 and mem(at_base+4) == 125 {
-                        let actual = base_item(at_base)
-                        if actual > 0 and not numeric(actual) and kind(actual) != 27 { t = actual }
-                    } else if k == 91 and mem(at_base+4) != 0 and mem(at_base+8) == 93 and mem(at_base+12) == 125 {
-                        let item = base_item(at_base+4)
-                        if item > 0 { t = type2(20,item,0) }
-                    } else if k == 270 and isname(mem(at_base+1),"Some") and mem(at_base+4) == 40 and mem(at_base+8) != 0 and mem(at_base+12) == 41 and mem(at_base+16) == 125 {
-                        let item = base_item(at_base+8)
-                        if item > 0 { t = type2(28,item,0) }
+                    let cursor = alloc(1)
+                    poke(cursor,q+12)
+                    let actual = result_pattern(cursor,0)
+                    if actual > 0 and mem(mem(cursor)) == 125 and kind(actual) != 27 {
+                        t = actual
+                        // A direct tail call with a known numeric base is
+                        // stronger evidence than a surrounding numeric cast.
+                        if numeric(t) and mem(mem(7)+4) == -1 { poke(mem(7)+4,t) }
                     }
                 }
             }

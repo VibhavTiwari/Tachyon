@@ -3,10 +3,17 @@
 const LIMIT = 65536
 const REPLY = 513
 
-fn exact(start,bytes) {
+fn take_bytes(stream: Option[File], start, size) {
+    match stream {
+        Some(file) => read_block(file,start,size)
+        None => readin(start,size)
+    }
+}
+
+fn exact(stream: Option[File], start,bytes) {
     var done = 0
     while done < bytes {
-        let n = readin(start+done,bytes-done)
+        let n = take_bytes(stream,start+done,bytes-done)
         if n <= 0 { quit(1) }
         done = done+n
     }
@@ -71,7 +78,19 @@ fn lookup() {
 
 fn partition(jobs, index, path: String) -> Result[Int, String] {
     if (jobs != 1 and jobs != 3) or index >= jobs { quit(1) }
-    exact(0,4)
+    let stream: Option[File] = match arg(5) {
+        Ok(path_name) => Some(open_file(path_name)?)
+        Err(_) => None
+    }
+    match arg(4) {
+        Ok(group_path) => {
+            let groups = open_file(group_path)?
+            exact(Some(groups),0,2048)
+            if read_block(groups,2048,1)!=0 or send(0,2048)!=0 { quit(1) }
+        }
+        Err(_) => 0
+    }
+    exact(stream,0,4)
     let header = "TYC1"
     for i in 0 until 4 {
         if octet(i) != textbyte(header,i) { quit(1) }
@@ -80,11 +99,11 @@ fn partition(jobs, index, path: String) -> Result[Int, String] {
     var total = 0
     var rows = 0
     while true {
-        exact(0,8)
+        exact(stream,0,8)
         let count = mem(0)
         if count == 0 { break }
         if count < 0 or count > LIMIT or total+count > 1000000000 { quit(1) }
-        exact(8,count*16)
+        exact(stream,8,count*16)
         if blocks % jobs == index {
             send(0,8+count*16)
             rows = rows+count
@@ -92,7 +111,7 @@ fn partition(jobs, index, path: String) -> Result[Int, String] {
         total = total+count
         blocks = blocks+1
     }
-    end_input()
+    if take_bytes(stream,0,1)!=0 { quit(1) }
     poke(0,0)
     send(0,8)
     write_file(path,f"{rows}")
@@ -105,7 +124,7 @@ fn merge(jobs) -> Result[Int, String] {
         let rows = decimal(arg(i+2)?)
         total = total+rows
         if total > 1000000000 { quit(1) }
-        exact(0,REPLY*8)
+        exact(None,0,REPLY*8)
         if mem(512) != rows { quit(1) }
         var remaining = rows
         for group in 0 until 256 {

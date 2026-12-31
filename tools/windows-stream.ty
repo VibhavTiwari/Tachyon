@@ -1,0 +1,75 @@
+// Compiled with the shared SHA-256 implementation and fixed kit inventory.
+// A Windows console can concatenate files in binary mode. No path, length
+// or command is ever taken from the data being verified.
+fn matches(at: Int,s: String) -> Bool {
+    for i in 0 until textlen(s) {
+        if octet(at+i)!=textbyte(s,i) { return false }
+    }
+    true
+}
+
+fn digest_matches(offset: Int,size: Int,expected: Int) -> Bool {
+    if size<=0 { return false }
+    image_hash(0,offset,size,1536,8)
+    let alphabet = "0123456789abcdef"
+    for i in 0 until 32 {
+        let byte = octet(1536+i)
+        if octet(expected+2*i)!=textbyte(alphabet,byte/16) or octet(expected+2*i+1)!=textbyte(alphabet,byte%16) { return false }
+    }
+    true
+}
+
+fn check(end: Int) -> Bool {
+    let names = inventory()
+    let sizes = byte_counts()
+    let target = "windows-x86_64\n"
+    let results = matches(2048,target)
+    var pos = if results { 2048+textlen(target) } else { 2048 }
+    var fields: List[Int] = []
+    for name in names {
+        fields = fields.push(pos)
+        let suffix = f"  {name}\n"
+        if pos+64+textlen(suffix)>end or not matches(pos+64,suffix) { return false }
+        for i in pos until pos+64 {
+            let c = octet(i)
+            if (c<48 or c>57) and (c<97 or c>102) { return false }
+        }
+        pos = pos+64+textlen(suffix)
+    }
+    if results {
+        // Two smoke outputs, two trap diagnostics, two compiler rebuilds
+        // and the program built by the final compiler, in that order.
+        for i in [5,5,4,4,7,7,9] {
+            let n = sizes.at(i)
+            if n>end-pos or not digest_matches(pos,n,fields.at(i)) { return false }
+            pos = pos+n
+        }
+    } else {
+        for i in 0 until names.len() {
+            let n = if i==names.len()-1 { end-pos } else { sizes.at(i) }
+            if n>end-pos or not digest_matches(pos,n,fields.at(i)) { return false }
+            if names.at(i)=="target" and (n!=textlen(target) or not matches(pos,target)) { return false }
+            pos = pos+n
+        }
+    }
+    pos==end
+}
+
+fn main() {
+    let cap = workspace(4194304)
+    image_constants(0)
+    var end = 2048
+    while end<cap {
+        let n = readin(end,cap-end)
+        if n<0 { quit(1) }
+        if n==0 { break }
+        end = end+n
+    }
+    if end==cap or not check(end) {
+        print("Windows kit bytes or compiler outputs differ from the manifest.")
+        quit(1)
+    }
+    if matches(2048,"windows-x86_64\n") { print("Verified Windows outputs and compiler rebuilds.") }
+    else { print("Verified all Windows kit files.") }
+    quit(0)
+}

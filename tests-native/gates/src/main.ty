@@ -1,0 +1,39 @@
+module main
+from io import argument
+from io import ensure
+from ownership import owners
+from developer import developer
+from filecases import file_cases
+from incremental import incremental
+from backend import backend
+from differential import differential
+from differential import sample
+from corpus import x86
+from corpus import run_cases
+
+fn main() {
+    workspace(5242880)
+    let group = argument(0)
+    let root = argument(1)
+    let dir = argument(2)
+    let last = if group == "sample" { 6 } else if group == "run" { 5 }
+        else if ["x86", "backend", "incremental", "differential"].contains(group) { 4 } else { 3 }
+    match arg(last) {
+        Ok(_) => ensure(false, f"Too many arguments for {group}.")
+        Err(reason) => ensure(reason == "argument", "Invalid argument.")
+    }
+    ensure(root != "" and textbyte(root, 0) == 47 and dir != "" and textbyte(dir, 0) == 47,
+        "Supply a test group, an absolute checkout path and a fresh absolute directory.")
+    ensure(make_directory(dir) and change_directory(dir) and make_directory("home"), f"Cannot create {dir}.")
+    if group == "owners" { owners(root) }
+    else if group == "dev" { developer(root, dir) }
+    else if group == "files" { file_cases(root) }
+    else if group == "incremental" { incremental(root, dir) }
+    else if group == "backend" { backend(root, dir) }
+    else if group == "differential" { differential(root, dir) }
+    else if group == "sample" { sample(root, dir) }
+    else if group == "x86" { x86(root, dir) }
+    else if group == "run" { run_cases(root, dir) }
+    else { ensure(false, f"Unknown group {group}.") }
+    quit(0)
+}

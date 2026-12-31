@@ -1,6 +1,6 @@
 # CPU data and model experiments
 
-Run these commands from a trusted checkout. The [data project](../experimental/data) compiles to a binary. All data parsing, training and inference run in Tachyon. The optional interactive shell builds native expressions and uses the local package registry.
+Run these commands from a trusted checkout. The [data project](../experimental/data) compiles to a binary. All data parsing, training and inference run in Tachyon. The optional [interactive prompt](../experimental/host/src/data.ty) builds native expressions and uses the local package registry.
 
 ## Filter, join and sum a stream
 
@@ -80,7 +80,7 @@ The fixed header specifies the format, weight type, input width, hidden width, a
 ## Save and replay an experiment
 
 ```sh
-./experimental/data/repl 42 experimental/data/points.csv
+./bin/tachyon data repl 42 experimental/data/points.csv
 ```
 
 Try these lines in the prompt.
@@ -97,15 +97,15 @@ model(2, n)
 
 Each expression builds and runs a fresh native program. Earlier `let` lines run again. Use deterministic expressions without side effects. Code executes with your permissions and reads standard input from an empty stream. A failed expression leaves the last successful program available for export.
 
-A new export directory contains the tested project, seed package, exact lock, offline dependency cache, training sources, model, dataset and SHA-256 manifest. Keep the hidden cache. Run `./trial/replay "$PWD"` from the checkout. It verifies the snapshot, rebuilds both modes, runs the tests, retrains and compares the model, metrics and last output byte for byte. A digest detects drift in a trusted snapshot. Review all code before running an export from someone else.
+A new export directory contains the tested project, seed package, exact lock, offline dependency cache, training sources, model, dataset and SHA-256 manifest. Keep the hidden cache. Run `./bin/tachyon data replay trial` from the checkout. It verifies the snapshot, rebuilds both modes, runs the tests, retrains and compares the model, metrics and last output byte for byte. A digest detects drift in a trusted snapshot. Review all code before running an export from someone else.
 
 ## Validation
 
-`./experimental/data/test` exercises both modes, compares all six weight gradients and two shared input derivatives with centred finite differences to within `1e-7`, checks invalid files, reloads all 25 held-out predictions and changes a dataset to make replay fail.
+`./bin/tachyon data test` exercises both modes, compares all six weight gradients and two shared input derivatives with centred finite differences to within `1e-7`, checks invalid files, reloads all 25 held-out predictions and changes a dataset to make replay fail.
 
-`./experimental/data/test --large` also exercises Linux with an 8 MiB process address-space limit. A 12,600,000-byte stream of 600,000 JSON records produced totals of 1,200,000 and 600,000 in both modes. The file exceeds the memory available to this process.
+`./bin/tachyon data test --large` also exercises Linux with an 8 MiB process address-space limit. A 12,600,000-byte stream of 600,000 JSON records produced totals of 1,200,000 and 600,000 in both modes. The file exceeds the memory available to this process.
 
-`./experimental/data/test --physical` sizes a separate Linux production run from `MemTotal`. A Tachyon producer pipes a repeating 15-record fixture into the native program. JSON indentation pads each record to 1 KiB including its newline. This checks bounded streaming with three join keys. It does not measure high-cardinality joins or realistic throughput. The scanner skips aligned blocks of spaces while counting every byte against the line limit.
+`./bin/tachyon data test --physical` sizes a separate Linux production run from `MemTotal`. A Tachyon producer pipes a repeating 15-record fixture into the native program. JSON indentation pads each record to 1 KiB including its newline. This checks bounded streaming with three join keys. It does not measure high-cardinality joins or realistic throughput. The scanner skips aligned blocks of spaces while counting every byte against the line limit.
 
 The [query tests](../experimental/data/queries.ty) compile both modes and check all four reductions, nullable fields, negative amounts, batch boundaries and ordering errors. Run them with `./bin/tachyon run experimental/data/queries.ty --production -- "$PWD/build/query-tests"` using a fresh directory name under an existing `build` directory.
 

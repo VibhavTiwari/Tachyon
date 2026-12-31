@@ -1,0 +1,269 @@
+module cluster
+from wire import ask
+from wire import put
+from wire import line
+from wire import close
+from wire import number
+from wire import root
+from wire import check
+from wire import yes
+from wire import directory
+from wire import header_line
+from events import recover
+from events import commit
+from events import count
+from events import snapshot
+from events import state
+from events import unlock
+from live import console
+from live import upgrade
+from live import stage
+from live import images
+from live import begin
+from live import finish_live
+from live import start
+from live import submit
+from live import apply_live
+from live import shutdown
+from live import name
+from digest import checksum
+
+pub fn partial(dir: String) -> Result[Int,String] {
+    recover(dir)?
+    commit(dir,3,100,true)
+}
+
+fn test_events(w: String) -> Result[Int,String] {
+    check(checksum("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","Digest failed.")?
+    let dir = f"{w}/state"
+    directory(dir)?
+    recover(dir)?
+    commit(dir,1,7,false)?
+    snapshot(dir)?
+    commit(dir,2,3,false)?
+    check(lane_lock(29,f"{dir}/lock") == -1,"Second writer admitted.")?
+    unlock()
+    check(lane_spawn(25,[executable_arg()?,root(),"partial",dir]) > 0,"Start partial writer.")?
+    check(line(25,100,5000)? == "synced" and worker_cancel(25) == -2,"Partial writer interruption.")?
+    close(25)
+    check(recover(dir)? == 2 and state() == 10,"Recovery lost committed records.")?
+    unlock()
+    let log = f"{dir}/log"
+    let file = open_file(log)?
+    let prefix = concat(read_line(file)?,"\n")
+    let complete = concat(prefix,concat(read_line(file)?,"\n"))
+    write_file(log,concat("9",text_slice(complete,1,textlen(complete))))?
+    check(not yes(recover(dir)),"Edited row accepted.")?
+    unlock()
+    write_file(log,prefix)?
+    check(not yes(recover(dir)),"Missing tail accepted.")?
+    unlock()
+    Ok(0)
+}
+
+pub fn swaps(w: String, dir: String, round: Int) -> Result[Int,String] {
+    let id = round*2
+    let next = id+1
+    let new = if round%2 == 1 {2} else {1}
+    submit(f"v1 {id} 3")?
+    check(begin()? == 3-new and upgrade(w,new)? == "staged","Unsafe upgrade.")?
+    submit(f"v2 {next} add 2")?
+    check(finish_live(w,dir)? == round*5-2 and begin()? == new and finish_live(w,dir)? == round*5,"Migration lost state.")?
+    check(apply_live(w,dir,f"v1 {next} 2")? == round*5 and count() == id,"Duplicate after swap.")
+}
+
+fn test_upgrade(w: String) -> Result[Int,String] {
+    let dir = f"{w}/actor"
+    start(w,dir)?
+    match stage(w,2,f"{w}/v1","forged") {
+        Ok(_) => { return Err("Digest check missing.") }
+        Err(e) => { check(e == "Unapproved module digest.","Digest rejection.")? }
+    }
+    match stage(w,2,f"{w}/v1",header_line(f"{w}/v1.sha")?) {
+        Ok(_) => { return Err("Wrong interface accepted.") }
+        Err(e) => { check(e == "Wrong module interface.","Interface rejection.")? }
+    }
+    check(submit("v1 100 13")? == 100 and begin()? == 1,"Old frame.")?
+    let old = mem(6011)
+    check(upgrade(w,2)? == "staged" and worker_poll(old) == -3,"Old worker gone.")?
+    check(submit("v2 101 add 4")? == 101 and finish_live(w,dir)? == 13 and mem(6014) == 27,"Migration.")?
+    check(apply_live(w,dir,"v1 101 4")? == 17 and apply_live(w,dir,"v2 100 add 13")? == 13,"Historical replies.")?
+    check(upgrade(w,1)? == "v1" and apply_live(w,dir,"v1 102 -4")? == 13,"Rollback.")?
+    submit("v1 103 0")?
+    begin()?
+    upgrade(w,4)?
+    submit("v1 104 4")?
+    check(not yes(finish_live(w,dir)),"Invalid migration accepted.")?
+    check(apply_live(w,dir,"v1 103 0")? == 13 and apply_live(w,dir,"v1 104 4")? == 17 and count() == 5,"Rejected migration lost work.")?
+    check(not yes(submit("v1 105 1000000000")),"Projected overflow.")?
+    shutdown()
+    start(w,dir)?
+    check(apply_live(w,dir,"v2 104 add 4")? == 17,"Restart deduplication.")?
+    for id in 201 to 264 { submit(f"v1 {id} 1")? }
+    check(not yes(submit("v1 265 1")) and submit("v1 264 1")? == 264,"Queue capacity.")?
+    check(apply_live(w,dir,"v1 264 1")? == 81,"Drain queue.")?
+    shutdown()
+    Ok(0)
+}
+
+// Control traffic uses a private socket pair, data traffic a fresh TCP
+// attachment. Disconnecting the data socket leaves the node alive.
+fn discover(w: String, node: Int, invalid: Bool) -> Result[Int,String] {
+    let control = 25+node
+    check(ask(control,"attach")? == "ready","Replica failed to publish its endpoint.")?
+    let file = f"{w}/node-{node}/endpoint"
+    check(lane_size(file) > 0 and lane_size(file) <= 128,"Bad endpoint file.")?
+    let info = header_line(file)?.split(" ")
+    check(info.len() == 5 and info.first() == "v1" and number(info.at(1))? == node and
+        number(info.at(2))? == mem(10000+node) and textlen(info.last()) == 64,"Stale or invalid discovery record.")?
+    let s = 45+node
+    check(lane_connect(s,number(info.at(3))?) == 0,"Replica connection failed.")?
+    let secret = info.last()
+    if invalid {
+        put(s,"invalid\n")?
+        check(line(control,128,3000)? == "rejected","Replica admitted a bad peer.")?
+        close(s)
+        return Ok(0)
+    }
+    let answer = ask(s,checksum(concat("client ",secret)))?
+    check(answer == checksum(concat("server ",secret)),"Wrong replica credential.")
+}
+
+fn connect_node(w: String, node: Int) -> Result[Int,String] {
+    let args = [executable_arg()?,root(),"node",w,text_int(node)]
+    let pid = lane_spawn(25+node,args)
+    check(pid > 0,"Could not launch node.")?
+    poke(10000+node,pid)
+    if node == 2 { discover(w,node,true)? }
+    discover(w,node,false)
+}
+
+fn detach(node: Int) -> Result[Int,String] {
+    close(45+node)
+    let message = line(25+node,128,5000)?
+    check(message == "detached" or message == "rejected","Missing disconnect acknowledgement.")
+}
+
+fn disconnect_node(node: Int) -> Result[Int,String] {
+    detach(node)?
+    let s = 25+node
+    close(s)
+    check(worker_join(s) == 0,"Node failed at disconnect.")
+}
+
+fn rpc(node: Int, text: String) -> Result[String,String] {
+    let reply = ask(45+node,text)?
+    if textlen(reply) >= 6 and text_slice(reply,0,6) == "error " { return Err(reply) }
+    Ok(reply)
+}
+
+fn rejects(node: Int, text: String) -> Bool {
+    match rpc(node,text) { Ok(_) => false, Err(_) => true }
+}
+
+fn info(node: Int) -> Result[List[String],String] {
+    let data = rpc(node,"stats")?.split(" ")
+    if data.len() != 6 { return Err("Invalid stats.") }
+    Ok(data)
+}
+
+fn reconcile(node: Int) -> Result[Int,String] {
+    let primary = info(0)?
+    let prior = info(node)?
+    let end = number(primary.at(1))?
+    let n = number(prior.at(1))?
+    if n > end { return Err("Replica ahead.") }
+    if n > 0 {
+        let hash = prior.at(2)
+        check(rpc(0,f"verify {n} {hash}")? == "verified","Diverged replica.")?
+    }
+    for j in n until end {
+        let i = j+1
+        let data = rpc(0,f"event {i}")?
+        rpc(node,f"append {data}")?
+    }
+    check(info(node)?.at(2) == primary.at(2),"Replica mismatch.")?
+    Ok(end)
+}
+
+fn rollout(version: Int, budget: Int) -> Result[Int,String] {
+    let order = [1,2,0]
+    var prior: List[String] = []
+    var rollback: List[String] = []
+    for i in 0 until 3 {
+        let node = order.at(i)
+        let old = info(node)?
+        prior = prior.push(old.first())
+        rollback = rollback.push(old.last())
+        rpc(node,f"switch {version}")?
+        if version == 3 {
+            if i == 0 {
+                check(info(0)?.first() == "v1" and info(1)?.first() == "broken" and info(2)?.first() == "v1","Mixed deployment.")?
+                rpc(0,"v1 10 2")?
+            } else { rpc(0,"v2 11 add 9")? }
+        } else if version == 2 {
+            let id = 21+i
+            rpc(0,f"v1 {id} 1")?
+        } else { rpc(0,"v1 30 1")? }
+        reconcile(1)?
+        reconcile(2)?
+        for j in 0 to i {
+            let frame = info(order.at(j))?
+            let peak = number(frame.at(3).split("=").last())?
+            let latency = number(frame.at(4).split("=").last())?
+            if frame.first() != name(version) or frame.last() != rollback.at(j) or peak > 48 or latency > budget {
+                if version == 3 { check(peak == 1 and frame.last() == "rollbacks=1","Health report.")? }
+                for k in 0 to i {
+                    let restore = if prior.at(i-k) == "v1" {1} else {2}
+                    check(rpc(order.at(i-k),f"switch {restore}")? == name(restore),"Restoration failed.")?
+                }
+                return Ok(i+1)
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn replicas(w: String) -> Result[Int,String] {
+    for n in 0 until 3 { connect_node(w,n)? }
+    // Deliberately discard the first reply after a write. The reconnect
+    // must observe one committed event and return the same cached result.
+    put(45,"v1 5 4\n")?
+    check(lane_ready(45,5000) == 1,"Missing primary acknowledgement.")?
+    detach(0)?
+    discover(w,0,false)?
+    check(info(0)?.at(1) == "1" and rpc(0,"v1 5 4")? == "4","Lost acknowledgement retry.")?
+    reconcile(1)?
+    reconcile(2)?
+    detach(2)?
+    check(worker_poll(27) == -3,"Partition killed the replica.")?
+    check(rejects(2,"stats") and rpc(0,"v2 2 add 7")? == "11","Partition handling.")?
+    check(rpc(0,"v2 5 add 4")? == "4" and rejects(0,"v1 5 8"),"Retry handling.")?
+    check(rejects(0,"v3 8 add 4") and rejects(1,"v1 42 10"),"Schema and follower checks.")?
+    reconcile(1)?
+    discover(w,2,false)?
+    check(info(2)?.at(1) == "1" and reconcile(2)? == 2 and reconcile(2)? == 2,"Missed event replay.")?
+    check(rollout(3,5000000)? == 2,"Broken promotion failed to stop.")?
+    for n in 0 until 3 {
+        let restored = info(n)?
+        check(restored.first() == "v1" and restored.at(1) == "4","Automatic rollback.")?
+    }
+    check(rpc(0,"v1 11 9")? == "22","Rollback duplicate.")?
+    check(rollout(2,5000000)? == 0 and info(0)?.first() == "v2" and info(0)?.at(1) == "7","Healthy rollout.")?
+    check(rollout(1,0)? == 1 and info(1)?.first() == "v2" and info(1)?.at(1) == "8","Latency rollback.")?
+    for n in 0 until 3 { disconnect_node(n)? }
+    Ok(0)
+}
+
+pub fn test_live(work: String) -> Result[Int,String] {
+    for mode in ["--dev","--production"] {
+        let w = f"{work}/{mode}"
+        directory(w)?
+        images(w,mode,true)?
+        test_events(w)?
+        test_upgrade(w)?
+        replicas(w)?
+        print(f"Crash recovery, migration, replication and rollback checks passed {mode}.")
+    }
+    Ok(0)
+}

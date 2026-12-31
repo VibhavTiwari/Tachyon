@@ -1,0 +1,121 @@
+module paired
+from common import require
+from common import call
+from common import invoke
+from common import generated
+from common import compare
+from common import lines
+from common import single
+from common import save
+from timing import record
+from timing import sample
+from timing import raw
+from timing import summary
+
+pub fn controls(cli: String, dest: String) {
+    for n in [8, 512] {
+        for delta in 1 to 2 {
+            let path = f"{dest}/{n}-{delta}"
+            for kind in ["ty", "rt"] {
+                generated(f"{kind}\n{n}\n{delta}\n", f"{path}.{kind}")
+            }
+            save(f"{path}.out", f"{n*(n+1)/2+delta}\n")
+            let result = f"control-{n}-{delta}"
+            call([cli, "run", f"{path}.ty", "--production"], "-", result, "")
+            compare(f"{path}.out", result)
+        }
+    }
+    0
+}
+
+fn cpu_model() -> Result[String,String] {
+    let source = open_file("/proc/cpuinfo")?
+    while true {
+        let row = read_line(source)?
+        if row.split("model name").first() == "" { return Ok(row) }
+    }
+    Err("Cannot identify the host processor.")
+}
+
+fn versions(root: String, driver: String, dest: String) {
+    let model = match cpu_model() {
+        Ok(s) => s
+        Err(e) => { require(false, f"Cannot identify the host processor. {e}"); "" }
+    }
+    call(["/usr/bin/sha256sum", f"{root}/build/tachyon", driver], "-", "digests", "")
+    call([driver, "describe"], "-", "description", "")
+    let description = lines("description")
+    var revision = false
+    var checks = false
+    for row in description {
+        if textlen(row) > 7 and text_slice(row, 0, 7) == "rattle=" { revision = true }
+        if textlen(row) > 7 and text_slice(row, 0, 7) == "checks=" { checks = true }
+    }
+    require(description.contains("proofs=enabled"), "Describe the enabled proofs in the adapter.")
+    require(revision and checks, "Record the Rattle revision and arithmetic checks in the adapter.")
+    var metadata = [single("host"), model]
+    for row in lines("digests") { metadata = metadata.push(row) }
+    for row in description { metadata = metadata.push(row) }
+    save(f"{dest}/versions", metadata.push("").join("\n"))
+}
+
+// Each pair starts from a private, empty HOME. Keep it unchanged for the
+// second build to measure one edit. Run and compare each binary outside
+// the timed region, before accepting the sample.
+fn trial(cli: String, driver: String, dest: String, home: String, mode: String, n: Int, delta: Int, tag: String) {
+    let file = f"{dest}/{n}-{delta}"
+    let app = f"{home}/app"
+    let options = ["/usr/bin/env", f"HOME={home}"]
+    let args = if mode == "tachyon" {
+        let source = f"{home}/main.ty"
+        invoke(["/bin/cp", f"{file}.ty", source])
+        options.push(cli).push(source).push("--incremental").push("--production").push("-o").push(app)
+    } else {
+        let source = f"{home}/main.rt"
+        invoke(["/bin/cp", f"{file}.rt", source])
+        options.push(driver).push("build").push(source).push(app).push(home)
+    }
+    let reading = sample(args, tag)
+    let output = f"{tag}.actual"
+    call(options.push(app), "-", output, "")
+    compare(f"{file}.out", output)
+    invoke(["/bin/rm", app])
+    reading
+}
+
+pub fn paired(root: String, work: String, driver: String, dest: String) {
+    versions(root, driver, dest)
+    let cli = f"{root}/bin/tachyon"
+    var rows = ["compiler,helpers,iteration,phase,time_ms,peak_rss_mib"]
+    var totals = ["compiler,workload,samples,median_ms,p95_ms,peak_rss_mib"]
+    for n in [8, 512] {
+        var series: Map[String,List[Int]] = {}
+        let initial: List[Int] = []
+        for i in 1 to 30 {
+            let order = if i % 2 == 0 { ["rattle", "tachyon"] } else { ["tachyon", "rattle"] }
+            for mode in order {
+                let home = f"{work}/{mode}-{n}-{i}"
+                require(make_directory(home), "Cannot make a fresh comparison directory.")
+                for delta in 1 to 2 {
+                    let phase = if delta == 1 { "clean" } else { "edit" }
+                    let key = f"{mode}-{phase}"
+                    let reading = trial(cli, driver, dest, home, mode, n, delta, f"{n}-{i}-{key}")
+                    let prior = series.get_or(key, initial)
+                    series = series.put(key, record(prior, reading))
+                    rows = rows.push(f"{mode},{n},{i},{phase},{raw(reading)}")
+                }
+                invoke(["/bin/rm", "-rf", home])
+            }
+        }
+        for mode in ["tachyon", "rattle"] {
+            for phase in ["clean", "edit"] {
+                let samples = series.at(f"{mode}-{phase}")
+                totals = totals.push(summary(mode, f"{phase}-{n}", samples))
+            }
+        }
+    }
+    save(f"{dest}/raw.csv", rows.push("").join("\n"))
+    save(f"{dest}/summary.csv", totals.push("").join("\n"))
+    print("Completed 30 paired trials per workload. Review versions and raw results before comparing.")
+    0
+}

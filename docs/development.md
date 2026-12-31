@@ -157,7 +157,7 @@ Use `--stdio-only` with `--check`, `--dev` or `--production`. The front end reje
 
 The generator accepts a bounded set of operations. It never evaluates shell code from a spec. On a mismatch it tries removing the wrapper function and intermediate variable while retaining the same failing stage, output and diagnostic. The result is the smallest reproducer found by those simplifications. The generator runs locally without a model or a network service.
 
-For a fix, determine the expected result separately from the compiler, retain a regression case, then run the [complete local suite](../tests-native/README.md) with `./bin/tachyon test`. The [developer tests](../tests-native/dev) include a deliberately incorrect expectation to verify the reducer.
+For a fix, determine the expected result separately from the compiler, retain a regression case, then run the [complete local suite](../tests-native/README.md) with `./bin/tachyon test`. The [developer tests](../tests-native/gates/src/developer.ty) include a deliberately incorrect expectation to verify the reducer.
 
 ### Replay a seed
 

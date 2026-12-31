@@ -1,0 +1,237 @@
+module developer
+from io import ensure
+from io import invoke
+from io import command
+from io import save
+from io import lines
+from io import empty
+from io import exact
+from io import find_text
+from io import has
+from io import compare
+from io import load
+
+fn refused(args: List[String], feed: String, name: String) {
+    let rc = run_files(args, feed, f"{name}.out", f"{name}.err")
+    ensure(rc > 0 and rc < 126 and not empty(f"{name}.err"), f"Expected a diagnostic for {name}. Status {rc}.")
+}
+
+fn reject(args: List[String], name: String) { refused(args, "-", name) }
+
+fn formatting(ty: String, root: String, app: String) {
+    command([ty, "new", app], "-", "-", "")
+    reject([ty, "new", app], "existing")
+    command([ty, "test", app], "-", "-", "")
+    command([ty, "run", app], "-", "starter", "")
+    exact("starter", "9\n")
+    let main = f"{app}/src/main.ty"
+    let source = "module main\nfn main() {\n    // A closing } in a comment changes nothing.\n print(\"quote \\\" // {\")\n    7\n}\n"
+    save(main, source)
+    command([ty, "run", app], "-", "before", "")
+    reject([ty, "fmt", "--check", app], "unformatted")
+    save("raw", source)
+    invoke([ty, "fmt", app])
+    invoke(["/bin/cp", main, "formatted"])
+    for mode in ["dev", "production"] {
+        invoke([ty, f"{root}/tools/dev-tools.ty", f"--{mode}", "-o", "formatter"])
+        command(["./formatter", "fmt", "raw"], "-", f"once-{mode}", "")
+        command(["./formatter", "fmt", f"once-{mode}"], "-", f"twice-{mode}", "")
+        compare(f"once-{mode}", f"twice-{mode}")
+        compare(f"once-{mode}", "formatted")
+    }
+    invoke([ty, "fmt", app])
+    compare(main, "formatted")
+    invoke([ty, "fmt", "--check", app])
+    find_text("formatted", "    print(\"quote \\\" // {\")")
+    find_text("formatted", "// A closing }")
+    command([ty, "run", app], "-", "after", "")
+    compare("before", "after")
+    let invalid = "fn main() { 7\n"
+    save("bad.ty", invalid)
+    reject([ty, "fmt", "bad.ty"], "bad-format")
+    exact("bad.ty", invalid)
+    invoke(["/bin/ln", "-s", "bad.ty", "link.ty"])
+    reject([ty, "fmt", "link.ty"], "symlink")
+}
+
+fn docs(ty: String, file: String, clean: String) {
+    ensure(make_directory("lib") and make_directory("lib/src"), "Cannot stage library.")
+    save(file, clean)
+    command([ty, "doc", "lib", "ticket"], "-", "api", "")
+    find_text("api", "prices.double(x)")
+    ensure(not has("api", "secret"), "Documentation exposed a private function.")
+    save(file, clean.split("example double").join("example secret"))
+    reject([ty, "doc", "lib"], "private-example")
+    save(file, clean.split("example double(2)").join("example double(false)"))
+    reject([ty, "doc", "lib"], "bad-example")
+    save(file, clean.split("pub fn double").join("fn double"))
+    reject([ty, "doc", "lib"], "missing-public")
+    save(file, clean)
+}
+
+fn registry(ty: String, app: String, clean: String) {
+    let file = "lib/src/prices.ty"
+    docs(ty, file, clean)
+    let reg = "private registry"
+    let deps = f"{app}/dependencies.txt"
+    let lock = f"{app}/Tachyon.lock"
+    let publish = [ty, "publish", "lib", "prices", "1.0.0", reg]
+    let resolve = [ty, "resolve", app, reg]
+    command(publish, "-", "checksum", "")
+    reject(publish, "duplicate")
+    reject([ty, "publish", "lib", "prices", "../oops", reg], "version")
+    ensure(load("checksum", 0, 66) == 65, "Expected one SHA-256 digest.")
+    save(deps, "prices 1.0.0\n")
+    save(f"{app}/src/main.ty", "module main\nfrom prices import double\nfn main() { double(21) }\n")
+    reject([ty, "run", app], "unresolved")
+    invoke(resolve)
+    invoke(["/bin/cp", lock, "lock"])
+    invoke(resolve)
+    compare("lock", lock)
+    invoke([ty, app, "-o", "first"])
+    command(["./first"], "-", "answer", "")
+    exact("answer", "42\n")
+    save(file, clean.split("x * 2").join("x * 3"))
+    command([ty, "publish", "lib", "prices", "1.0.1", reg], "-", "-", "")
+    invoke([ty, "withdraw", "prices", "1.0.1", reg])
+    command([ty, "history", "prices", reg], "-", "versions", "")
+    let versions = lines("versions")
+    ensure(versions.contains("prices 1.0.0 available") and versions.contains("prices 1.0.1 withdrawn"),
+        "Registry history disagrees with the withdrawal.")
+    save(deps, "prices 1.0.1\n")
+    reject(resolve, "withdrawn")
+    compare("lock", lock)
+    reject([ty, "run", app], "stale-lock")
+    save(deps, "prices 1.0.0\n")
+    invoke(["/bin/mv", reg, "offline"])
+    invoke([ty, app, "-o", "second"])
+    compare("first", "second")
+    invoke(["/bin/mv", "offline", reg])
+    save(f"{app}/src/prices.ty", clean)
+    reject(resolve, "ambiguous")
+    find_text("ambiguous.err", "ambiguous")
+    invoke(["/bin/rm", f"{app}/src/prices.ty"])
+    command([ty, "publish", "lib", "prices", "2.0.0", reg], "-", "-", "")
+    ensure(make_directory("transitive") and make_directory("transitive/src"), "Cannot stage transitive package.")
+    save("transitive/dependencies.txt", "prices 2.0.0\n")
+    save("transitive/src/trips.ty", "module trips\nfrom prices import double\n/// example fare(2)\npub fn fare(y) { double(y) }\n")
+    invoke([ty, "resolve", "transitive", reg])
+    command([ty, "publish", "transitive", "trips", "2.0.0", reg], "-", "-", "")
+    save(deps, "prices 1.0.0\ntrips 2.0.0\n")
+    reject(resolve, "conflict")
+    find_text("conflict.err", "Conflicting versions")
+    save(deps, "prices 1.0.0\n")
+    save(f"{reg}/prices/1.0.0/src/prices.ty", concat(clean, "// modified\n"))
+    reject(resolve, "tampered")
+    let cache = f"{app}/.tachyon-cache/prices"
+    command(["/bin/ls", "-1", cache], "-", "cached", "")
+    let entries = lines("cached")
+    ensure(entries.len() > 0, "No cached package to check.")
+    for name in entries { save(f"{cache}/{name}/src/prices.ty", concat(clean, "// changed\n")) }
+    reject([ty, "run", app], "cache")
+    find_text("cache.err", "have changed")
+    // This hostile version string must remain inert data.
+    save(deps, "prices $(touch bad)\n")
+    reject(resolve, "hostile")
+    ensure(path_kind("bad") == 0, "A dependency line executed a command.")
+}
+
+fn observer(ty: String) {
+    save("bad.ty", "fn main() { 2 + false }\n")
+    reject([ty, "explain", "bad.ty"], "explain")
+    find_text("explain.err", "2 + false")
+    find_text("explain.err", "Try a whole number")
+    ensure(make_directory("trace") and make_directory("trace/src"), "Cannot stage tracing project.")
+    save("trace/Tachyon.toml", "entry = \"main\"\n")
+    save("trace/src/main.ty", "module main\nfrom maths import divide\nfn main() {\n    let n = -7\n    let flag = true\n    let xs = [n, 7]\n    divide(xs.sum())\n}\n")
+    save("trace/src/maths.ty", "module maths\npub fn divide(x) { 9 / x }\n")
+    reject([ty, "trace", "trace"], "stack")
+    var divide = false
+    var caller = false
+    for line in lines("stack.err") {
+        let a = line.split("divide in ")
+        let b = line.split("main in ")
+        if a.len() > 1 and a.last().split("src/maths.ty:2").len() > 1 { divide = true }
+        if b.len() > 1 and b.last().split("src/main.ty:3").len() > 1 { caller = true }
+    }
+    ensure(divide and caller, "Expected both source locations in the stack trace.")
+    find_text("stack.err", "can't divide by zero")
+    command([ty, "debug", "trace", "main.ty:4", "n"], "-", "debug.out", "debug.err")
+    find_text("debug.err", "n = -7")
+    ensure(empty("debug.out"), "Debugging wrote to stdout.")
+    command([ty, "debug", "trace", "main.ty:5", "flag"], "-", "", "flag.err")
+    find_text("flag.err", "flag = true")
+    reject([ty, "debug", "trace", "main.ty:5", "flag", "--production"], "optimized")
+    find_text("optimized.err", "optimised out")
+    reject([ty, "debug", "trace", "main.ty:8", "n"], "scope")
+    reject([ty, "profile", "trace"], "profile")
+    var allocated = false
+    for i in 1 to 9 {
+        if has("profile.err", f"Heap allocations: {i}") { allocated = true }
+    }
+    ensure(allocated, "Expected heap allocations before the trap.")
+    save("clean.ty", "fn main() { 17 }\n")
+    command([ty, "profile", "clean.ty", "--production"], "-", "clean.out", "clean.err")
+    exact("clean.out", "17\n")
+    ensure(lines("clean.err").contains("Heap allocations: 0"), "An integer-only program allocated heap storage.")
+}
+
+fn adapters(ty: String) {
+    let abi = "tachyon-v1 little\ninput 8 8\nfield amount i64 0\noutput 8 8\nfield total i64 0\n"
+    save("valid.abi", abi)
+    command([ty, "native-check", "valid.abi", "valid.abi"], "-", "-", "")
+    save("misaligned.abi", abi.split("i64 0").join("i64 1"))
+    reject([ty, "native-check", "misaligned.abi", "misaligned.abi"], "alignment")
+    save("different.abi", abi.split("i64 0").join("f64 0"))
+    reject([ty, "native-check", "valid.abi", "different.abi"], "type")
+    save("full", "12345678")
+    save("short", "short")
+    let args = [ty, "native-call", "valid.abi", "valid.abi"]
+    command(args.push("/bin/cat"), "full", "result", "")
+    exact("result", "12345678")
+    refused(args.push("/bin/cat"), "short", "undersized")
+    refused(args.push("/usr/bin/false"), "full", "failed")
+    ensure(empty("failed.out"), "A failed call published a result.")
+    invoke([ty, "edges"])
+    save("fault.spec", "index 1 1 9\n")
+    reject([ty, "edges", "fault.spec"], "fault")
+    ensure(lines("fault.err").contains("fn main() { [4, 8, 15].at(1) }"), "Expected a reduced index example.")
+    save("invalid.spec", "byte 0 1000000\n")
+    reject([ty, "edges", "invalid.spec"], "invalid-edge")
+}
+
+fn editor(ty: String, root: String, dir: String, clean: String) {
+    command([ty, "new", "editor"], "-", "-", "")
+    save("editor/src/prices.ty", clean)
+    invoke(["/bin/cp", "editor/src/main.ty", "original"])
+    invoke([ty, f"{root}/tests-native/editor.ty", "--production", "-o", "client"])
+    command(["./client", f"{dir}/editor/src/main.ty"], "-", "messages", "")
+    let server = [ty, "lsp", "editor"]
+    command(server, "messages", "reply", "")
+    command(["./client"], "reply", "", "")
+    compare("editor/src/main.ty", "original")
+    save("request", "Content-Length: 1\r\nContent-Length: 1\r\n\r\na")
+    refused(server, "request", "headers")
+    find_text("headers.err", "Duplicate Content-Length")
+    save("request", "Content-Length: 16777217\r\n\r\n")
+    refused(server, "request", "oversized")
+    find_text("oversized.err", "Invalid message size")
+    save("request", "Content-Length: 4\r\n\r\n{}")
+    refused(server, "request", "truncated")
+    find_text("truncated.err", "Incomplete message")
+    save("request", "Content-Length: 3\r\n\r\n{?}")
+    refused(server, "request", "malformed")
+}
+
+pub fn developer(root: String, dir: String) {
+    let ty = f"{root}/bin/tachyon"
+    let app = "two words"
+    let clean = "module prices\n/// Double one ticket price.\n/// example double(2)\npub fn double(x) { x * 2 }\nfn secret(x) { x + 1 }\n"
+    formatting(ty, root, app)
+    registry(ty, app, clean)
+    observer(ty)
+    adapters(ty)
+    editor(ty, root, dir, clean)
+    print("Developer commands, package integrity, observer and adapter checks passed.")
+    0
+}

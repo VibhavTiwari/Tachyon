@@ -1,0 +1,192 @@
+// Native developer tools need the invocation path, environment, physical
+// working directory and file timestamps. None is visible to a sandbox.
+// Use the same checked UTF-8 conversion as arg() for all host strings.
+fn host_info_call(id,args) {
+    if not worker_host() { fail("Host metadata requires a Linux or macOS target.") }
+    let env = isname(id,"get_env")
+    let here = isname(id,"cwd")
+    let command = isname(id,"executable_arg")
+    require_runtime(28)
+    if env or here or command {
+        seq_check(args,if env {1} else {0})
+        require_runtime(34)
+        require_runtime(37)
+        if env {
+            need(typ(args),3)
+            require_runtime(46)
+            require_runtime(47)
+            require_runtime(56)
+        }
+        if here { require_runtime(57) }
+        if command { require_runtime(58) }
+        native(if env {"rt_env"} else if here {"rt_cwd"} else {"rt_argv0"},args,type2(29,3,3),0)
+    } else {
+        seq_check(args,2)
+        need(typ(args),3)
+        need(typ(mem(args+5)),3)
+        require_runtime(53)
+        require_runtime(62)
+        native(if isname(id,"same_file") {"rt_same_file"} else {"rt_newer"},args,2,0)
+    }
+}
+
+fn host_info(groups) {
+    if band(groups,1073741824) != 0 {
+        r_label("rt_argv0")
+        r_ldr(3,27,192)
+        r_ldr(3,3,0)
+        r_cmp(3,31)
+        r_b_cond(0,".file.argument")
+        r_b(".arg.value")
+    }
+    if band(groups,268435456) != 0 {
+        r_label("rt_env")
+        r_ldr(1,27,528)
+        r_ldr(2,0,0)
+        r_sub_imm(2,2,1)
+        r_cmp(2,31)
+        r_b_cond(0,".file.argument")
+        r_add_imm(0,0,8)
+        r_label(".env.next")
+        r_ldr(3,1,0)
+        r_cmp(3,31)
+        r_b_cond(0,".file.argument")
+        r_add_imm(1,1,8)
+        r_mov(4,0)
+        r_add(5,0,2)
+        r_label(".env.match")
+        r_ldrb(9,3,0)
+        r_ldrb(10,4,0)
+        r_cmp(9,10)
+        r_b_cond(1,".env.next")
+        r_cmp(9,31)
+        r_b_cond(0,".file.argument")
+        r_mov_imm(10,61)
+        r_cmp(9,10)
+        r_b_cond(0,".file.argument")
+        r_add_imm(3,3,1)
+        r_add_imm(4,4,1)
+        r_cmp(4,5)
+        r_b_cond(1,".env.match")
+        r_ldrb(9,3,0)
+        r_mov_imm(10,61)
+        r_cmp(9,10)
+        r_b_cond(1,".env.next")
+        r_add_imm(3,3,1)
+        r_b(".arg.value")
+    }
+    if band(groups,536870912) != 0 {
+        r_label("rt_cwd")
+        input_frame(48)
+        r_sub_imm(9,31,2048)
+        r_sub_imm(9,9,2048)
+        r_cmp(9,28)
+        r_b_cond(3,"err_stack")
+        r_sub_imm(31,31,2048)
+        r_sub_imm(31,31,2048)
+        if mem(40) == 0 {
+            r_mov_imm(9,46)
+            r_str(9,31,24)
+            r_add_imm(0,31,24)
+            file_open(false)
+            r_b_cond(2,".cwd.error")
+            r_str(0,31,16)
+            r_mov_imm(1,50)
+            r_add_imm(2,31,32)
+            host_syscall(92)
+            r_b_cond(2,".cwd.close")
+            r_ldr(0,31,16)
+            host_syscall(6)
+        } else {
+            r_add_imm(0,31,0)
+            r_mov_imm(1,4096)
+            host_syscall(459)
+            r_b_cond(2,".cwd.error")
+        }
+        r_add_imm(3,31,if mem(40)==0 {32} else {0})
+        r_bl(".arg.value")
+        r_b(".cwd.end")
+        if mem(40) == 0 {
+            r_label(".cwd.close")
+            r_ldr(0,31,16)
+            host_syscall(6)
+        }
+        r_label(".cwd.error")
+        r_bl(".file.argument")
+        r_label(".cwd.end")
+        r_add_imm(31,31,2048)
+        r_add_imm(31,31,2048)
+        input_leave(48)
+        r_ret()
+    }
+    if band(groups,17179869184) != 0 { host_metadata_pair() }
+    0
+}
+
+fn host_metadata_pair() {
+    r_label("rt_newer")
+    r_mov_imm(2,1)
+    r_b(".pair.inspect")
+    r_label("rt_same_file")
+    r_mov_imm(2,0)
+    r_label(".pair.inspect")
+    input_frame(448)
+    r_str(1,31,8)
+    r_str(2,31,16)
+    for i in 0 until 2 {
+        if i == 1 { r_ldr(0,31,8) }
+        r_bl(".file.path")
+        r_cmp(0,31)
+        r_b_cond(0,".pair.error")
+        r_str(0,31,24)
+        let at = 48 + i*192
+        if file_at() {
+            r_mov(1,0)
+            r_mov_imm(0,-100)
+            r_add_imm(2,31,at)
+            r_mov_imm(3,256)
+        } else { r_add_imm(1,31,at) }
+        host_syscall(340)
+        r_b_cond(2,".pair.free_error")
+        r_ldr(0,31,24)
+        r_bl("rt_free")
+    }
+    r_ldr(2,31,16)
+    r_cmp(2,31)
+    r_b_cond(0,".pair.identity")
+    let at = if mem(40) == 0 {48} else {88}
+    for i in 0 until 2 {
+        r_ldr(9,31,48+at+i*8)
+        r_ldr(10,31,240+at+i*8)
+        r_cmp(9,10)
+        r_b_cond(12,".pair.yes")
+        r_b_cond(11,".pair.no")
+    }
+    r_b(".pair.no")
+    r_label(".pair.identity")
+    for i in 0 until 2 {
+        r_ldr(9,31,48+i*8)
+        r_ldr(10,31,240+i*8)
+        if i == 0 and mem(40) == 0 {
+            r_mov_imm(11,4294967296)
+            r_udiv(12,9,11)
+            r_msub(9,12,11,9)
+            r_udiv(12,10,11)
+            r_msub(10,12,11,10)
+        }
+        r_cmp(9,10)
+        r_b_cond(1,".pair.no")
+    }
+    r_label(".pair.yes")
+    r_mov_imm(0,1)
+    r_b(".pair.end")
+    r_label(".pair.free_error")
+    r_ldr(0,31,24)
+    r_bl("rt_free")
+    r_label(".pair.error")
+    r_label(".pair.no")
+    r_mov_imm(0,0)
+    r_label(".pair.end")
+    input_leave(448)
+    r_ret()
+}

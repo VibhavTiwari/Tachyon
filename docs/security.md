@@ -4,7 +4,7 @@ Security applies to each of the 40 areas in the [roadmap](Tachyon-Roadmap.xlsx).
 
 ## Verify package identity
 
-A reviewed [publisher policy](development.md#pin-the-publisher) requires a matching signature for every package and pins the key in the lock. This check authenticates the selected bytes against the pinned key. It cannot decide whether an author should be trusted. An unsigned project with no publisher policy keeps its earlier local-registry behaviour. Protect the configuration, build tools and filesystem. A party that controls them can change which keys are trusted. A signed dependency still needs appropriate permissions. Release signing for the Tachyon distribution and automated key revocation remain open.
+A reviewed [publisher policy](development.md#pin-the-publisher) requires a matching signature for every package and pins the key in the lock. This check authenticates the selected bytes against the pinned key. It cannot decide whether an author should be trusted. An unsigned project with no publisher policy keeps its earlier local-registry behaviour. Protect the configuration, build tools and filesystem. A party that controls them can change which keys are trusted. A signed dependency still needs appropriate permissions. For a distribution archive, use [package signing](syntax.md#verify-a-local-release) and a separately reviewed allowed-signers file. Verification checks the archive and compiler manifest before unpacking. An unsigned archive only has a checksum. Production key management, independent approval and revocation remain open.
 
 ## Choose a boundary
 

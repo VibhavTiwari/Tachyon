@@ -1,0 +1,38 @@
+fn first(path: String) -> Result[String, String] {
+    let f = open_file(path)?
+    read_line(f)
+}
+
+fn read() -> Result[Int, String] {
+    let path = arg(0)?
+    let file = open_file(path)?
+    let alias = file
+    print(input())
+    print(textlen(read_line(file)?))
+    print(read_line(alias)?)
+    print(input())
+    print(read_line(file)?)
+    match read_line(file) {
+        Err(e) => print(e)
+        Ok(value) => print(value)
+    }
+    print(read_line(alias)?)
+    // A failed read and a successful one must both release the handle.
+    for i in 0 until 128 {
+        match first(arg(1)?) {
+            Ok(value) => print(value)
+            Err(e) => { if e != "utf8" { print(e) } }
+        }
+        let line = first(path)?
+        if textlen(line) != 4034 { print("wrong line") }
+    }
+    read_line(file)?
+    Ok(1)
+}
+
+fn main() {
+    match read() {
+        Ok(n) => print(n)
+        Err(e) => print(e)
+    }
+}

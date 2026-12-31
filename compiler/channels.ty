@@ -1,0 +1,569 @@
+// A lane is a process-local handle. Never pass a user-supplied descriptor
+// to the kernel. The only network address constructed here is 127.0.0.1.
+fn channel_call(id,args,at) -> Int {
+    // Skip the channel spelling table for common arithmetic and byte calls.
+    let first = octet(mem(id+1))
+    if mem(id+2) < 9 or (first != 108 and first != 115 and first != 119) { 0 }
+    else { channel_lookup(id,args,at) }
+}
+
+fn channel_lookup(id,args,at) {
+    let label = if isname(id,"lane_listen") {"rt_lane_listen"}
+        else if isname(id,"lane_connect") {"rt_lane_connect"}
+        else if isname(id,"lane_accept") {"rt_lane_accept"}
+        else if isname(id,"lane_lock") {"rt_lane_lock"}
+        else if isname(id,"lane_size") {"rt_lane_size"}
+        else if isname(id,"lane_append") {"rt_lane_append"}
+        else if isname(id,"lane_directory") {"rt_lane_directory"}
+        else if isname(id,"lane_sync_directory") {"rt_lane_sync_directory"}
+        else if isname(id,"lane_ready") {"rt_lane_ready"}
+        else if isname(id,"lane_writable") {"rt_lane_writable"}
+        else if isname(id,"lane_read") {"rt_lane_read"}
+        else if isname(id,"lane_send") {"rt_lane_send"}
+        else if isname(id,"lane_shutdown") {"rt_lane_shutdown"}
+        else if isname(id,"lane_write") {"rt_lane_write"}
+        else if isname(id,"lane_close") {"rt_lane_close"}
+        else if isname(id,"lane_spawn") {"rt_lane_spawn"}
+        else if isname(id,"lane_sleep") {"rt_lane_sleep"}
+        else if isname(id,"worker_quantum") {"rt_worker_quantum"}
+        else if isname(id,"watch_stop") {"rt_watch_stop"}
+        else if isname(id,"stop_reason") {"rt_stop_reason"}
+        else {""}
+    if textlen(label) == 0 {0} else {
+        if mem(40) != 0 and mem(40) != 2 { fail("Use channels on an Apple Silicon Mac or x86-64 Linux.") }
+        if mem(16) != 0 { policy_require(32,0,at) }
+        let metadata = isname(id,"lane_sync_directory") or isname(id,"lane_size") or isname(id,"lane_directory")
+        let count = if isname(id,"watch_stop") or isname(id,"stop_reason") {0}
+            else if isname(id,"lane_read") or isname(id,"lane_send") {3}
+            else if metadata or isname(id,"worker_quantum") or isname(id,"lane_close") or isname(id,"lane_shutdown") or isname(id,"lane_sleep") {1} else {2}
+        seq_check(args,count)
+        if count > 0 { need(typ(args),if metadata or isname(id,"lane_append") {3} else {1}) }
+        if count > 1 {
+            let t = if isname(id,"lane_append") or isname(id,"lane_write") or isname(id,"lane_lock") {3}
+                else if isname(id,"lane_spawn") {type2(20,3,0)} else {1}
+            need(typ(mem(args+5)),t)
+        }
+        if count == 3 { need(typ(mem(mem(args+5)+5)),1) }
+        require_runtime(28)
+        require_runtime(29)
+        require_runtime(46)
+        require_runtime(47)
+        require_runtime(49)
+        require_runtime(59)
+        if isname(id,"worker_quantum") { require_runtime(63) }
+        native(label,args,1,0)
+    }
+}
+
+fn lane_sys(mac,linux) { host_syscall(if mem(40) == 0 {mac} else {500+linux}) }
+
+// All operations share this private frame. Offset 8 holds the destination
+// entry, 16 the new descriptor until publication, 24 the return value.
+// Read and write take a single bounded step. Poll provides the deadline.
+fn lane_slot(empty: Bool) {
+    r_sub_imm(9,0,1)
+    r_mov_imm(10,63)
+    r_cmp(9,10)
+    r_b_cond(2,".lane.fail")
+    r_mov_imm(9,8)
+    r_mul(9,0,9)
+    r_add_imm(10,27,752)
+    r_add(10,9,10)
+    r_ldr(0,10,0)
+    r_cmp(0,31)
+    r_b_cond(if empty {1} else {0},".lane.fail")
+    r_str(10,31,8)
+}
+
+fn lane_io() {
+    r_label("rt_lane_close")
+    input_frame(224)
+    lane_slot(false)
+    r_str(31,10,0)
+    host_syscall(6)
+    r_b(".lane.result")
+
+    r_label("rt_lane_sleep")
+    input_frame(224)
+    r_mov(2,0)
+    r_mov_imm(0,0)
+    r_mov_imm(1,0)
+    r_b(".lane.timeout")
+    r_label("rt_lane_writable")
+    r_mov_imm(3,4)
+    r_b(".lane.poll")
+    r_label("rt_lane_ready")
+    r_mov_imm(3,1)
+    r_label(".lane.poll")
+    input_frame(224)
+    lane_slot(false)
+    r_str(0,31,16)
+    r_strb(3,31,20)
+    r_mov(2,1)
+    r_add_imm(0,31,16)
+    r_mov_imm(1,1)
+    r_label(".lane.timeout")
+    r_mov_imm(9,2147483647)
+    r_cmp(2,9)
+    r_b_cond(8,".lane.fail")
+    lane_sys(230,7)
+    r_b(".lane.result")
+
+    r_label("rt_lane_shutdown")
+    input_frame(224)
+    lane_slot(false)
+    r_mov_imm(1,1)
+    lane_sys(134,48)
+    r_b(".lane.result")
+
+    r_label("rt_lane_send")
+    r_mov_imm(3,1)
+    r_b(".lane.bytes")
+    r_label("rt_lane_read")
+    r_mov_imm(3,0)
+    r_label(".lane.bytes")
+    input_frame(224)
+    lane_slot(false)
+    r_cmp(1,23)
+    r_b_cond(8,"err_bounds")
+    r_sub(9,23,1)
+    r_cmp(2,9)
+    r_b_cond(8,"err_bounds")
+    r_add(1,26,1)
+    r_cmp(3,31)
+    r_b_cond(1,".lane.send")
+    host_syscall(3)
+    r_b(".lane.result")
+
+    r_label("rt_lane_write")
+    input_frame(224)
+    lane_slot(false)
+    r_ldr(2,1,0)
+    r_sub_imm(2,2,1)
+    r_add_imm(1,1,8)
+    r_label(".lane.send")
+    r_mov_imm(3,if mem(40) == 0 {524288} else {16384}) // MSG_NOSIGNAL
+    r_mov_imm(4,0)
+    r_mov_imm(5,0)
+    lane_sys(133,44)
+    r_b(".lane.result")
+}
+
+fn lane_tcp() {
+    r_label("rt_lane_accept")
+    input_frame(224)
+    lane_slot(false)
+    r_str(0,31,24)
+    r_mov(0,1)
+    lane_slot(true)
+    r_ldr(0,31,24)
+    r_mov_imm(1,0)
+    r_mov_imm(2,0)
+    lane_sys(30,43)
+    r_b_cond(2,".lane.fail")
+    r_str(0,31,16)
+    r_str(31,31,24)
+    r_b(".lane.socket")
+
+    r_label("rt_lane_listen")
+    r_mov_imm(2,0)
+    r_b(".lane.tcp")
+    r_label("rt_lane_connect")
+    r_mov_imm(2,1)
+    r_label(".lane.tcp")
+    input_frame(224)
+    lane_slot(true)
+    r_mov_imm(9,65535)
+    r_cmp(1,9)
+    r_b_cond(8,".lane.fail")
+    r_cmp(1,2)
+    r_b_cond(3,".lane.fail")
+    r_str(2,31,24)
+    r_mov_imm(9,if mem(40) == 0 {528} else {2})
+    r_str(9,31,32)
+    r_str(31,31,40)
+    r_mov_imm(9,256)
+    r_udiv(10,1,9)
+    r_strb(10,31,34)
+    r_strb(1,31,35)
+    r_mov_imm(9,127)
+    r_strb(9,31,36)
+    r_mov_imm(9,1)
+    r_strb(9,31,39)
+    r_mov_imm(0,2)
+    r_mov_imm(1,1)
+    r_mov_imm(2,0)
+    lane_sys(97,41)
+    r_b_cond(2,".lane.fail")
+    r_str(0,31,16)
+    r_add_imm(1,31,32)
+    r_mov_imm(2,16)
+    r_ldr(9,31,24)
+    r_cmp(9,31)
+    r_b_cond(0,".lane.bind")
+    lane_sys(98,42)
+    r_b_cond(2,".lane.discard")
+    r_str(31,31,24)
+    r_b(".lane.socket")
+
+    r_label(".lane.bind")
+    lane_sys(104,49)
+    r_b_cond(2,".lane.discard")
+    r_ldr(0,31,16)
+    r_mov_imm(1,64)
+    lane_sys(106,50)
+    r_b_cond(2,".lane.discard")
+    r_ldr(0,31,16)
+    r_add_imm(1,31,32)
+    r_mov_imm(9,16)
+    r_str(9,31,48)
+    r_add_imm(2,31,48)
+    lane_sys(32,51)
+    r_b_cond(2,".lane.discard")
+    r_ldrb(9,31,34)
+    r_ldrb(10,31,35)
+    r_mov_imm(11,256)
+    r_mul(9,9,11)
+    r_add(9,9,10)
+    r_str(9,31,24)
+    r_b(".lane.socket")
+}
+
+// Check the opened inode, including effective owner and link count.
+// Refuse symlinks, devices and aliases before locking or appending.
+fn lane_inode(directory: Bool, error: String) {
+    let mac = mem(40) == 0
+    lane_sys(25,107)
+    r_b_cond(2,error)
+    r_str(0,31,192)
+    for i in 0 until 4 {
+        r_ldrb(9,31,192+i)
+        r_ldrb(10,31,if mac {48+i} else {60+i})
+        r_cmp(9,10)
+        r_b_cond(1,error)
+    }
+    r_ldrb(9,31,if mac {37} else {57})
+    r_mov_imm(10,16)
+    r_udiv(9,9,10)
+    r_mov_imm(10,if directory {4} else {8})
+    r_cmp(9,10)
+    r_b_cond(1,error)
+    if directory {
+        r_ldrb(0,31,if mac {36} else {56})
+    } else {
+        if mac {
+            r_ldrb(9,31,39)
+            r_cmp(9,31)
+            r_b_cond(1,error)
+            r_ldrb(9,31,38)
+        } else { r_ldr(9,31,48) }
+        r_mov_imm(10,1)
+        r_cmp(9,10)
+        r_b_cond(1,error)
+        r_ldr(0,31,if mac {128} else {80})
+    }
+    0
+}
+
+// The converted path is owned by the caller of .file.path. Preserve
+// the result while releasing that buffer on both syscall outcomes.
+fn lane_path_call(op) {
+    r_str(0,31,208)
+    host_syscall(op)
+    r_b_cond(2,".lane.path.failure")
+    r_str(0,31,200)
+    r_ldr(0,31,208)
+    r_bl("rt_free")
+    r_ldr(0,31,200)
+}
+
+fn lane_file_lock() {
+    r_label(".lane.path.failure")
+    r_ldr(0,31,208)
+    r_bl("rt_free")
+    r_b(".lane.fail")
+    for i in 0 until 2 {
+        r_label(if i == 0 {"rt_lane_size"} else {"rt_lane_directory"})
+        input_frame(224)
+        r_bl(".file.path")
+        r_cmp(0,31)
+        r_b_cond(0,".lane.fail")
+        r_add_imm(1,31,32)
+        lane_path_call(340)
+        lane_inode(i == 1,".lane.fail")
+        r_b(".lane.done")
+    }
+    r_label("rt_lane_sync_directory")
+    input_frame(224)
+    r_bl(".file.path")
+    r_cmp(0,31)
+    r_b_cond(0,".lane.fail")
+    r_mov_imm(1,if mem(40) == 0 {1048836} else {198656})
+    lane_path_call(5)
+    r_str(0,31,16)
+    r_add_imm(1,31,32)
+    host_syscall(339)
+    r_b_cond(2,".lane.discard")
+    lane_inode(true,".lane.discard")
+    r_b(".lane.sync")
+
+    r_label("rt_lane_append")
+    input_frame(224)
+    r_str(1,31,24)
+    r_b(".lane.open")
+    r_label("rt_lane_lock")
+    input_frame(224)
+    lane_slot(true)
+    r_str(31,31,24)
+    r_mov(0,1)
+    r_label(".lane.open")
+    r_bl(".file.path")
+    r_cmp(0,31)
+    r_b_cond(0,".lane.fail")
+    // O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK
+    r_mov_imm(1,if mem(40) == 0 {781} else {134209})
+    r_mov_imm(2,384)
+    lane_path_call(5)
+    r_str(0,31,16)
+    r_add_imm(1,31,32)
+    host_syscall(339)
+    r_b_cond(2,".lane.discard")
+    lane_inode(false,".lane.discard")
+    r_ldr(1,31,24)
+    r_cmp(1,31)
+    r_b_cond(1,".lane.append")
+    r_ldr(0,31,16)
+    r_mov_imm(1,6)
+    lane_sys(131,73)
+    r_b_cond(2,".lane.discard")
+    r_b(".lane.publish")
+    r_label(".lane.append")
+    r_ldr(0,31,16)
+    r_ldr(2,1,0)
+    r_sub_imm(2,2,1)
+    r_str(2,31,24)
+    r_add_imm(1,1,8)
+    host_syscall(4)
+    r_b_cond(2,".lane.discard")
+    r_ldr(9,31,24)
+    r_cmp(0,9)
+    r_b_cond(1,".lane.discard")
+    r_label(".lane.sync")
+    r_ldr(0,31,16)
+    host_syscall(95)
+    r_b_cond(2,".lane.discard")
+    r_ldr(0,31,16)
+    host_syscall(6)
+    r_b(".lane.result")
+}
+
+// Attach a duplex Unix socket to a tracked child's stdin and stdout.
+// Use the normal process argument copier and exit checks after fork.
+fn lane_child() {
+    r_label("rt_lane_spawn")
+    input_frame(224)
+    r_str(0,31,56)
+    lane_slot(true)
+    r_str(1,27,536)
+    r_ldr(9,1,0)
+    r_sub_imm(9,9,1)
+    r_mov_imm(10,128)
+    r_cmp(9,10)
+    r_b_cond(2,".lane.fail")
+    r_ldr(9,1,8)
+    r_ldr(9,9,0)
+    r_ldr(10,9,0)
+    r_mov_imm(11,2)
+    r_cmp(10,11)
+    r_b_cond(9,".lane.fail")
+    r_ldrb(10,9,8)
+    r_mov_imm(11,47)
+    r_cmp(10,11)
+    r_b_cond(0,".lane.pair")
+    r_mov_imm(11,46)
+    r_cmp(10,11)
+    r_b_cond(1,".lane.fail")
+    r_ldrb(10,9,9)
+    r_mov_imm(11,47)
+    r_cmp(10,11)
+    r_b_cond(1,".lane.fail")
+    r_label(".lane.pair")
+    r_mov_imm(0,1)
+    r_mov_imm(1,1)
+    r_mov_imm(2,0)
+    r_add_imm(3,31,32)
+    lane_sys(135,53)
+    r_b_cond(2,".lane.fail")
+    r_ldr(9,31,32)
+    r_mov_imm(10,4294967296)
+    r_udiv(11,9,10)
+    r_msub(9,11,10,9)
+    r_str(9,31,16)
+    r_str(11,31,40)
+    r_mov_imm(10,3)
+    r_cmp(9,10)
+    r_b_cond(3,".lane.abort")
+    r_cmp(11,10)
+    r_b_cond(3,".lane.abort")
+    r_ldr(0,31,56)
+    r_bl("rt_worker_fork")
+    r_cmp(0,31)
+    r_b_cond(11,".lane.abort")
+    r_b_cond(0,".lane.exec")
+    r_str(0,31,24)
+    r_ldr(0,31,40)
+    host_syscall(6)
+    r_b(".lane.socket")
+    r_label(".lane.abort")
+    r_ldr(0,31,40)
+    host_syscall(6)
+    r_b(".lane.discard")
+    r_label(".lane.exec")
+    r_ldr(0,31,16)
+    host_syscall(6)
+    for fd in 0 until 2 {
+        r_ldr(0,31,40)
+        r_mov_imm(1,fd)
+        host_syscall(90)
+        r_b_cond(2,".process.reject")
+    }
+    r_ldr(0,31,40)
+    host_syscall(6)
+    r_str(31,27,720)
+    r_str(31,27,728)
+    r_str(31,27,736)
+    r_b(".process.prepare")
+}
+
+// The supervisor opts into synchronous termination checks at safe points.
+// Only block HUP, INT and TERM. Descendants inherit the blocked mask.
+fn lane_stop() {
+    r_label("rt_watch_stop")
+    input_frame(224)
+    if mem(40) == 0 {
+        r_mov_imm(0,1)
+        r_mov_imm(1,16387)
+        host_syscall(48)
+    } else {
+        r_mov_imm(9,16387)
+        r_str(9,31,8)
+        r_mov_imm(0,0)
+        r_add_imm(1,31,8)
+        r_mov_imm(2,0)
+        r_mov_imm(3,8)
+        host_syscall(456)
+    }
+    r_b_cond(2,".lane.fail")
+    r_mov_imm(0,0)
+    r_b(".lane.done")
+    r_label("rt_stop_reason")
+    input_frame(224)
+    if mem(40) == 0 { host_syscall(52) } else {
+        r_add_imm(0,31,8)
+        r_mov_imm(1,8)
+        lane_sys(52,127)
+        r_b_cond(2,".lane.fail")
+        r_ldr(0,31,8)
+    }
+    r_mov_imm(1,16387)
+    r_bl("rt_band")
+    r_b(".lane.done")
+}
+
+fn channel_runtime() {
+    if mem(157) > 15 { quantum_runtime() }
+    lane_io()
+    lane_tcp()
+    lane_file_lock()
+    lane_child()
+    lane_stop()
+
+    r_label(".lane.socket")
+    r_ldr(0,31,16)
+    r_mov_imm(1,4)
+    r_mov_imm(2,if mem(40) == 0 {4} else {2048})
+    lane_sys(92,72)
+    r_b_cond(2,".lane.discard")
+    r_label(".lane.publish")
+    r_ldr(0,31,16)
+    r_mov_imm(9,3)
+    r_cmp(0,9)
+    r_b_cond(3,".lane.discard")
+    r_mov_imm(1,2)
+    r_mov_imm(2,1)
+    lane_sys(92,72)
+    r_b_cond(2,".lane.discard")
+    r_ldr(9,31,8)
+    r_ldr(10,31,16)
+    r_str(10,9,0)
+    r_ldr(0,31,24)
+    r_b(".lane.done")
+    r_label(".lane.discard")
+    r_ldr(0,31,16)
+    host_syscall(6)
+    r_b(".lane.fail")
+    r_label(".lane.result")
+    r_b_cond(3,".lane.done")
+    r_label(".lane.fail")
+    r_mov_imm(0,-1)
+    r_label(".lane.done")
+    input_leave(224)
+    r_ret()
+}
+
+// Opt-in worker scheduling. A generated checkpoint runs after the
+// incoming arguments have been saved, or between loop iterations.
+// Non-participating binaries have neither checkpoints nor extra state.
+// A child waiting for a grant exits on EOF, including parent failure.
+fn quantum_runtime() {
+    r_label("rt_worker_quantum")
+    r_cmp(0,31)
+    r_b_cond(11,".worker.error")
+    r_str(0,27,1264)
+    r_str(0,27,1272)
+    r_ret()
+    r_label("rt_quantum_tick")
+    r_ldr(9,27,1264)
+    r_cmp(9,31)
+    r_b_cond(0,".quantum.done")
+    r_sub_imm(9,9,1)
+    r_str(9,27,1264)
+    r_cmp(9,31)
+    r_b_cond(0,".quantum.yield")
+    r_label(".quantum.done")
+    r_ret()
+    r_label(".quantum.yield")
+    input_frame(32)
+    let message = "@yield\n"
+    for i in 0 until 7 {
+        r_mov_imm(9,textbyte(message,i))
+        r_strb(9,31,8+i)
+    }
+    r_mov_imm(0,1)
+    r_add_imm(1,31,8)
+    r_mov_imm(2,7)
+    host_syscall(4)
+    r_b_cond(2,".quantum.stop")
+    r_mov_imm(9,7)
+    r_cmp(0,9)
+    r_b_cond(1,".quantum.stop")
+    r_mov_imm(0,0)
+    r_add_imm(1,31,8)
+    r_mov_imm(2,1)
+    host_syscall(3)
+    r_b_cond(2,".quantum.stop")
+    r_mov_imm(9,1)
+    r_cmp(0,9)
+    r_b_cond(1,".quantum.stop")
+    r_ldrb(9,31,8)
+    r_mov_imm(10,43)
+    r_cmp(9,10)
+    r_b_cond(1,".quantum.stop")
+    r_ldr(9,27,1272)
+    r_str(9,27,1264)
+    input_leave(32)
+    r_ret()
+    r_label(".quantum.stop")
+    r_mov_imm(0,125)
+    r_b("rt_terminate")
+}

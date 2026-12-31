@@ -2,6 +2,9 @@
 // Mark calls that can create text once, so the lexer need not compare
 // their spellings at every opening parenthesis.
 fn file_keywords() {
+    poke(symbol("executable_arg")+9,-20)
+    poke(symbol("cwd")+9,-21)
+    poke(symbol("get_env")+9,-22)
     poke(symbol("arg")+9,-1)
     poke(symbol("open_file")+9,-2)
     poke(symbol("read_line")+9,-3)
@@ -97,6 +100,7 @@ fn file_argument() {
     r_ldr(3,27,192)
     r_add(3,3,0)
     r_ldr(3,3,0)
+    r_label(".arg.value")
     r_mov(4,3)
     r_label(".arg.scan")
     r_ldrb(5,4,0)

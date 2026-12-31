@@ -1,0 +1,84 @@
+module common
+
+pub fn root() -> String { match arg(0) { Ok(s) => s, Err(_) => "" } }
+pub fn cli() { concat(root(),"/bin/tachyon") }
+
+pub fn require(value: Bool,reason: String) -> Result[Int,String] {
+    if not value { return Err(reason) }
+    Ok(0)
+}
+
+pub fn checked(command: List[String]) -> Result[Int,String] {
+    let status = run_process(command)
+    require(status==0,f"Could not run {command.first()}. Exit code {status}.")
+}
+
+pub fn fresh(path: String) -> Result[Int,String] {
+    require(make_directory(path),f"Choose a fresh directory for {path}.")
+}
+
+pub fn canonical(path: String) -> Result[String,String] {
+    if path=="" { return Err("Supply a nonempty path.") }
+    if textbyte(path,0)==47 { return Ok(path) }
+    Ok(f"{cwd()?}/{path}")
+}
+
+pub fn stream(command: List[String],src: String,out: String) -> Result[Int,String] {
+    let rc = run_files(command,src,out,"")
+    require(rc==0,f"Expected success from {command.first()}, got {rc}.")
+}
+
+pub fn read_rows(path: String) -> Result[List[String],String] {
+    let f = open_file(path)?
+    var result: List[String] = []
+    while true {
+        match read_line(f) {
+            Ok(row) => { result = result.push(row) }
+            Err(reason) => { if reason!="eof" { return Err(reason) }; break }
+        }
+    }
+    Ok(result)
+}
+
+pub fn diagnostic(name: String) -> Result[String,String] {
+    let errors = read_rows(concat(root(),"/tests-native/traps.tsv"))?
+    for row in errors {
+        let parts = row.split("\t")
+        if parts.len()==2 and parts.first()==name and parts.last()!="" { return Ok(concat(parts.last(),"\n")) }
+    }
+    Err("Missing reference error.")
+}
+
+pub fn read_bytes(path: String,offset: Int) -> Result[Int,String] {
+    if path_kind(path)!=1 { return Err(f"Expected regular file {path}.") }
+    let file = open_file(path)?
+    var total = offset
+    let size = workspace_size()
+    while total<size {
+        let n = read_block(file,total,size-total)
+        if n<0 { return Err("Failed to read input.") }
+        if n==0 { return Ok(total) }
+        total = total+n
+    }
+    Err("Platform fixture exceeds 32 MiB.")
+}
+
+pub fn discard(path: String) -> Result[Int,String] {
+    checked(["/bin/rm","-f",path])
+}
+
+pub fn compare(a: String,b: String) -> Result[Int,String] {
+    require(run_process(["/usr/bin/cmp","-s",a,b])==0,f"Expected {a} and {b} to match byte for byte.")
+}
+
+pub fn hash_file(w: String,file: String) -> Result[String,String] {
+    let mac = target_id()==0
+    let tool = if mac { ["/usr/bin/openssl","dgst","-sha256"] } else { ["/usr/bin/sha256sum"] }
+    let path = f"{w}/hash"
+    stream(tool,file,path)?
+    let line = read_rows(path)?.first().trim().split(" ")
+    discard(path)?
+    let key = if mac { line.last() } else { line.first() }
+    require(textlen(key)==64,"Unexpected SHA-256 output.")?
+    Ok(key)
+}

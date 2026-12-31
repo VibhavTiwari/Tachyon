@@ -25,6 +25,11 @@ fn show(x: String) -> String {
     f"({left} {op} {right})"
 }
 
+pub fn render(expression: String) -> String {
+    if not formula(expression) { return "" }
+    show(expression)
+}
+
 fn then_do(a: List[String], b: List[String], op: String) -> List[String] {
     if a.len() == 0 or b.len() == 0 or a.len() + b.len() >= 512 { return [] }
     var out = a

@@ -1,0 +1,100 @@
+// Offline install and release verification. Keys are disposable and local.
+fn check(cmd: List[String]) -> Result[Int,String] {
+    if run_process(cmd) != 0 { return Err(cmd.join(" ")) }
+    Ok(0)
+}
+
+fn reject(cmd: List[String]) -> Result[Int,String] {
+    if run_files(cmd,"-","-","-") != 1 { return Err(f"Expected a clean rejection.") }
+    Ok(0)
+}
+
+fn records(root: String) -> Result[Int,String] {
+    let rev = "0000000000000000000000000000000000000000"
+    var rows: List[String] = []
+    for area in ["A01","A02","A03","A04","A05","A06","B01","B02","B03","B04","B05","B06","B07","B08","C01","C02","C03","C04","C05","C06","C07","C08","C09"] {
+        rows = rows.push(f"{area}\t{rev}\ttest\n")
+    }
+    let signoff = rows.push(f"limits\t{rev}\thttps://example.invalid/limits\n").join("")
+    var people = [f"revision\t{rev}\n"]
+    for i in 1 to 4 { people = people.push(f"participant\tuser{i}\t900\tunaided\tnone\n") }
+    let pilot = people.push("participant\tuser5\t950\tfailed\tpath\nretest\tpath\tpassed\tfixture\n").join("")
+    write_scratch("pilot",pilot)?
+    write_scratch("signoff",signoff)?
+    check([f"{root}/bin/tachyon",f"{root}/tools/evidence.ty","--production","-o","evidence"])?
+    let release = ["./evidence","release",rev,"pilot","signoff"]
+    check(release)?
+    for invalid in [pilot.split("user2").join("user1"),pilot.split("900").join("901"),pilot.split("passed").join("needed"),pilot.split("00000000").join("10000000")] {
+        write_scratch("pilot",invalid)?
+        reject(release)?
+    }
+    write_scratch("pilot",pilot)?
+    for invalid in [signoff.split("A02").join("A03"),signoff.split(f"C09\t{rev}\ttest\n").join(""),rows.join("")] {
+        write_scratch("signoff",invalid)?
+        reject(release)?
+    }
+    print("Release record checks rejected incomplete, stale and below-threshold fixtures.")
+    Ok(0)
+}
+
+fn exercise(root: String, work: String) -> Result[Int,String] {
+    if not change_directory(work) or not make_directory("installation") { return Err("Cannot reserve test directory.") }
+    let cli = f"{root}/bin/tachyon"
+    let host = if target_id() == 0 { "macos-arm64" } else { "linux-x86_64" }
+    let archive = f"tachyon-{host}.tar.gz"
+    for key in ["signer","other"] {
+        check(["/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",key])?
+        let line = read_line(open_file(f"{key}.pub")?)?
+        write_scratch(f"{key}.allowed",f"tachyon-release {line}\n")?
+    }
+    check([cli,"package","dist","signer"])?
+    reject([cli,"package","dist"])?
+    check([cli,"package","repeat","signer"])?
+    for path in [archive,"MANIFEST.sha256","SHA256SUMS","SHA256SUMS.sig"] {
+        check(["/usr/bin/cmp",f"dist/{path}",f"repeat/{path}"])?
+    }
+    print("Two clean packages and their Ed25519 signatures matched byte for byte.")
+    check([cli,"verify-package","dist","signer.allowed"])?
+    reject([cli,"verify-package","dist","other.allowed"])?
+    if not change_directory("dist") { return Err("No package.") }
+    check([cli,"digest","-c","SHA256SUMS"])?
+    check(["/usr/bin/env","-u","TAR_OPTIONS","-u","GZIP","tar","-xzf",archive,"-C",f"{work}/installation"])?
+    if lane_append(archive,"damaged") != 0 { return Err("Cannot mutate archive.") }
+    reject([cli,"digest","-c","SHA256SUMS"])?
+    reject([cli,"verify-package",".","../signer.allowed"])?
+    let installed = f"{work}/installation/tachyon"
+    if not change_directory(installed) { return Err("Missing installation.") }
+    check(["/usr/bin/cmp","MANIFEST.sha256",f"{work}/dist/MANIFEST.sha256"])?
+    check(["./bin/tachyon","digest","-c","MANIFEST.sha256"])?
+    check(["./bin/tachyon","bootstrap","--verify"])?
+    check(["./bin/tachyon","digest","-c","MANIFEST.sha256"])?
+    check(["/usr/bin/cmp","build/tachyon",f"{root}/build/tachyon"])?
+    check(["/usr/bin/cmp","bin/tachyon",cli])?
+    if not change_directory(work) { return Err("Cannot leave installation.") }
+    let example = f"{installed}/examples/report"
+    for mode in ["--dev","--production"] {
+        check([f"{installed}/bin/tachyon","test",example,mode])?
+        check([f"{installed}/bin/tachyon","run",example,mode,"--",f"{example}/orders.csv","report.csv"])?
+        check(["/usr/bin/cmp","report.csv",f"{example}/expected.csv"])?
+        check(["/bin/rm","report.csv"])?
+    }
+    check([cli,"rollback",root,installed])?
+    check(["/bin/rm","-rf",installed])?
+    check(["/bin/rmdir","installation","home"])?
+    print("Offline package verification, report, rebuild and removal passed.")
+    records(root)
+}
+
+fn run() -> Result[Int,String] {
+    let w = arg(0)?
+    if w == "child" { return exercise(arg(1)?,arg(2)?) }
+    if not make_directory(w) or not make_directory(f"{w}/home") { return Err("Use a new package test directory.") }
+    Ok(run_process(["/usr/bin/env",f"HOME={w}/home",executable_arg()?,"child",cwd()?,w]))
+}
+
+fn main() {
+    match run() {
+        Ok(n) => quit(n)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

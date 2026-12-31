@@ -1,0 +1,161 @@
+module wire
+
+// The host allocates one workspace. Words 0..255 are lane cursors.
+// Byte buffers start at 1 MiB, each occupying 16 KiB.
+fn base(s: Int) -> Int { 1048576+s*16384 }
+
+pub fn header_line(path: String) -> Result[String,String] {
+    let file = open_file(path)?
+    read_line(file)
+}
+
+pub fn optional(i: Int, fallback: String) -> String {
+    match arg(i) { Ok(s) => s, Err(_) => fallback }
+}
+
+pub fn root() -> String { optional(0,".") }
+
+pub fn directory(path: String) -> Result[Int,String] {
+    if not make_directory(path) { return Err(f"Cannot create {path}.") }
+    Ok(0)
+}
+
+pub fn build(w: String, name: String, source: String, mode: String) -> Result[Int,String] {
+    if mode != "--dev" and mode != "--production" { return Err("Use --dev or --production.") }
+    let compiler = concat(root(),"/bin/tachyon")
+    if run_process([compiler,source,mode,"-o",f"{w}/{name}"]) != 0 { return Err(f"Could not build {source}.") }
+    Ok(0)
+}
+
+pub fn run(cmd: List[String]) -> Result[Int,String] {
+    if run_process(cmd) != 0 { return Err(concat("Could not run ",cmd.first())) }
+    Ok(0)
+}
+
+pub fn capture(w: String, cmd: List[String]) -> Result[String,String] {
+    let path = f"{w}/capture"
+    let status = run_files(cmd,"-",path,"-")
+    let line = header_line(path)
+    run_process(["/bin/rm","-f",path])
+    if status != 0 { return Err(concat("Failed to run ",cmd.first())) }
+    line
+}
+
+pub fn number(s: String) -> Result[Int,String] {
+    let n = textlen(s)
+    let bad = "Use a signed Int."
+    if n == 0 or n > 20 { return Err(bad) }
+    let neg = textbyte(s,0) == 45
+    let start = if neg {1} else {0}
+    if n <= start or (textbyte(s,start) == 48 and n != 1) { return Err(bad) }
+    var x = 0
+    for i in start until n {
+        let d = textbyte(s,i)-48
+        if d < 0 or d > 9 or x < -922337203685477580 or
+            (x == -922337203685477580 and d > (if neg {8} else {7})) { return Err(bad) }
+        x = x*10-d
+    }
+    Ok(if neg {x} else {-x})
+}
+
+pub fn yes(out: Result[Int,String]) -> Bool {
+    match out { Ok(_) => true, Err(_) => false }
+}
+
+pub fn reset(s: Int) -> Int {
+    poke(4*s,0)
+    poke(4*s+1,0)
+    poke(4*s+2,0)
+}
+
+pub fn close(s: Int) -> Int {
+    reset(s)
+    lane_close(s)
+}
+
+pub fn stop(s: Int) -> Int {
+    let status = worker_cancel(s)
+    close(s)
+    status
+}
+
+pub fn put(s: Int, data: String) -> Result[Int,String] {
+    var i = 0
+    let end = monotonic_us()+3000000
+    while i < textlen(data) {
+        let left = end-monotonic_us()
+        if left <= 0 or lane_writable(s,left/1000) != 1 { return Err("Output deadline exceeded.") }
+        let n = lane_write(s,if i == 0 {data} else {text_slice(data,i,textlen(data))})
+        if n <= 0 { return Err("Write failed.") }
+        i = i+n
+    }
+    Ok(i)
+}
+
+// Return 1 for a complete line, 0 for partial input, -1 for EOF and
+// -2 for an invalid or truncated line. Keep extra bytes after a newline.
+pub fn poll(s: Int, limit: Int, ms: Int) -> Int {
+    let p = 4*s
+    let b = base(s)
+    if mem(p+2) != 0 { return 1 }
+    var i = mem(p)
+    var read = false
+    while true {
+        while i < mem(p+1) {
+            if octet(b+i) == 10 { poke(p+2,i+1); return 1 }
+            i = i+1
+            if i-mem(p) > limit { return -2 }
+        }
+        if read { return 0 }
+        let ready = lane_ready(s,ms)
+        if ready != 1 { return ready }
+        if mem(p) > 0 {
+            let size = i-mem(p)
+            for j in 0 until size { setbyte(b+j,octet(b+mem(p)+j)) }
+            poke(p,0)
+            i = size
+        }
+        let count = lane_read(s,b+i,limit+1-i)
+        if count <= 0 { return if i == 0 {-1} else {-2} }
+        poke(p+1,i+count)
+        read = true
+    }
+    0
+}
+
+pub fn line(s: Int, limit: Int, ms: Int) -> Result[String,String] {
+    let end = monotonic_us()+1000*ms
+    while true {
+        let left = end-monotonic_us()
+        if left < 0 and ms > 0 { return Err("Input deadline exceeded.") }
+        let r = poll(s,limit,if left < 0 {0} else {left/1000})
+        if r == 1 { break }
+        if r == -1 { return Err("eof") }
+        if r < 0 { return Err("Invalid line.") }
+        if ms == 0 { return Err("No reply.") }
+    }
+    let p = 4*s
+    let b = base(s)
+    let start = mem(p)
+    let done = mem(p+2)
+    poke(p,done)
+    poke(p+2,0)
+    let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    var chars: List[String] = []
+    for i in start until done-1 {
+        let c = octet(b+i)-32
+        if c < 0 or c >= 95 { return Err("Use printable ASCII in the host protocol.") }
+        chars = chars.push(text_slice(ascii,c,c+1))
+    }
+    Ok(join_text(chars))
+}
+
+pub fn ask(s: Int, text: String) -> Result[String,String] {
+    put(s,concat(text,"\n"))?
+    line(s,8192,5000)
+}
+
+pub fn check(test: Bool, what: String) -> Result[Int,String] {
+    if not test { return Err(what) }
+    Ok(1)
+}

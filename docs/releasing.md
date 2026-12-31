@@ -5,14 +5,14 @@
 Start in a trusted, clean checkout. The package includes the current source files, the two pinned seeds, the examples, tests and a compiler built for the host. It leaves the existing installation alone. On macOS, run these commands outside Rosetta.
 
 ```sh
-./tools/package dist
-(cd dist && ../tools/digest -c SHA256SUMS)
+./bin/tachyon package dist
+(cd dist && ../bin/tachyon digest -c SHA256SUMS)
 mkdir local-install
 tar -xzf dist/tachyon-*.tar.gz -C local-install
 cd local-install/tachyon
-./tools/digest -c MANIFEST.sha256
+./bin/tachyon digest -c MANIFEST.sha256
 ./bin/tachyon bootstrap --verify
-./tools/digest -c MANIFEST.sha256
+./bin/tachyon digest -c MANIFEST.sha256
 ./bin/tachyon test examples/report
 ./bin/tachyon run examples/report -- examples/report/orders.csv daily.csv
 cmp daily.csv examples/report/expected.csv
@@ -24,15 +24,15 @@ Publish the archive digest in `SHA256SUMS` and the compiler and seed digests in 
 
 ## Rehearse an upgrade and rollback
 
-The candidate must have a local Git tag. Use an earlier trusted commit or tag with a compatible bootstrap script and launcher as the prior revision. These commands run code from both revisions. Review them first. Replace the example names with the actual tag and revision.
+The candidate must have a local Git tag. Use an earlier trusted commit or tag with a compatible bootstrap driver and launcher as the prior revision. These commands run code from both revisions. Review them first. Replace the example names with the actual tag and revision.
 
 ```sh
-./tools/rehearse candidate-tag prior-tag evidence-mac
+./bin/tachyon rehearse candidate-tag prior-tag evidence-mac
 ```
 
 Run the same command with `evidence-linux` on x86-64 Linux. The Mac run requires an Apple M5. The rehearsal builds fresh snapshots of the two revisions, runs the full local suite and [benchmarks](compiler.md#measure-performance), checks the packaged candidate and switches a private test path to the candidate and back. After rollback, the prior compiler and the sample application must match their earlier bytes. Collect the complete evidence directories from both hosts. Treat an interrupted run as incomplete and restart in a new directory.
 
-For a local check with two already built installations, run `./tools/rollback PRIOR_DIRECTORY CANDIDATE_DIRECTORY`. This checks the switch only. The release rehearsal also needs native test logs and the tagged candidate.
+For a local check with two already built installations, run `./bin/tachyon rollback PRIOR_DIRECTORY CANDIDATE_DIRECTORY`. This checks the switch only. The release rehearsal also needs native test logs and the tagged candidate.
 
 ## Record pilot outcomes
 
@@ -51,7 +51,7 @@ Prepare a separate `signoff.tsv` with three tab-separated fields per row. Each o
 ## Check the candidate
 
 ```sh
-./tools/release-check candidate-tag evidence-mac evidence-linux pilot.tsv signoff.tsv
+./bin/tachyon release-check candidate-tag evidence-mac evidence-linux pilot.tsv signoff.tsv
 ```
 
 The check rejects missing, inconsistent or stale records. The benchmark must contain all eight 30-run summaries. A Linux timer may report memory below its resolution for the small scalar sum. Preserve that label and inspect the other workload measurements.

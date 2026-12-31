@@ -1,0 +1,64 @@
+module common
+
+pub fn note(s: String) {
+    for i in 0 until textlen(s) { setbyte(i, textbyte(s, i)) }
+    setbyte(textlen(s), 10)
+    warn(0, textlen(s)+1)
+}
+
+pub fn require(ok: Bool, reason: String) {
+    if not ok { note(reason); quit(1) }
+    0
+}
+
+pub fn call(args: List[String], feed: String, output: String, log: String) {
+    let rc = run_files(args, feed, output, log)
+    if rc != 0 {
+        let label = args.join(" ")
+        if log != "" and log != "-" { run_files(["/bin/cat", log], "-", "", "") }
+        require(false, f"Status {rc} from {label}.")
+    }
+    0
+}
+
+pub fn invoke(args: List[String]) { call(args, "-", "", "") }
+
+pub fn save(path: String, text: String) {
+    match write_file(path, text) {
+        Ok(n) => require(n == textlen(text), f"Incomplete write to {path}.")
+        Err(e) => require(false, f"Cannot write {path}. {e}")
+    }
+}
+
+pub fn lines(path: String) -> List[String] {
+    var rows: List[String] = []
+    match open_file(path) {
+        Ok(source) => {
+            while true {
+                match read_line(source) {
+                    Ok(line) => { rows = rows.push(line) }
+                    Err(e) => {
+                        require(e == "eof", f"Cannot read {path}. {e}")
+                        break
+                    }
+                }
+            }
+            0
+        }
+        Err(e) => require(false, f"Cannot open {path}. {e}")
+    }
+    rows
+}
+
+pub fn single(path: String) -> String {
+    let rows = lines(path)
+    require(rows.len() == 1, f"Expected one line in {path}.")
+    rows.first()
+}
+
+pub fn generated(spec: String, out: String) {
+    save("spec", spec)
+    call(["./generate"], "spec", out, "")
+}
+
+pub fn compare(a: String, b: String) { invoke(["/usr/bin/cmp", a, b]) }

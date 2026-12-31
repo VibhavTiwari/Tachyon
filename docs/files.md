@@ -109,3 +109,47 @@ These calls work on the supported macOS and Linux hosts. Use a private directory
 Use `spawn_files(command, input, output, errors, slot)` to start a child without waiting. Choose a free slot from 1 through 31. A successful fork returns a positive process ID. Check the result with `worker_join(slot)` or `worker_poll(slot)`. The child can still fail with 126 during redirection or 127 on launch. Never reuse a slot until the previous child has been reaped. Synchronous operations use slot 0. The [concurrency tests](../tests-native/cache.ty) exercise both forms together.
 
 The [host tests](../tests-native/host.ty) mix text and binary reads, reject unsafe inputs, verify child cancellation and reuse a slot. Killing a process does not run its cleanup code or automatically stop its descendants.
+
+
+## Verify a local TLS service
+
+The [TLS client](../experimental/tls/src/tls.ty) sends a single request to a service listening on `127.0.0.1`. The service closes the connection after the reply. The caller supplies the DNS identity and an absolute path to a trusted PEM file. The name selects the certificate and checks its identity. It never controls the network destination.
+
+```tachyon
+from tls import tls_local
+
+fn read_status(ca: String) -> Result[Int, String] {
+    workspace(8193)
+    let request = "GET / HTTP/1.0\r\nHost: service.test\r\n\r\n"
+    let bytes = tls_local(1, "service.test", 8443, ca, request, 0, 65536, 3000)?
+    Ok(send(0, bytes))
+}
+```
+
+Use a free process slot from 1 to 31. The final three arguments select the first workspace byte, maximum reply size and total timeout in milliseconds. Reserve one extra byte to detect oversized replies. The call requires a timeout of 1 to 60,000 ms. A request can occupy up to 16 KiB and must fit inside the reply buffer. The maximum reply is 1 MiB. Treat the bytes as valid only after a successful result. The client cancels and reaps an unfinished provider and clears the supplied window after a failed exchange.
+
+This experiment relies on OpenSSL 3 at `/usr/bin/openssl` on x86-64 Linux or `/opt/homebrew/opt/openssl@3/bin/openssl` on Apple Silicon. The provider runs as a separate process with TLS 1.3, hostname verification, server certificate purpose checks and a dedicated trust file. The host, its clock, OpenSSL installation and trust file must be trustworthy. There is no certificate revocation service, connection pool or public network API.
+
+```text
+./bin/tachyon test experimental/tls --dev
+./bin/tachyon run experimental/tls --dev -- test
+./bin/tachyon test experimental/tls --production
+./bin/tachyon run experimental/tls --production -- test
+```
+
+The [local checks](../experimental/tls/src/main.ty) create temporary test certificates and a loopback server. They verify the rejection reasons for an untrusted issuer, an expired certificate, the wrong DNS name and a certificate intended solely for client use. They also test a stalled handshake, an oversized response, buffer boundaries and reuse of the worker slot. No external network, user credentials or saved keys are involved.
+
+
+## Monitor a Linux network device
+
+The [device poller](../experimental/device/src/device.ty) reads the kernel counters for a named interface in `/proc/net/dev`. For example, monitor the loopback device for 100 samples spaced 10 ms apart. Give each read and parse a 1,000 μs budget.
+
+```text
+./bin/tachyon run experimental/device --production -- monitor lo 100 10 1000
+./bin/tachyon run experimental/device --dev -- test
+./bin/tachyon run experimental/device --production -- test
+```
+
+Polling uses an 8,192-byte workspace plus a file handle and the normal runtime overhead. Each poll opens a new snapshot, reads fixed blocks, validates sixteen nonnegative counters and closes the handle. A row longer than 512 bytes, a scan past 512 KiB, overflow or a counter reset invalidates the interval. The summary reports the maximum measured poll duration and misses. Only on-time samples contribute to received and transmitted byte differences. A session needs at least two of them. It stores no per-sample history.
+
+The [load test](../experimental/device/src/main.ty) uses an 8 MiB address-space limit per process and a temporary child that sends data over a local TCP connection. It checks that real traffic reaches the counters. A 10,000-poll Linux x86-64 run measured a maximum of 12,548 μs in development and 942 μs in production, with 42 and zero late polls respectively. Another run measured 11,332 and 11,823 μs with 59 and 42 late polls. Scheduling and concurrent load vary. These observed maxima include kernel I/O and processing but exclude any requested delay between polls. They establish neither a hard deadline nor behavior on a physical network interface.

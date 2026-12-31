@@ -1,0 +1,181 @@
+module differential
+from io import argument
+from io import command
+from io import compare
+from io import empty
+from io import ensure
+from io import exact
+from io import extend
+from io import find_text
+from io import invoke
+from io import limit
+from io import lines
+from io import mode_code
+from io import save
+
+// The independent host-integer reference produced 10,000 tab-separated
+// rows. Pin the digest of all source bytes, results and failure classes.
+// A bug in the compiler building this generator must not silently alter
+// both the expression and its expected answer.
+fn row(a: Int) -> String {
+    let b = 1 + a * 19 % 97
+    let c = 1 + a * 7 % 43
+    var kind = "pass"
+    var prefix = ""
+    var expr = ""
+    var answer = "-"
+    match a % 20 {
+        0 => { expr = f"({a} - {b}) * {c}"; answer = f"{(a-b)*c}" }
+        1 => {
+            expr = f"let x = -{a}; x / {b} + x % {b}"
+            let q = -a / b
+            answer = f"{q+(-a-q*b)}"
+        }
+        2 => {
+            expr = f"if {a} % {b} < {c} {{ {a} }} else {{ -{a} }}"
+            answer = if a % b < c { f"{a}" } else { f"-{a}" }
+        }
+        3 => { expr = f"var s = {a}; for n in 1 to {b} {{ s = s + n }}; s"; answer = f"{a+b*(b+1)/2}" }
+        4 => {
+            prefix = "fn f(x,y) { x * 2 + y } "
+            expr = f"{a}.f({b}).f({c})"
+            answer = f"{4*a+2*b+c}"
+        }
+        5 => { expr = f"let v = [{a}, {b}, {c}]; v[1 until 3].sum()"; answer = f"{b+c}" }
+        6 => {
+            expr = f"var xs = [{a}, {b}]; let old = xs; xs = xs.update(0, {c}); old.sum() + xs.sum()"
+            answer = f"{a+2*b+c}"
+        }
+        7 => { expr = f"let x = false and (1 / 0 == {a}); ({a} == {a}) or x"; answer = "true" }
+        8 => { expr = f"let x = {a}; if true {{ x - {b} }} else {{ 1 / 0 }}"; answer = f"{a-b}" }
+        9 => { expr = f"let bytes1 = bytes([{b}, {c}]); bytes1.sum() + {a}"; answer = f"{a+b+c}" }
+        10 => { expr = f"var x = {a}; let y = x + if true {{ x = {b}; x }} else {{ 0 }}; y"; answer = f"{a+b}" }
+        11 => { expr = f"let t = ({a}, [{b}, {c}]); t[0] + t[1].first()"; answer = f"{a+b}" }
+        12 => { expr = f"let t = {{{a}: {b}}}; t.get_or({a}, {c})"; answer = f"{b}" }
+        13 => {
+            prefix = f"fn step(x) {{ x + {c} }} "
+            expr = f"[{a}, {b}].map(step).sum()"
+            answer = f"{a+b+2*c}"
+        }
+        14 => { expr = f"if {b} < {c} {{ 9223372036854775807 - {a} }} else {{ {a} }}; {a}"; answer = f"{a}" }
+        15 => { expr = f"let a = {a}; a / (a - a)"; kind = "divzero" }
+        16 => { expr = f"let a = {a}; 9223372036854775807 + a - a"; kind = "overflow" }
+        17 => { expr = f"let a = [{a}]; a.at({b})"; kind = "bounds" }
+        18 => { expr = f"let n = {a}; n + absent_{a}"; kind = "reject"; answer = f"absent_{a}" }
+        _ => { prefix = f"fn unused() {{ {a} + true }} "; expr = "0"; kind = "reject"; answer = f"{a}" }
+    }
+    f"{a}\t{kind}\t{answer}\t{prefix}fn main() {{ {expr} }}"
+}
+
+fn oracle() {
+    var table: List[String] = []
+    for i in 1 to 10000 { table = table.push(row(i)) }
+    save("oracle.tsv", table.push("").join("\n"))
+    let digest = "306ce705880edea19bd99415c4422257e160c737191659537cda5640114f9456"
+    if target_id() == 2 {
+        command(["/usr/bin/sha256sum", "oracle.tsv"], "-", "checksum", "")
+    } else {
+        command(["/usr/bin/openssl", "dgst", "-sha256", "oracle.tsv"], "-", "checksum", "")
+    }
+    find_text("checksum", digest)
+}
+
+fn seed(s: String) {
+    ensure(textlen(s) > 0 and textlen(s) <= 5 and textbyte(s, 0) != 48, "Use a seed from 1 to 10000.")
+    var n = 0
+    for i in 0 until textlen(s) {
+        let digit = textbyte(s, i) - 48
+        ensure(digit >= 0 and digit <= 9, "Use a decimal seed.")
+        n = n * 10 + digit
+    }
+    ensure(n <= 10000, "The last seed is 10000.")
+    n
+}
+
+fn exercise(compiler: String, fields: List[String], mode: String, traps: Map[String,String]) {
+    let id = fields.first()
+    let kind = fields.at(1)
+    let expected = fields.at(2)
+    let source = fields.last()
+    let app = f"./program-{id}-{mode}"
+    let err = f"{app}.build"
+    let code = mode_code(mode)
+    save("input", f"{code}{source}\n")
+    let rc = run_files([compiler], "input", app, err)
+    if kind == "reject" {
+        ensure(rc == 1 and empty(app), f"Expected rejection of seed {id} in {mode}.")
+        find_text(err, expected)
+        if mode == "production" { compare(f"./program-{id}-dev.build", err) }
+        return 0
+    }
+    ensure(rc == 0 and not empty(app) and empty(err), f"Could not compile seed {id} in {mode}.")
+    invoke(["/bin/chmod", "700", app])
+    let out = f"{app}.out"
+    let log = f"{app}.err"
+    let status = run_files([app], "-", out, log)
+    if kind == "pass" {
+        ensure(status == 0 and empty(log), f"Expected {expected} for seed {id} in {mode}.")
+        exact(out, f"{expected}\n")
+    } else {
+        ensure(status == 1 and empty(out), f"Expected {kind} for seed {id} in {mode}.")
+        exact(log, traps.at(kind))
+    }
+    0
+}
+
+pub fn sample(root: String, dir: String) {
+    var traps: Map[String,String] = {}
+    for item in lines(f"{root}/tests-native/traps.tsv") {
+        let pair = item.split("\t")
+        traps = traps.put(pair.first(), concat(pair.last(), "\n"))
+    }
+    let first = seed(argument(3))
+    let last = seed(argument(4))
+    let stride = seed(argument(5))
+    let rows = lines("../oracle.tsv")
+    ensure(rows.len() == 10000, "Incomplete reference table.")
+    var n = 0
+    var i = first
+    while i <= last {
+        if n % 50 == 0 {
+            ensure(make_directory("batch") and change_directory("batch"), "Cannot start a new batch.")
+        }
+        let fields = rows.at(i-1).split("\t")
+        ensure(fields.len() == 4 and fields.first() == f"{i}", "Wrong reference row.")
+        for mode in ["dev", "production"] { exercise(f"{root}/build/tachyon", fields, mode, traps) }
+        n = n + 1
+        i = i + stride
+        if n % 50 == 0 or i > last {
+            ensure(change_directory(dir), "Cannot leave the batch directory.")
+            invoke(["/bin/rm", "-rf", "batch"])
+        }
+    }
+    save("done", f"{n}\n")
+    0
+}
+
+pub fn differential(root: String, dir: String) {
+    let single = argument(3)
+    let first = if single == "" { 1 } else { seed(single) }
+    let last = if single == "" { 10000 } else { first }
+    let workers = if single == "" { 4 } else { 1 }
+    let cpu = limit(root, "cpu")
+    oracle()
+    invoke([f"{root}/bin/tachyon", f"{root}/tests-native/gates", "--production", "-o", "worker"])
+    var started = 0
+    for lane in 0 until workers {
+        let args = ["./worker", "sample", root, f"{dir}/lane-{lane}", f"{first+lane}", f"{last}", f"{workers}"]
+        if spawn_files(extend(cpu, args), "-", "", "", lane + 1) <= 0 { break }
+        started = started + 1
+    }
+    var passed = started == workers
+    for lane in 0 until started {
+        if worker_join(lane + 1) != 0 { passed = false }
+    }
+    ensure(passed, "A differential worker failed.")
+    let count = last - first + 1
+    for lane in 0 until workers { exact(f"lane-{lane}/done", f"{count/workers}\n") }
+    if count == 1 { print(f"Both modes matched seed {first}.") }
+    else { print(f"Both modes matched the expected results and diagnostics on {count} generated programs.") }
+    0
+}

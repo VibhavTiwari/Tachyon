@@ -1,0 +1,189 @@
+module io
+
+// Every invocation gets its own initially absent directory. The suite owns
+// its parent and removes it after all children have been joined.
+pub fn ensure(ok: Bool, reason: String) {
+    if not ok { print(reason); quit(1) }
+    0
+}
+
+pub fn argument(n: Int) -> String {
+    match arg(n) { Ok(value) => value, Err(_) => "" }
+}
+
+pub fn command(argv: List[String], feed: String, out: String, err: String) {
+    let status = run_files(argv, feed, out, err)
+    let label = argv.join(" ")
+    ensure(status == 0, f"Status {status} from {label}. See {err}.")
+    0
+}
+
+pub fn invoke(argv: List[String]) { command(argv, "-", "", "") }
+
+pub fn extend(prefix: List[String], suffix: List[String]) -> List[String] {
+    var result = prefix
+    for item in suffix { result = result.push(item) }
+    result
+}
+
+pub fn save(path: String, text: String) {
+    match write_scratch(path, text) {
+        Ok(n) => ensure(n == textlen(text), f"Short write to {path}.")
+        Err(e) => ensure(false, f"Cannot write {path}. {e}")
+    }
+}
+
+pub fn block(path: String, at: Int, size: Int) {
+    match write_scratch_block(path, at, size) {
+        Ok(n) => ensure(n == size, f"Short write to {path}.")
+        Err(e) => ensure(false, f"Cannot write {path}. {e}")
+    }
+}
+
+pub fn lines(path: String) -> List[String] {
+    var result: List[String] = []
+    match open_file(path) {
+        Ok(source) => {
+            while true {
+                match read_line(source) {
+                    Ok(line) => { result = result.push(line) }
+                    Err(e) => {
+                        ensure(e == "eof", f"Cannot read {path}. {e}")
+                        break
+                    }
+                }
+            }
+            0
+        }
+        Err(e) => ensure(false, f"Cannot open {path}. {e}")
+    }
+    result
+}
+
+pub fn has(path: String, fragment: String) -> Bool {
+    for row in lines(path) {
+        if row.split(fragment).len() > 1 { return true }
+    }
+    false
+}
+
+pub fn find_text(path: String, fragment: String) {
+    ensure(has(path, fragment), f"Expected '{fragment}' in {path}.")
+}
+
+fn fill(file: File, at: Int, size: Int) {
+    var n = 0
+    while n < size {
+        let got = read_block(file, at + n, size - n)
+        ensure(got >= 0, "Failed to read a test artifact.")
+        if got == 0 { break }
+        n = n + got
+    }
+    n
+}
+
+fn read_at(path: String, at: Int, size: Int) -> Result[Int,String] {
+    let file = open_file(path)?
+    Ok(fill(file, at, size))
+}
+
+pub fn load(path: String, at: Int, size: Int) {
+    match read_at(path, at, size) {
+        Ok(n) => n
+        Err(e) => { ensure(false, f"Cannot read {path}. {e}"); 0 }
+    }
+}
+
+pub fn append_file(path: String, at: Int) {
+    let limit = workspace_size() - at
+    let n = load(path, at, limit)
+    ensure(n < limit, f"{path} does not fit the test workspace.")
+    at + n
+}
+
+pub fn put(at: Int, text: String) {
+    for i in 0 until textlen(text) { setbyte(at + i, textbyte(text, i)) }
+    at + textlen(text)
+}
+
+pub fn empty(path: String) { load(path, 0, 1) == 0 }
+
+pub fn exact(path: String, expected: String) {
+    let size = textlen(expected)
+    let n = load(path, 0, size + 1)
+    ensure(n == size, f"Unexpected length of {path}. Expected {size} bytes.")
+    for i in 0 until n {
+        ensure(octet(i) == textbyte(expected, i), f"Unexpected byte {i} in {path}.")
+    }
+    0
+}
+
+fn equal_bytes(a: String, b: String) -> Result[Bool,String] {
+    let left = open_file(a)?
+    let right = open_file(b)?
+    while true {
+        let n = fill(left, 0, 4096)
+        if n != fill(right, 4096, 4096) { return Ok(false) }
+        for i in 0 until n / 8 {
+            if mem(i) != mem(i + 512) { return Ok(false) }
+        }
+        for i in n / 8 * 8 until n {
+            if octet(i) != octet(i + 4096) { return Ok(false) }
+        }
+        if n < 4096 { break }
+    }
+    Ok(true)
+}
+
+pub fn same(a: String, b: String) -> Bool {
+    match equal_bytes(a, b) {
+        Ok(equal) => equal
+        Err(e) => { ensure(false, f"Cannot compare {a} and {b}. {e}"); false }
+    }
+}
+
+pub fn compare(a: String, b: String) {
+    ensure(same(a, b), f"Bytes differ between {a} and {b}.")
+}
+
+pub fn mode_code(mode: String) {
+    if target_id() == 0 {
+        if mode == "dev" { "d" } else { "p" }
+    } else {
+        if mode == "dev" { "x" } else { "y" }
+    }
+}
+
+pub fn assemble(root: String, entry: String, output: String) {
+    let listing = f"{output}.list"
+    command(["/usr/bin/env", "LC_ALL=C", "/bin/ls", "-1", f"{root}/compiler"], "-", listing, "")
+    var n = 0
+    for name in lines(listing) {
+        let parts = name.split(".")
+        if parts.len() != 2 or parts.last() != "ty" { continue }
+        if name == "main.ty" and entry != "" { continue }
+        n = append_file(f"{root}/compiler/{name}", n)
+        if entry != "" { n = put(n, "\n") }
+    }
+    ensure(n > 0, "Missing compiler modules.")
+    if entry != "" { n = append_file(f"{root}/tests-native/{entry}.ty", n) }
+    block(output, 0, n)
+}
+
+pub fn limit(root: String, kind: String) -> List[String] {
+    ensure(["files", "size", "cpu"].contains(kind), "Unknown resource limit.")
+    if target_id() == 2 {
+        if kind == "files" { return ["/usr/bin/prlimit", "--nofile=32"] }
+        if kind == "cpu" { return ["/usr/bin/prlimit", "--cpu=120"] }
+        return ["/usr/bin/env", "--ignore-signal=XFSZ", "/usr/bin/prlimit", "--fsize=2048"]
+    }
+    if path_kind("./emit-limit") == 0 {
+        assemble(root, "limits", "limits.ty")
+        invoke([f"{root}/bin/tachyon", "limits.ty", "--production", "-o", "emit-limit"])
+    }
+    let name = f"./limit-{kind}"
+    command(["./emit-limit", kind], "-", name, "")
+    invoke(["/bin/chmod", "700", name])
+    invoke(["/usr/bin/codesign", "--verify", "--strict", name])
+    [name]
+}

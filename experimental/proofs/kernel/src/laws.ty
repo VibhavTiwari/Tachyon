@@ -1,0 +1,314 @@
+module laws
+from search import search
+from search import checked
+from search import render
+from notation import canonical
+from logic import end_of
+
+// A row is a name, its ordered natural-number parameters, and its claim.
+// The library generates ordinary proof scripts. No row names a trusted
+// fact, grants an axiom or bypasses the kernel's normal resource limits.
+fn declarations() {
+    [
+        ["zero-add", "x", "0 + x = x"],
+        ["zero-mul", "x", "0 * x = 0"],
+        ["add-succ", "xy", "x + succ(y) = succ(x + y)"],
+        ["succ-add", "xy", "succ(x) + y = succ(x + y)"],
+        ["add-comm", "xy", "x + y = y + x"],
+        ["add-assoc", "xyz", "(x + y) + z = x + (y + z)"],
+        ["distribute", "xyz", "x * (y + z) = x * y + x * z"],
+        ["mul-one", "x", "x * succ(0) = x"],
+        ["one-mul", "x", "succ(0) * x = x"],
+        ["succ-mul", "xy", "succ(x) * y = x * y + y"],
+        ["mul-comm", "xy", "x * y = y * x"],
+        ["mul-assoc", "xyz", "(x * y) * z = x * (y * z)"],
+        ["rectangle", "xyz", "(x + y) * z = x * z + y * z"],
+        ["square", "xy", "(x + y) * (x + y) = (x*x + x*y) + (y*x + y*y)"],
+        ["affine-step", "xyz", "x * succ(y) + z = (x * y + z) + x"],
+        ["monomial-product", "xyzw", "(z*w)*(x+y) = (z*x)*w + z*(w*y)"],
+        ["inclusion-exclusion", "xyz", "(x + (y + z)) + z = (x + z) + (y + z)"],
+        ["intersection-union", "", "A and (B or C) -> (A and B) or (A and C)"],
+        ["union-intersection", "", "(A and B) or (A and C) -> A and (B or C)"],
+        ["interior-idempotent", "", "(B -> A) -> ((B -> A) -> (C -> B)) -> D -> (D -> (B -> C)) -> ((C -> B) and (B -> C))"]
+    ]
+}
+
+pub fn catalogue() {
+    var rows: List[String] = []
+    for decl in declarations() { rows = rows.push(decl.join("\t")) }
+    rows.join("\n")
+}
+
+fn append_steps(a: List[String], b: List[String]) {
+    var result = a
+    for item in b { result = result.push(item) }
+    result
+}
+
+// The generated proofs consume two closed equalities, or replace the
+// occurrence at h in a larger expression. Replay checks both endpoints.
+fn trans(a: List[String], b: List[String]) { append_steps(a,b).push("trans") }
+fn under(proof: List[String], before: String, hole: String) {
+    proof.push(f"refl {before}").push(f"rewrite h, {before} = {hole}")
+}
+
+fn prove(goal: String) -> Result[List[String],String] {
+    let proof = search(goal)?
+    Ok(proof.split("\n"))
+}
+
+fn mul_one() -> Result[List[String],String] {
+    let start = ["mul-succ x, 0", "mul-zero x", "refl x * 0 + x", "rewrite h, x * 0 + x = h + x", "trans"]
+    Ok(trans(start, prove("0 + x = x")?))
+}
+
+fn one_mul() {
+    let p = "succ(0) * x = x"
+    ["mul-zero succ(0)", f"assume {p}", "mul-succ succ(0), x", f"hyp {p}",
+        "refl succ(0) * x + succ(0)", "rewrite h, succ(0) * x + succ(0) = h + succ(0)", "trans",
+        "add-succ x, 0", "trans", "add-zero x", "succ", "trans", "intro", f"induct x, {p}"]
+}
+
+// Use u and v so the same induction can be nested under the hypothesis
+// x*y = y*x. Only specialize to x and y after closing the inner induction.
+fn succ_mul(a: String, b: String) -> Result[List[String],String] {
+    let p = "succ(u) * v = u * v + v"
+    let start = ["mul-zero succ(u)", "mul-zero u", "symm", "trans", "add-zero u * 0", "symm", "trans",
+        f"assume {p}", "mul-succ succ(u), v", f"hyp {p}", "refl succ(u) * v + succ(u)",
+        "rewrite h, succ(u) * v + succ(u) = h + succ(u)", "trans"]
+    let first = trans(start, prove("(u * v + v) + succ(u) = u * v + (v + succ(u))")?)
+    let swap = append_steps(["add-succ v, u"], prove("v + u = u + v")?).push("succ").push("trans")
+    let exchange = trans(swap, ["add-succ u, v", "symm"])
+    let middle = trans(first, under(exchange,"u * v + (v + succ(u))","u * v + h"))
+    let end = trans(middle, prove("u * v + (u + succ(v)) = (u * v + u) + succ(v)")?)
+    let step = trans(end, under(["mul-succ u, v","symm"], "(u * v + u) + succ(v)", "h + succ(v)"))
+    Ok(step.push("intro").push(f"induct v, {p}").push(f"specialize u, {a}").push(f"specialize v, {b}"))
+}
+
+fn mul_comm() -> Result[List[String],String] {
+    let p = "x * y = y * x"
+    let base = trans(["mul-zero x"], prove("0 * x = 0")?.push("symm"))
+    let start = base.push(f"assume {p}").push("mul-succ x, y")
+    let middle = trans(start, under([f"hyp {p}"], "x * y + x", "h + x"))
+    let step = trans(middle, succ_mul("y","x")?.push("symm"))
+    Ok(step.push("intro").push(f"induct y, {p}"))
+}
+
+fn mul_assoc() -> Result[List[String],String] {
+    let p = "(x * y) * z = x * (y * z)"
+    let start = ["mul-zero x * y", "mul-zero x", "symm", "trans", "mul-zero y", "symm",
+        "refl x * 0", "rewrite h, x * 0 = x * h", "trans",
+        f"assume {p}", "mul-succ x * y, z", f"hyp {p}", "refl (x * y) * z + x * y",
+        "rewrite h, (x * y) * z + x * y = h + x * y", "trans"]
+    let middle = trans(start, prove("x * (y * z) + x * y = x * (y * z + y)")?)
+    let step = trans(middle, under(["mul-succ y, z", "symm"], "x * (y * z + y)", "x * h"))
+    Ok(step.push("intro").push(f"induct z, {p}"))
+}
+
+// Shuffle the two middle terms so the successor step for each rectangle
+// can be folded independently. No commutativity of multiplication needed.
+fn rectangle() -> Result[List[String],String] {
+    let p = "(x + y) * z = x * z + y * z"
+    let base = ["mul-zero x + y", "add-zero 0", "symm", "trans",
+        "mul-zero x", "symm", "refl 0 + 0", "rewrite h, 0 + 0 = h + 0", "trans",
+        "mul-zero y", "symm", "refl x * 0 + 0", "rewrite h, x * 0 + 0 = x * 0 + h", "trans",
+        f"assume {p}", "mul-succ x + y, z", f"hyp {p}", "refl (x + y) * z + (x + y)",
+        "rewrite h, (x + y) * z + (x + y) = h + (x + y)", "trans"]
+    let a = trans(base, prove("(x*z + y*z) + (x + y) = x*z + (y*z + (x + y))")?)
+    let b = trans(a, under(prove("y*z + (x + y) = (y*z + x) + y")?,
+        "x*z + (y*z + (x + y))", "x*z + h"))
+    let c = trans(b, under(prove("y*z + x = x + y*z")?,
+        "x*z + ((y*z + x) + y)", "x*z + (h + y)"))
+    let d = trans(c, under(prove("(x + y*z) + y = x + (y*z + y)")?,
+        "x*z + ((x + y*z) + y)", "x*z + h"))
+    let e = trans(d, prove("x*z + (x + (y*z + y)) = (x*z + x) + (y*z + y)")?)
+    let f = trans(e, under(["mul-succ x, z", "symm"], "(x*z + x) + (y*z + y)", "h + (y*z + y)"))
+    let step = trans(f, under(["mul-succ y, z", "symm"], "x*succ(z) + (y*z + y)", "x*succ(z) + h"))
+    Ok(step.push("intro").push(f"induct z, {p}"))
+}
+
+fn square() -> Result[List[String],String] {
+    let start = rectangle()?.push("specialize z, x + y")
+    let left = trans(start, under(prove("x * (x + y) = x*x + x*y")?,
+        "x * (x + y) + y * (x + y)", "h + y * (x + y)"))
+    Ok(trans(left, under(prove("y * (x + y) = y*x + y*y")?,
+        "(x*x + x*y) + y * (x + y)", "(x*x + x*y) + h")))
+}
+
+// Forward difference without subtraction, for all natural slopes,
+// arguments and intercepts. The proof uses no machine-integer evaluation.
+fn affine_step() -> Result[List[String],String] {
+    let start = under(["mul-succ x, y"], "x * succ(y) + z", "h + z")
+    let a = trans(start, prove("(x*y + x) + z = x*y + (x + z)")?)
+    let b = trans(a, under(prove("x + z = z + x")?, "x*y + (x + z)", "x*y + h"))
+    Ok(trans(b, prove("x*y + (z + x) = (x*y + z) + x")?))
+}
+
+// For monomials z*t^x and w*t^y, compare the coefficients of degree
+// x+y-1 in the product rule. Degree zero contributes coefficient zero.
+// The proof is parametric in all four natural numbers. It says nothing
+// about real limits or the machine-integer evaluator.
+fn monomial_product() -> Result[List[String],String] {
+    let assoc = mul_assoc()?
+    let start = prove("(z*w)*(x+y) = (z*w)*x + (z*w)*y")?
+    let expand = append_steps(assoc, ["specialize z, u", "specialize x, z", "specialize y, w", "specialize u, x"])
+    let a = trans(start, under(expand, "(z*w)*x + (z*w)*y", "h + (z*w)*y"))
+    let swap = append_steps(mul_comm()?, ["specialize x, w", "specialize y, x"])
+    let b = trans(a, under(swap, "z*(w*x) + (z*w)*y", "z*h + (z*w)*y"))
+    let fold = append_steps(assoc, ["specialize z, w", "specialize x, z", "specialize y, x", "symm"])
+    let c = trans(b, under(fold, "z*(x*w) + (z*w)*y", "h + (z*w)*y"))
+    let last = append_steps(assoc, ["specialize z, u", "specialize x, z", "specialize y, w", "specialize u, y"])
+    let steps = trans(c, under(last, "(z*x)*w + (z*w)*y", "(z*x)*w + h"))
+    // Remove optional arithmetic spacing to stay within the normal 8 KiB
+    // transcript limit. The same parser rechecks the emitted text.
+    var compact: List[String] = []
+    for line in steps {
+        compact = compact.push(line.split(" + ").join("+").split(" * ").join("*").split(" = ").join("=").split(", ").join(","))
+    }
+    Ok(compact)
+}
+
+// x and y are the disjoint side weights, z is the common weight.
+// The overlap counts once in the union and twice on the right.
+fn inclusion() -> Result[List[String],String] {
+    let a = prove("(x + (y + z)) + z = x + ((y + z) + z)")?
+    let b = trans(a, under(prove("(y + z) + z = z + (y + z)")?,
+        "x + ((y + z) + z)", "x + h"))
+    Ok(trans(b, prove("x + (z + (y + z)) = (x + z) + (y + z)")?))
+}
+
+fn intersection() {
+    let arg = "A and (B or C)"
+    [f"assume {arg}", "assume B", f"hyp {arg}", "first", "hyp B", "pair", "left A and C", "intro",
+        "assume C", f"hyp {arg}", "first", "hyp C", "pair", "right A and B", "intro",
+        "cases", f"hyp {arg}", "second", "apply", "intro"]
+}
+
+fn union() {
+    ["assume A and B", "hyp A and B", "first", "hyp A and B", "second", "left C", "pair", "intro",
+        "assume A and C", "hyp A and C", "first", "hyp A and C", "second", "right B", "pair", "intro", "cases"]
+}
+
+// Pointwise interior idempotence. A, B and C denote membership in U,
+// int(U), int(int(U)). D means int(U) is open. The four premises are
+// contraction, its monotonicity instance, openness and inclusion of an
+// open set in its own interior. None is assumed outside the implication.
+fn interior_law() {
+    ["assume B -> A", "assume (B -> A) -> (C -> B)", "assume D", "assume D -> (B -> C)",
+        "hyp (B -> A) -> (C -> B)", "hyp B -> A", "apply", "hyp D -> (B -> C)", "hyp D", "apply",
+        "pair", "intro", "intro", "intro", "intro"]
+}
+
+fn derive(key: String, goal: String) -> Result[List[String],String] {
+    if key == "mul-one" { return mul_one() }
+    if key == "one-mul" { return Ok(one_mul()) }
+    if key == "succ-mul" { return succ_mul("x","y") }
+    if key == "mul-comm" { return mul_comm() }
+    if key == "mul-assoc" { return mul_assoc() }
+    if key == "rectangle" { return rectangle() }
+    if key == "square" { return square() }
+    if key == "affine-step" { return affine_step() }
+    if key == "monomial-product" { return monomial_product() }
+    if key == "inclusion-exclusion" { return inclusion() }
+    if key == "intersection-union" { return Ok(intersection()) }
+    if key == "union-intersection" { return Ok(union()) }
+    if key == "interior-idempotent" { return Ok(interior_law()) }
+    prove(goal)
+}
+
+fn definition(name: String) -> Result[List[String],String] {
+    for decl in declarations() {
+        if decl.first() == name { return Ok(decl) }
+    }
+    Err("Unknown lemma. Use catalogue to list the available statements.")
+}
+
+// Fresh variables make specialization simultaneous. In particular, supplying
+// y and x to a binary theorem must swap them, never collapse both into x.
+pub fn lemma(name: String, terms: List[String], statement: Bool) -> Result[String,String] {
+    let row = definition(name)?
+    let vars = row.at(1)
+    var goal = row.last()
+    var steps = derive(name, goal)?
+    if not checked(goal, steps) { return Err(f"The proof of {name} did not replay.") }
+    if terms.len() != 0 {
+        if terms.len() != textlen(vars) { return Err(f"Supply one natural-number expression for each of {vars}.") }
+        var encoded: List[String] = []
+        for term in terms {
+            let value = canonical(term)
+            if value == "" or end_of(value, 0, true) != textlen(value) { return Err("Expected a natural-number expression.") }
+            encoded = encoded.push(value)
+        }
+        let occupied = concat(vars, encoded.join(""))
+        let alphabet = "abcdefghijklmnopqrstuvwxyz"
+        var fresh: List[String] = []
+        var expression = canonical(goal)
+        for i in 0 until textlen(alphabet) {
+            let v = text_slice(alphabet, i, i+1)
+            if occupied.split(v).len() > 1 { continue }
+            let j = fresh.len()
+            let old = text_slice(vars, j, j+1)
+            fresh = fresh.push(v)
+            expression = expression.split(old).join(v)
+            steps = steps.push(f"specialize {old}, {v}")
+            if fresh.len() == terms.len() { break }
+        }
+        if fresh.len() != terms.len() { return Err("Unresolved. Not enough fresh variable names.") }
+        for i in 0 until terms.len() {
+            let v = fresh.at(i)
+            expression = expression.split(v).join(encoded.at(i))
+            steps = steps.push(f"specialize {v}, {terms.at(i)}")
+        }
+        goal = render(expression)
+        if goal == "" or not checked(goal, steps) { return Err("Unresolved. This instance exceeds the proof budget.") }
+    }
+    if statement { return Ok(goal) }
+    Ok(steps.join("\n"))
+}
+
+pub fn review_laws() -> Result[Int,String] {
+    let empty: List[String] = []
+    let entries = declarations()
+    for decl in entries {
+        let script = lemma(decl.first(), empty, false)?
+        if not checked(decl.last(), script.split("\n")) { return Err("Replayed a different conclusion.") }
+    }
+    Ok(entries.len())
+}
+
+test "every library proof replays independently and rejects altered or missing steps" {
+    let empty: List[String] = []
+    for decl in declarations() {
+        match lemma(decl.first(), empty, false) {
+            Ok(script) => {
+                let steps = script.split("\n")
+                assert checked(decl.last(), steps)
+                assert not checked("0 = succ(0)", steps)
+                assert not checked(decl.last(), steps.pop())
+                assert not checked(decl.last(), steps.update(0, "hyp Z"))
+            }
+            Err(e) => { print(e); assert false }
+        }
+    }
+}
+
+test "specialization is simultaneous and every concrete instance has a replayable transcript" {
+    for row in [["mul-comm","y","x","y*x=x*y"], ["mul-comm","x + y","z","(x+y)*z=z*(x+y)"],
+        ["square","succ(x)","0","(succ(x)+0)*(succ(x)+0)=(succ(x)*succ(x)+succ(x)*0)+(0*succ(x)+0*0)"]] {
+        let terms = [row.at(1),row.at(2)]
+        match lemma(row.first(), terms, false) {
+            Ok(script) => { assert checked(row.last(), script.split("\n")) }
+            Err(e) => { print(e); assert false }
+        }
+        match lemma(row.first(), terms, true) {
+            Ok(goal) => { assert canonical(goal) == canonical(row.last()) }
+            Err(_) => { assert false }
+        }
+    }
+    for terms in [["x"], ["x","A"], ["x","x=y"], ["x","y\nhyp A"], ["x","x y"], ["0",""], ["x","y","z"]] {
+        match lemma("mul-comm", terms, false) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+}

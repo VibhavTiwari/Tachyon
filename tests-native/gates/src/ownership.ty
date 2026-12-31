@@ -1,0 +1,40 @@
+module ownership
+from io import command
+from io import invoke
+from io import assemble
+from io import block
+from io import put
+from io import append_file
+from io import exact
+from io import mode_code
+from io import limit
+
+// Instrument only a throwaway compiler. Its probes require exactly one
+// occurrence of every hook and fail if a runtime change moves one.
+pub fn owners(root: String) {
+    let prefix = limit(root, "files")
+    invoke(["/bin/mkdir", "-p", "examples/report"])
+    invoke(["/bin/cp", f"{root}/examples/report/orders.csv", "examples/report/orders.csv"])
+    invoke([f"{root}/bin/tachyon", f"{root}/tests-native/probes.ty", "--production", "-o", "probes"])
+    assemble(root, "", "plain")
+    command(["./probes", "plain"], "-", "instrumented", "")
+    put(0, mode_code("production"))
+    block("source", 0, append_file("instrumented", 1))
+    command([f"{root}/build/tachyon"], "source", "compiler", "")
+    invoke(["/bin/chmod", "700", "compiler"])
+    command(["./probes"], "-", "lines", "")
+    for mode in ["dev", "production"] {
+        let app = f"./app-{mode}"
+        put(0, mode_code(mode))
+        block("input", 0, append_file(f"{root}/tests-native/owners.ty", 1))
+        command(["./compiler"], "input", app, "")
+        invoke(["/bin/chmod", "700", app])
+        command(prefix.push(app), "lines", mode, "")
+        // The changed list stays alive. After input, the read buffer and
+        // the weak string table remain until the application exits.
+        exact(mode, "0\n1\n1\n100003\n0\n2\n2\n2\n")
+    }
+    print("Read, unique-update and lifetime checks passed in both modes.")
+    print("Live blocks returned to baseline after 100,000 updates, 20,000 distinct lines and 3,000 Result paths per mode.")
+    0
+}

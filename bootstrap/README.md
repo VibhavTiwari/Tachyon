@@ -7,6 +7,10 @@ The compiler is written in Tachyon. A fresh checkout starts with a small native 
 | Apple Silicon macOS | `tachyon-arm64` |
 | x86-64 Linux | `tachyon-linux-x86_64` |
 
+## First build
+
+From a trusted checkout, run `./bootstrap/native-macos-arm64 --verify` on Apple Silicon or `./bootstrap/native-linux-x86_64 --verify` on x86-64 Linux. The driver also compiles [the command line](../tools/launcher.ty) from source. Both installed binaries are local build outputs.
+
 ## Rebuild
 
 ```sh
@@ -18,7 +22,7 @@ The compiler is written in Tachyon. A fresh checkout starts with a small native 
 3. The seed builds stage one. Only the original Mac seed needs [compat.ty](compat.ty) appended to its input. This selects portable hashing until the new compiler can recognise the hardware instruction.
 4. Stage one builds stage two from individual compiler modules in a shared namespace. The [driver](driver.ty) sends a separate frame for each file. Each file has its own lexer boundaries and source locations. With `--verify`, stage two builds stage three from the same frames. The driver compares stages two and three byte for byte, including signatures, and logs their hashes before installing stage two in `build/tachyon`.
 
-The launcher rebuilds when a compiler source, seed or build script is newer than the cached compiler. After deleting a module or switching to an older checkout, run `./bin/tachyon bootstrap --verify` explicitly. The bundled seeds stay pinned across source changes.
+The launcher rebuilds when a compiler source, seed, driver or launcher source is newer than the cached compiler. After deleting a module or switching to an older checkout, run `./bin/tachyon bootstrap --verify` explicitly. The bundled seeds stay pinned across source changes.
 
 ## Native driver
 

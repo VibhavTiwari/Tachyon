@@ -1,0 +1,162 @@
+module corpus
+from io import ensure
+from io import argument
+from io import command
+from io import invoke
+from io import extend
+from io import assemble
+from io import limit
+from io import lines
+from io import find_text
+from io import save
+from io import empty
+from io import compare
+from io import load
+
+fn verify(app: String, runner: String) {
+    if runner != "" { return 0 }
+    invoke(["/bin/test", "-x", app])
+    if target_id() == 0 { invoke(["/usr/bin/codesign", "--verify", "--strict", app]) }
+    0
+}
+
+fn prepare(root: String, dir: String) {
+    invoke([f"{root}/bin/tachyon", "run", f"{root}/tests-native/prepare.ty", "--production", "--", root, f"{dir}/cases"])
+}
+
+fn driver(root: String) {
+    let name = argument(3)
+    if name == "" { f"{root}/bin/tachyon" } else { name }
+}
+
+fn execute(prefix: List[String], id: String, file: String, status: String) {
+    let rc = run_files(prefix.push(f"./{id}"), f"{file}.in", f"{id}.out", f"{id}.err")
+    compare(f"{file}.err", f"{id}.err")
+    compare(f"{file}.out", f"{id}.out")
+    let expected = if status == "pass" { 0 } else { 1 }
+    ensure(rc == expected, f"{id} exited with {rc}. Expected {expected}.")
+}
+
+pub fn x86(root: String, dir: String) {
+    ensure(target_id() == 2, "Run this test on x86-64 Linux.")
+    if argument(3) == "--check" { return 0 }
+    prepare(root, dir)
+    let prefix: List[String] = []
+    for mode in ["dev", "production"] {
+        for name in ["example-typed_tensors", "input-prompts", "input-positive-overflow"] {
+            let file = f"cases/{name}"
+            let id = f"{mode}-{name}"
+            invoke([driver(root), f"{file}.ty", f"--{mode}", "-o", id])
+            // ELF64, little endian, ET_DYN, EM_X86_64. Ignore ABI and padding.
+            ensure(load(id, 0, 20) == 20, f"Truncated image {id}.")
+            let header = [127, 69, 76, 70, 2, 1, 1, 3, 0, 62, 0]
+            for i in 0 until header.len() {
+                let at = if i < 7 { i } else { i + 9 }
+                ensure(octet(at) == header.at(i), f"Invalid ELF header at byte {at} in {id}.")
+            }
+            let status = if name == "input-positive-overflow" { "overflow" } else { "pass" }
+            execute(prefix, id, file, status)
+        }
+    }
+    print("Linux x86-64 smoke tests passed in both modes.")
+    0
+}
+
+fn cli(compiler: List[String], runner: String) {
+    let good = "good file.ty"
+    let bad = "bad file.ty"
+    save(good, "fn unused(x) { x * x }\nfn main() { 6 * 7 }\n")
+    save(bad, "fn main() {\n    unknown_name\n}\n")
+    invoke(extend(compiler, [good, "--check", "-o", "app"]))
+    ensure(path_kind("app") == 0, "Check-only wrote an executable.")
+    for mode in ["dev", "production"] {
+        let stats = f"{mode}.stats"
+        command(extend(compiler, [good, f"--{mode}", "-o", "app", "--stats"]), "-", "", stats)
+        invoke(extend(compiler, [good, f"--{mode}", "-o", "copy"]))
+        compare("app", "copy")
+        find_text(stats, if mode == "dev" { "2 functions," } else { "1 function," })
+        verify("app", runner)
+    }
+    for mode in ["check", "dev", "production"] {
+        let out = f"{mode}.out"
+        let err = f"{mode}.err"
+        let rc = run_files(extend(compiler, [bad, f"--{mode}", "-o", "app"]), "-", out, err)
+        ensure(rc == 1 and empty(out), f"Expected a clean source error in {mode}.")
+        find_text(err, "unknown_name")
+        find_text(err, "^")
+        compare("check.err", err)
+        compare("copy", "app")
+    }
+    0
+}
+
+fn internals(compiler: List[String], prefix: List[String], runner: String, mode: String) {
+    let app = f"./checks-{mode}"
+    invoke(extend(compiler, ["checks.ty", f"--{mode}", "-o", app]))
+    if mode == "check" {
+        ensure(path_kind(app) == 0, "Check-only wrote the internal test executable.")
+        return 0
+    }
+    verify(app, runner)
+    let sample = f"./return42-{mode}"
+    command(prefix.push(app), "-", sample, "")
+    ensure(load(sample, 0, 16705) == 16704, "Invalid sample length.")
+    compare("./return42-dev", sample)
+    if runner == "" and target_id() == 0 {
+        invoke(["/bin/chmod", "700", sample])
+        verify(sample, runner)
+        ensure(run_files(prefix.push(sample), "-", "", "") == 42, "The sample should return 42.")
+    }
+    0
+}
+
+fn one(compiler: List[String], prefix: List[String], runner: String, mode: String, row: String) {
+    let parts = row.split("\t")
+    ensure(parts.len() == 2, "Invalid test manifest.")
+    let name = parts.first()
+    let status = parts.last()
+    let file = f"cases/{name}"
+    let id = f"{mode}-{name}"
+    let out = f"{id}.build-out"
+    let err = f"{id}.build-err"
+    let rc = run_files(extend(compiler, [f"{file}.ty", f"--{mode}", "-o", id]), "-", out, err)
+    if status == "reject" {
+        ensure(rc == 1 and path_kind(id) == 0 and empty(out) and not empty(err),
+            f"Expected {id} to fail cleanly. Exit code was {rc}.")
+        if name.split("diagnostics-call-shows-the-real-signature-").first() == "" {
+            find_text(err, "Use discount(price, percent). You gave it 1 input.")
+        }
+        if name == "diagnostics-specific-name-and-location-1" {
+            find_text(err, ":3:5")
+            find_text(err, "Did you mean 'price'?")
+        }
+        if mode != "check" { compare(f"check-{name}.build-err", err) }
+    } else if mode == "check" {
+        ensure(rc == 0 and path_kind(id) == 0 and empty(out) and empty(err), f"Check-only failed for {id}.")
+    } else {
+        ensure(rc == 0 and not empty(id), f"Compilation failed for {id} with status {rc}.")
+        if name.split("example-").first() == "" { verify(id, runner) }
+        execute(prefix, id, file, status)
+    }
+    0
+}
+
+pub fn run_cases(root: String, dir: String) {
+    let runner = argument(4)
+    if runner != "" { print("Emulation only. Signature and loader checks require an Apple Silicon Mac.") }
+    let cpu = limit(root, "cpu")
+    let compiler = cpu.push(driver(root))
+    let prefix = if runner == "" { cpu } else { cpu.push(runner) }
+    prepare(root, dir)
+    cli(compiler, runner)
+    assemble(root, "internals", "checks.ty")
+    let manifest = lines("cases/manifest.tsv")
+    ensure(manifest.len() >= 1217, "Incomplete test corpus.")
+    for mode in ["check", "dev", "production"] {
+        print(f"Testing the compiler and linker in {mode} mode.")
+        internals(compiler, prefix, runner, mode)
+        for row in manifest { one(compiler, prefix, runner, mode, row) }
+        print(f"Passed {manifest.len()} source cases in {mode} mode.")
+    }
+    0
+}

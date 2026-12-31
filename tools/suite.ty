@@ -15,6 +15,10 @@ fn additions(temp: String) {
         check(["./bin/tachyon","test","tools/dev-lsp.ty",mode])
         check(["./bin/tachyon","test","tools/replay.ty",mode])
         check(["./bin/tachyon","test","experimental/encoding.ty",mode,"--stdio-only"])
+        check(["./bin/tachyon","test","experimental/device",mode])
+        if target_id() == 2 { check(["./bin/tachyon","run","experimental/device",mode,"--","test"]) }
+        check(["./bin/tachyon","test","experimental/tls",mode])
+        check(["./bin/tachyon","run","experimental/tls",mode,"--","test"])
         check(["./bin/tachyon","run","tests-native/publishers.ty",mode,"--",f"{temp}/publishers{mode}"])
         check(["./bin/tachyon","run","experimental/actors",mode,"--","idle"])
         check(["./bin/tachyon","run","experimental/actors",mode,"--","trace"])
@@ -33,6 +37,13 @@ fn additions(temp: String) {
         let replica = f"{temp}/replica{mode}"
         if not make_directory(replica) { quit(1) }
         check(["./bin/tachyon","run","experimental/actors",mode,"--","replicate",replica])
+        check(["./bin/tachyon","diagnose",f"{replica}/first.tyq",f"{replica}/conflict.tyq",mode])
+        for bad in ["foreign.tyq","first.tyq"] {
+            if run_files(["./bin/tachyon","diagnose",f"{replica}/first.tyq",f"{replica}/{bad}",mode],"-","-","-") != 1 {
+                print("A malformed or consistent history produced a diagnosis.")
+                quit(1)
+            }
+        }
         check(["./bin/tachyon","run","experimental/services",mode,"--","record","docs/actors.md"])
     }
     check(["./bin/tachyon","run","tools/replay.ty","--production","--",f"{temp}/seed","42"])
@@ -66,49 +77,56 @@ fn main() {
         Err(_) => { quit(2); "" }
     }
     let pid = process_id()
-    let temp = f"{root}/build/.tests-{pid}"
+    let tick = monotonic_us()
+    let temp = f"{root}/build/.tests-{pid}-{tick}"
     if pid <= 0 or textbyte(root,0) != 47 or not make_directory(temp) { quit(1) }
     additions(temp)
-    check(["./tests-native/hooks"])
+    check(["./bin/tachyon","run","tests-native/laws.ty","--production","--",root,f"{temp}/laws"])
+    check(["./bin/tachyon","run","tests-native/hooks.ty","--production","--",f"{temp}/hooks"])
     check(["./bin/tachyon","run","tests-native/targets.ty","--production","--",f"{temp}/targets"])
-    check(["./tools/test-incremental", "./bin/tachyon"])
-    if not mac { check(["./tools/test-x86"]) }
-    check(["./tests-native/run"])
+    let runner = f"{temp}/gates"
+    check(["./bin/tachyon","tests-native/gates","--production","-o",runner])
+    check([runner,"incremental",root,f"{temp}/incremental"])
+    if not mac { check([runner,"x86",root,f"{temp}/x86"]) }
+    check([runner,"run",root,f"{temp}/run"])
     if mac { print("Apple signature checks passed for the compiler, examples and linker samples.") }
     for group in ["owners", "backend", "differential", "files", "dev"] {
-        check([f"./tests-native/{group}"])
+        check([runner,group,root,f"{temp}/{group}"])
     }
     for mode in ["--dev", "--production"] {
         check(["./bin/tachyon", "test", "tools/dev-tools.ty", mode])
         check(["./bin/tachyon", "run", "tests-native/process.ty", mode])
     }
-    check(["./tests-native/hosts"])
-    check(["./examples/mobile/check"])
+    check(["./bin/tachyon","hosts"])
+    check(["./bin/tachyon","mobile","check"])
     for group in ["bootstrap","actor_isolation","cache","profile","security","budgets","loans","receipts","buffers","projects","inference","collections","orders","stability"] {
         check(["./bin/tachyon","run",f"tests-native/{group}.ty","--production","--",f"{temp}/{group}"])
     }
-    check(["/bin/rm","-rf",temp])
+
     for mode in ["--dev", "--production"] {
         check(["./bin/tachyon", "test", "tools/evidence.ty", mode])
     }
-    check(["./tools/upgrade-check", "."])
-    check(["./experimental/tasks/test"])
+    check(["./bin/tachyon","upgrade-check","."])
+    let tasks = ["./bin/tachyon","run","experimental/tasks/host","--production","--",root]
+    check(tasks.push("test"))
     for mode in ["--dev", "--production"] {
         check(["./bin/tachyon", "test", "experimental/actors", mode])
     }
     check(["./bin/tachyon", "run", "experimental/actors", "--production", "--", "compact"])
-    check(["./tests-native/soak-mac"])
-    check(["./tests-native/soak"])
+    check(tasks.push("test-mac"))
+    check(tasks.push("verify-soak"))
     print("Actor and worker integration passed.")
-    check(["./experimental/data/test"])
-    check(["./experimental/proofs/test"])
+    check(["./bin/tachyon","data","test"])
+    check(["./bin/tachyon","proof-test"])
     for mode in ["--dev", "--production"] {
         check(["./bin/tachyon", "test", "experimental/proofs/self", mode])
         check(["./bin/tachyon", "run", "experimental/proofs/self", mode, "--", "compiler"])
     }
-    for group in ["distributed", "training", "live", "accelerators"] {
-        check([f"./experimental/{group}/test"])
+    for group in ["distributed","training","accelerators"] {
+        check(["./bin/tachyon",group,"test"])
     }
-    check(["./tests-native/package"])
+    check(tasks.push("test-live"))
+    check(["./bin/tachyon","run","tests-native/package.ty","--production","--",f"{temp}/package"])
+    check(["/bin/rm","-rf",temp])
     quit(0)
 }

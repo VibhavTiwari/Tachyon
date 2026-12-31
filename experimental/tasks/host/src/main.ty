@@ -1,0 +1,45 @@
+module main
+from manager import manager
+from manager import test_manager
+from testsoak import test_soak
+from soak import stress
+from soak import launch
+from soak import soak
+from cluster import partial
+from cluster import test_live
+from wire import number
+from live import images
+from live import console
+from testpool import test_pool
+from testpool import exercise
+from wire import root
+from wire import optional
+from pool import drive
+fn execute(w: String) -> Result[Int,String] {
+    let cmd = arg(1)?
+    if cmd == "tasks" { return drive(w,arg(2)?,arg(3)?,optional(4,"--dev")) }
+    if cmd == "test-mac" { return test_manager(w) }
+    if cmd == "soak-mac" { return manager(w,arg(2)?) }
+    if cmd == "soak" { return launch(w) }
+    if cmd == "stress" { return stress(w) }
+    if cmd == "wrong-counter" { return soak(w,"1",arg(2)?,true) }
+    if cmd == "test-live" { return test_live(w) }
+    if cmd == "partial" { return partial(arg(2)?) }
+    if cmd == "node" { let dir = arg(2)?; let role = arg(3)?; return console(dir,f"{dir}/node-{role}",number(role)?) }
+    if cmd == "live" { images(w,optional(3,"--dev"),false)?; return console(w,arg(2)?,-1) }
+    if cmd == "test" { test_pool(w)?; return soak(w,"1",f"{w}/smoke.status",false) }
+    if cmd == "verify-soak" { return test_soak(w) }
+    if cmd == "test-pool" { return exercise(arg(2)?) }
+    Err("Unknown host command.")
+}
+fn main() {
+    workspace(6291456)
+    let pid = process_id()
+    let stamp = monotonic_us()
+    let w = f"/tmp/tachyon-jobs-{pid}-{stamp}"
+    if not make_directory(w) { print("Cannot create private work directory."); quit(1) }
+    let outcome = execute(w)
+    for s in 1 until 32 { lane_close(s); worker_cancel(s) }
+    run_process(["/bin/rm","-rf",w])
+    match outcome { Ok(_) => quit(0), Err(e) => { print(e); quit(1) } }
+}

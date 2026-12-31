@@ -1,0 +1,123 @@
+module timeshare
+from wire import put
+from wire import line
+from wire import number
+from wire import stop
+from wire import close
+from wire import check
+from wire import build
+from wire import root
+
+// A task retains its process, stack and local values while waiting for
+// its next grant. At most 'width' tasks receive a grant at once. Each
+// still-runnable task gets one grant per round in admission order.
+fn grant(exe: String, s: Int, value: Int, budget: Int) -> Result[Int,String] {
+    if mem(10100+s) == 0 {
+        check(lane_spawn(s,[exe]) > 0,"Could not launch scheduled computation.")?
+        put(s,f"{value}\n{budget}\n")?
+    } else {
+        put(s,"+")?
+    }
+    poke(10100+s,mem(10100+s)+1)
+    Ok(0)
+}
+
+fn complete(s: Int, deadline: Int) -> Result[Int,String] {
+    let remaining = deadline-monotonic_us()
+    if remaining <= 0 { return Err("Scheduler deadline exceeded.") }
+    let text = line(s,32,1+remaining/1000)?
+    if text == "@yield" { return Ok(0) }
+    let value = number(text)?
+    close(s)
+    while true {
+        let status = worker_poll(s)
+        if status == 0 { break }
+        if status != -3 or monotonic_us() >= deadline { return Err("Worker failed or did not exit.") }
+        lane_sleep(1)
+    }
+    poke(10200+s,1)
+    poke(10300+s,value)
+    Ok(1)
+}
+
+fn schedule(exe: String, jobs: List[Int], width: Int, quantum: Int, max_rounds: Int) -> Result[List[Int],String] {
+    let start_time = monotonic_us()
+    var remaining = jobs.len()
+    var turns = 0
+    while remaining > 0 {
+        if turns >= max_rounds { return Err("Turn budget exhausted.") }
+        var cursor = 0
+        while cursor < jobs.len() {
+            let start = cursor
+            var count = 0
+            let deadline = monotonic_us()+2000000
+            while cursor < jobs.len() and count < width {
+                let s = cursor+1
+                if mem(10200+s) == 0 {
+                    check(mem(10100+s) == turns,"Out-of-order quantum.")?
+                    grant(exe,s,jobs.at(cursor),quantum)?
+                    count = count+1
+                }
+                cursor = cursor+1
+            }
+            for i in start until cursor {
+                let s = i+1
+                if mem(10200+s) == 0 { remaining = remaining-complete(s,deadline)? }
+            }
+        }
+        if turns == 0 { poke(10097,monotonic_us()-start_time) }
+        turns = turns+1
+    }
+    var replies: List[Int] = []
+    for i in 1 to jobs.len() { replies = replies.push(mem(10300+i)) }
+    Ok(replies)
+}
+
+pub fn timeshare(exe: String, jobs: List[Int], width: Int, quantum: Int, max_rounds: Int) -> Result[List[Int],String] {
+    if jobs.len() == 0 or jobs.len() > 16 or width < 1 or width > jobs.len() or quantum <= 0 or max_rounds <= 0 {
+        return Err("Use 1 to 16 jobs, a valid worker count and positive budgets.")
+    }
+    for s in 1 to jobs.len() {
+        if worker_poll(s) != -1 { return Err("Worker slot is busy.") }
+        poke(10100+s,0)
+        poke(10200+s,0)
+    }
+    let outcome = schedule(exe,jobs,width,quantum,max_rounds)
+    for s in 1 to jobs.len() { if mem(10200+s) == 0 { stop(s) } }
+    outcome
+}
+
+pub fn preemption(w: String, mode: String) -> Result[Int,String] {
+    let dir = root()
+    let exe = f"{w}/compute"
+    build(w,"compute",f"{dir}/experimental/tasks/fixtures/compute.ty",mode)?
+    let jobs = [524288,1,-524288,2,524288,3,-524288,4]
+    for width in [1,2,4] {
+        let start = monotonic_us()
+        let results = timeshare(exe,jobs,width,4096,132)?
+        let elapsed = monotonic_us()-start
+        let first = mem(10097)
+        check(first > 0 and elapsed >= first,"Invalid scheduler timestamps.")?
+        let rate = 8000000/elapsed
+        print(f"Width {width}, first round {first} us, all eight jobs {elapsed} us, {rate} jobs per second.")
+        for i in 0 until 8 {
+            let n = jobs.at(i)
+            let expected = if n < 0 {-n} else {n}
+            check(results.at(i) == expected,"Wrong result after resumption.")?
+            check(mem(10101+i) == (if i%2 == 0 {129} else {1}),"Short jobs waited or long jobs skipped turns.")?
+        }
+        match timeshare(exe,[-1,1,2,3],width,1024,16) {
+            Ok(_) => { return Err("An unbounded job escaped the scheduler budget.") }
+            Err(reason) => { check(reason == "Turn budget exhausted.","Wrong scheduler rejection.")? }
+        }
+        check(worker_poll(1) == -1 and mem(10101) == 16,"Unbounded worker survived cancellation.")?
+        for i in 2 to 4 { check(mem(10100+i) == 1 and mem(10300+i) == i-1,"Short job starved.")? }
+    }
+    check(lane_spawn(1,[exe]) > 0,"Cannot start disconnect test.")?
+    put(1,"-1\n1024\n")?
+    check(line(1,32,1000)? == "@yield","Unbounded worker did not yield.")?
+    close(1)
+    check(worker_join(1) == 125,"Orphan after scheduler disconnect.")?
+    print(f"Compiler checkpoints {mode}, widths 1/2/4, four long jobs each resumed 128 times. Short jobs completed in turn one.")
+    Ok(0)
+}

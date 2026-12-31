@@ -1,0 +1,235 @@
+module proof
+from io import home
+from io import tool
+from io import base
+from io import emit
+from io import ok
+from io import limit
+from io import fill
+from io import snapshot
+from io import contents
+from io import same
+from io import digest_of
+from io import record
+from io import timed
+from io import expect
+from io import has
+from io import equal
+from io import test_host
+from io import reject
+from io import replace_all
+from io import absolute
+
+fn verify_proof(w: String, source: String, hash: String, proof: String) -> Result[Int,String] {
+    snapshot(proof,f"{w}/supplied")?
+    ok([f"{w}/kernel","check",f"{w}/source",hash,f"{w}/expected",source])?
+    if run_process(["/usr/bin/cmp","-s",f"{w}/expected",f"{w}/supplied"]) != 0 {
+        return Err("Proof and source disagree. Check for edits, assumptions or missing steps.")
+    }
+    print(f"Verified {source}")
+    Ok(0)
+}
+
+// A zero status alone never authorises publication. Replay on the original
+// snapshot and link the checked certificate only if the name is still free.
+fn publish_proof(w: String, source: String, hash: String, output: String, status: Int) -> Result[Int,String] {
+    if status == 124 or status == 137 {
+        print("arithmetic unknown\nbounds unknown\npostcondition unknown")
+        return Ok(2)
+    }
+    if status < 0 or status == 125 { return Ok(125) }
+    if status == 0 {
+        let proof = f"{w}/proof"
+        if path_kind(proof) != 1 or fill(proof,0,1)? == 0 { return Err("The solver did not finish a proof.") }
+        ok([f"{w}/kernel","check",f"{w}/source",hash,f"{w}/expected",source])?
+        if run_process(["/usr/bin/cmp","-s",proof,f"{w}/expected"]) != 0 { return Err("The generated proof did not replay.") }
+        expect(path_kind(output)==0,"Choose a new proof path.")?
+        ok(["/bin/ln",proof,output])?
+        expect(path_kind(output)==1 and same_file(proof,output),"Could not publish the proof at the selected name.")?
+    }
+    emit(contents(f"{w}/result")?,false)
+    Ok(status)
+}
+
+fn contracts(w: String, a: List[String], hash: String) -> Result[Int,String] {
+    if a.len()<5 { return Err("Use tachyon contracts SOURCE CALLER [--proof PROOF] -o OUTPUT.") }
+    let source = a.at(1)
+    let caller = a.at(2)
+    var mode = ""
+    var proof = ""
+    var output = ""
+    var i = 3
+    while i < a.len() {
+        let flag = a.at(i)
+        if flag == "--dev" or flag == "--production" {
+            if mode != "" { return Err("Choose one build mode.") }
+            mode = flag
+        } else if flag=="--proof" or flag=="-o" {
+            i = i+1
+            if i >= a.len() or a.at(i)=="" { return Err(f"Give {flag} a file.") }
+            if flag == "-o" { output = a.at(i) } else { proof = a.at(i) }
+        } else { return Err(f"Unknown option {flag}.") }
+        i = i+1
+    }
+    if output == "" { return Err("Give -o an output file.") }
+    if mode == "" { mode = "--dev" }
+    for input_path in [source,caller,proof] {
+        if input_path != "" and same_file(input_path,output) { return Err("Choose an output that preserves the input files.") }
+    }
+    snapshot(caller,f"{w}/caller")?
+    var rule = "plain"
+    if proof != "" {
+        verify_proof(w,source,hash,proof)?
+        if mode == "--production" { rule = "rewrite" }
+    }
+    ok([f"{w}/kernel","translate",f"{w}/source",f"{w}/caller",source,caller,rule,f"{w}/main.ty"])?
+    ok([tool(),f"{w}/main.ty",mode,"-o",output])
+}
+
+fn proof_test(w: String,kernel: String) -> Result[Int,String] {
+    let d = base("proofs")
+    let exe = test_host(w)?
+    let cmd = [exe,home(),"proofs"]
+    let theorem = cmd.push("theorem")
+    let prove = cmd.push("prove")
+    let check = cmd.push("proof-check")
+    let build = cmd.push("contracts")
+    let prefix = f"{d}/prefix.tyc"
+    let caller = f"{d}/call.ty"
+    let reference = contents(prefix)?
+    let valid = f"{w}/valid"
+    let bad = f"{w}/bad"
+    let unpublished = f"{w}/unpublished"
+    let app = f"{w}/app"
+    for mode in ["--dev","--production"] { ok([tool(),"test",kernel,mode])? }
+    let zero = f"{d}/zero-left.proof"
+    let statement = "0 + n = n"
+    ok(theorem.push(statement).push(zero))?
+    ok(theorem.push("(x + y) + z = x + (y + z)").push(f"{d}/associative.proof"))?
+    ok(theorem.push("(A -> B) -> (B -> C) -> A -> C").push(f"{d}/compose.proof"))?
+    reject(w,theorem.push("0 + n = 0").push(zero),"-")?
+    write_scratch(bad,replace_all(contents(zero)?,"\nsucc\n","\nsymm\n"))?
+    reject(w,theorem.push(statement).push(bad),"-")?
+    write_scratch(bad,"assume A\nhyp A\n")?
+    reject(w,theorem.push("A").push(bad),"-")?
+    for i in 0 until 8193 { setbyte(i,0) }
+    for i in 0 until 6 { setbyte(i,textbyte("refl 0",i)) }
+    setbyte(7,10)
+    write_scratch_block(bad,0,8)?
+    reject(w,theorem.push("0 = 0").push(bad),"-")?
+    write_scratch_block(bad,0,8193)?
+    reject(w,theorem.push("A").push(bad),"-")?
+    ok(prove.push(prefix).push(valid))?
+    same(valid,f"{d}/prefix.proof")?
+    ok(check.push(prefix).push(valid))?
+    let cert = contents(valid)?
+    for tampered in [replace_all(cert,"arithmetic 0 9","arithmetic 1 9"),replace_all(cert,"bounds 0 0 0\n",""),replace_all(cert,"add-zero","unchanged"),concat(cert,"assume no-overflow\n"),text_slice(cert,0,70)] {
+        write_scratch(bad,tampered)?
+        reject(w,check.push(prefix).push(bad),"-")?
+    }
+    equal(record(w,prove.push(prefix).push(unpublished).push("0"),"-",2)?,"arithmetic unknown\nbounds unknown\npostcondition unknown\n")?
+    snapshot(prefix,f"{w}/source")?
+    let hash = digest_of(w,prefix)?
+    ok([tool(),kernel,"--production","-o",f"{w}/kernel"])?
+    expect(publish_proof(w,prefix,hash,unpublished,125)?==125,"Timer error was lost.")?
+    for problem in ["did not finish","did not replay"] {
+        match publish_proof(w,prefix,hash,unpublished,0) {
+            Ok(_) => { return Err("Published incomplete proof.") }
+            Err(reason) => { expect(has(reason,problem),reason)? }
+        }
+        write_scratch(f"{w}/proof","partial\n")?
+    }
+    write_scratch(f"{w}/proof",cert)?
+    expect(publish_proof(w,prefix,hash,unpublished,124)?==2 and path_kind(unpublished)==0,"Published expired proof.")?
+    let max = "9223372036854775807"
+    let edge = replace_all(reference,">= 0",concat(">= ",max))
+    let tail = replace_all(replace_all(reference,"slice(0","slice(1"),">= 0",">= 1")
+    let plus = replace_all(replace_all(reference,"n + 0","n + 1"),"<= xs","< xs")
+    for fixture in ["edge","tail","plus"] {
+        let path = f"{w}/{fixture}.tyc"
+        let proof = f"{w}/{fixture}.proof"
+        if fixture=="edge" { write_scratch(path,replace_all(replace_all(edge,"n + 0",concat("n - ",max)),"== n",concat("== n - ",max)))? }
+        if fixture=="tail" { write_scratch(path,replace_all(tail,"== n","== n - 1"))? }
+        if fixture=="plus" { write_scratch(path,replace_all(plus,"== n","== n + 1"))? }
+        ok(prove.push(path).push(proof))?
+        ok(check.push(path).push(proof))?
+    }
+    for invalid in [replace_all(edge,"<= xs","< xs"),replace_all(reference,"n + 0","n + 9223372036854775808")] {
+        write_scratch(bad,invalid)?
+        reject(w,prove.push(bad).push(unpublished),"-")?
+    }
+    let forged = f"{w}/forged"
+    write_scratch(bad,replace_all(reference,"== n","== n + 1"))?
+    write_scratch(forged,replace_all(cert,hash,digest_of(w,bad)?))?
+    reject(w,check.push(bad).push(forged),"-")?
+    reject(w,build.push(bad).push(caller).push("--proof").push(forged).push("--production").push("-o").push(app),"-")?
+    expect(path_kind(app)==0,"Published forged application.")?
+    write_scratch(bad,"before\n")?
+    ok(["/bin/ln","-s",bad,f"{w}/link"])?
+    for existing in [bad,f"{w}/link"] { reject(w,prove.push(prefix).push(existing),"-")? }
+    equal(contents(bad)?,"before\n")?
+    write_scratch(f"{w}/overflow.tyc",replace_all(reference,"n + 0","n + 1"))?
+    write_scratch(f"{w}/unsafe.tyc",replace_all(reference,"n + 0","n - 1"))?
+    write_scratch(f"{w}/false.tyc",replace_all(reference,"== n","== n - 1"))?
+    let reasons = ["arithmetic refuted","bounds refuted (n=0 length=0)","postcondition refuted"]
+    let names = ["overflow","unsafe","false"]
+    for i in 0 until 3 {
+        let output = reject(w,prove.push(f"{w}/{names.at(i)}.tyc").push(unpublished),"-")?
+        expect(has(output,reasons.at(i)),output)?
+    }
+    write_scratch(bad,replace_all(reference,"n + 0","n"))?
+    reject(w,check.push(bad).push(valid),"-")?
+    reject(w,build.push(bad).push(caller).push("--proof").push(valid).push("-o").push(app),"-")?
+    expect(path_kind(app)==0,"Published stale application.")?
+    write_scratch(f"{w}/effect.tyc",replace_all(reference,"xs.slice(0, n + 0)","print(n)"))?
+    reject(w,prove.push(f"{w}/effect.tyc").push(unpublished),"-")?
+    expect(has(contents(f"{w}/err")?,"effect.tyc:4"),"Missing source location.")?
+    write_scratch(f"{w}/pre.ty",replace_all(contents(caller)?,", 2)",", 4)"))?
+    write_scratch(f"{w}/empty.ty",replace_all(contents(caller)?,", 2)",", 0)"))?
+    for mode in ["--dev","--production"] {
+        let regular = build.push(prefix).push(caller).push(mode)
+        let log = record(w,regular.push("--proof").push(valid).push("-o").push(app),"-",0)?
+        if mode=="--production" { expect(has(log,"Applied checked"),"Missing rewrite.")? }
+        equal(record(w,[app],"-",0)?,"2\n11\n22\n")?
+        ok(regular.push("-o").push(app))?
+        equal(record(w,[app],"-",0)?,"2\n11\n22\n")?
+        ok(build.push(prefix).push(f"{w}/pre.ty").push(mode).push("--proof").push(valid).push("-o").push(app))?
+        expect(has(reject(w,[app],"-")?,"pre.ty:2: prefix requires"),"Missing precondition.")?
+        ok(build.push(f"{w}/false.tyc").push(caller).push(mode).push("-o").push(app))?
+        expect(has(reject(w,[app],"-")?,"false.tyc:4: prefix returned"),"Missing postcondition.")?
+        ok(build.push(f"{w}/unsafe.tyc").push(f"{w}/empty.ty").push(mode).push("-o").push(app))?
+        reject(w,[app],"-")?
+        expect(has(contents(f"{w}/err")?,"out of bounds"),"Missing bounds error.")?
+        ok(build.push(f"{w}/plus.tyc").push(caller).push(mode).push("--proof").push(f"{w}/plus.proof").push("-o").push(app))?
+        equal(record(w,[app],"-",0)?,"3\n11\n22\n33\n")?
+    }
+    print("Contract guards, proof replay, counterexamples and the checked rewrite passed.")
+    Ok(0)
+}
+
+pub fn proofs(w: String, a: List[String]) -> Result[Int,String] {
+    let command = a.first()
+    let kernel = concat(base("proofs"),"/kernel")
+    if command=="test" and a.len()==1 { return proof_test(w,kernel) }
+    if a.len()<3 { return Err("Supply a source or claim and proof.") }
+    let source = a.at(1)
+    let argument = a.at(2)
+    let checker = f"{w}/kernel"
+    ok([tool(),kernel,"--production","-o",checker])?
+    if command=="theorem" and a.len()==3 {
+        snapshot(argument,f"{w}/theorem")?
+        return ok([checker,"theorem",source,f"{w}/theorem"])
+    }
+    snapshot(source,f"{w}/source")?
+    let hash = digest_of(w,f"{w}/source")?
+    if command=="proof-check" and a.len()==3 { return verify_proof(w,source,hash,argument) }
+    if command=="contracts" { return contracts(w,a,hash) }
+    if command!="prove" or a.len()>4 { return Err("Use tachyon prove SOURCE NEW_PROOF [TIMEOUT_MS].") }
+    let ms = limit(a.get_or(3,"1000"),999999)?
+    let output = absolute(argument)?
+    expect(path_kind(output)==0,"Choose a new proof path.")?
+    let deadline = monotonic_us()+ms*1000
+    let request = [checker,"prove",f"{w}/source",hash,f"{w}/proof",source]
+    let status = if ms==0 { 124 } else { timed(request,"-",f"{w}/result",deadline) }
+    publish_proof(w,source,hash,output,status)
+}

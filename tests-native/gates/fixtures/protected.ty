@@ -1,0 +1,10 @@
+fn report() -> Result[Int, String] {
+    let input_file = open_file(arg(0)?)?
+    write_file(arg(1)?, "report", input_file)
+}
+fn main() {
+    match report() {
+        Ok(n) => print(n)
+        Err(e) => print(e)
+    }
+}

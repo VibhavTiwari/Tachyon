@@ -1,0 +1,259 @@
+module indices
+
+// A coefficient at 9*i+j represents k^i * m^j. Coefficients and exponents
+// are bounded only in the verifier. The two vector lengths range over all
+// natural numbers. Never truncate a polynomial that exceeds the budget.
+fn monomial(at: Int, value: Int) -> List[Int] {
+    var p: List[Int] = []
+    for i in 0 until 81 { p = p.push(if i == at { value } else { 0 }) }
+    p
+}
+
+fn plus(a: List[Int], b: List[Int]) -> Result[List[Int],String] {
+    var result = a
+    for i in 0 until 81 {
+        if b.at(i) == 0 { continue }
+        let c = a.at(i) + b.at(i)
+        if c > 1000000000 { return Err("Unresolved. Coefficient exceeds one billion.") }
+        result = result.update(i, c)
+    }
+    Ok(result)
+}
+
+fn times(a: List[Int], b: List[Int]) -> Result[List[Int],String] {
+    var result = monomial(0, 0)
+    for i in 0 until 81 {
+        if a.at(i) == 0 { continue }
+        for j in 0 until 81 {
+            if b.at(j) == 0 { continue }
+            // Check both exponents before calculating the flat index.
+            // Otherwise m^9 aliases k^1.
+            if i/9+j/9 > 8 or i%9+j%9 > 8 { return Err("Unresolved. Degree exceeds eight in one variable.") }
+            let c = result.at(i+j) + a.at(i)*b.at(j)
+            if c > 1000000000 { return Err("Unresolved. Coefficient exceeds one billion.") }
+            result = result.update(i+j, c)
+        }
+    }
+    Ok(result)
+}
+
+// Parse +, *, parentheses and decimal natural numbers. The caller supplies
+// the interpretation of n for the empty, predecessor and successor cases.
+fn polynomial(expr: String, n: List[Int], depth: Int) -> Result[List[Int],String] {
+    let size = textlen(expr)
+    let bad = "Use n, m, natural numbers, +, * and balanced parentheses."
+    if size == 0 { return Err(bad) }
+    if size > 96 or depth > 32 { return Err("Unresolved. Shorten the length expression.") }
+    if expr == "n" { return Ok(n) }
+    if expr == "m" { return Ok(monomial(1, 1)) }
+    var split = -1
+    var level = 0
+    var enclosed = textbyte(expr, 0) == 40
+    for i in 0 until size {
+        let c = textbyte(expr, i)
+        if c == 40 { level = level+1 }
+        else if c == 41 {
+            level = level-1
+            if level < 0 { return Err(bad) }
+        } else if level == 0 and (c == 43 or (c == 42 and split < 0)) {
+            split = i
+        }
+        if level == 0 and i+1 < size { enclosed = false }
+    }
+    if level != 0 { return Err(bad) }
+    if enclosed { return polynomial(text_slice(expr, 1, size-1), n, depth+1) }
+    if split >= 0 {
+        let left = polynomial(text_slice(expr, 0, split), n, depth+1)?
+        let right = polynomial(text_slice(expr, split+1, size), n, depth+1)?
+        if textbyte(expr, split) == 43 { return plus(left, right) }
+        return times(left, right)
+    }
+    if size > 1 and textbyte(expr, 0) == 48 { return Err(bad) }
+    var value = 0
+    for i in 0 until size {
+        let c = textbyte(expr, i)
+        if c < 48 or c > 57 { return Err(bad) }
+        value = value*10 + c-48
+        if value > 1000000000 { return Err("Unresolved. Coefficient exceeds one billion.") }
+    }
+    Ok(monomial(0, value))
+}
+
+fn branch(element: String, code: String, base: Bool, goal: List[Int], previous: List[Int]) -> Result[Int,String] {
+    if textlen(code) == 0 or textlen(code) > 128 { return Err("Use a vector branch of 1 to 128 bytes.") }
+    let one = monomial(0, 1)
+    let k = monomial(9, 1)
+    let m = monomial(1, 1)
+    var length = monomial(0, 0)
+    for op in code.split(" ") {
+        if op == "empty" { continue }
+        if op == "zero" or op == "true" {
+            if (op == "zero") != (element == "Int") { return Err("Wrong vector element type.") }
+            length = plus(length, one)?
+        } else if op == "other" { length = plus(length, m)? }
+        else if op == "repeat-other" { length = times(length, m)? }
+        else if op == "drop" {
+            // All coefficients are nonnegative. A zero constant means
+            // the result is empty when k=m=0, even after earlier appends.
+            if length.first() == 0 { return Err("Cannot drop from an empty vector at k=m=0.") }
+            length = length.update(0, length.first()-1)
+        } else if base { return Err("No head, tail or recursive call exists in the empty branch.") }
+        else if op == "head" { length = plus(length, one)? }
+        else if op == "tail" { length = plus(length, k)? }
+        else if op == "repeat-tail" { length = times(length, k)? }
+        else if op == "recur-tail" {
+            // The recursive call consumes exactly the tail, retaining
+            // the same second argument. Its first length decreases by one.
+            length = plus(length, previous)?
+        } else if op == "recur-self" { return Err("Recursion must strictly decrease.") }
+        else { return Err(f"Unknown vector constructor '{op}'.") }
+    }
+    for i in 0 until 81 {
+        if length.at(i) != goal.at(i) {
+            let name = if base { "empty" } else { "nonempty" }
+            return Err(f"Length mismatch in the {name} branch at k^{i/9} * m^{i%9}. Expected coefficient {goal.at(i)}, received {length.at(i)}.")
+        }
+    }
+    Ok(0)
+}
+
+pub fn indexed(element: String, expression: String, base: String, step: String) -> Result[String,String] {
+    if element != "Int" and element != "Bool" { return Err("Use Int or Bool elements.") }
+    let empty = polynomial(expression, monomial(0, 0), 0)?
+    let k = monomial(9, 1)
+    let previous = polynomial(expression, k, 0)?
+    let next = polynomial(expression, k.update(0, 1), 0)?
+    branch(element, base, true, empty, previous)?
+    branch(element, step, false, next, previous)?
+    Ok(f"Verified Vec[{element}, n] and Vec[{element}, m] to Vec[{element}, {expression}] for all natural n and m. Structural recursion terminates.")
+}
+
+// Evaluate suffixes bottom up after the symbolic check. Repeated recursive
+// references share the previous result. The demo bounds concrete memory
+// and work separately from the mathematical statement.
+fn execute[T](base: String, step: String, xs: List[T], ys: List[T], atom: T) -> Result[List[T],String] {
+    if xs.len() > 64 or ys.len() > 64 { return Err("Use at most 64 elements per input.") }
+    var previous: List[T] = []
+    var work = 0
+    for n in 0 to xs.len() {
+        let start = xs.len()-n
+        let code = if n == 0 { base } else { step }
+        var result: List[T] = []
+        for op in code.split(" ") {
+            if op == "empty" { continue }
+            if op == "drop" { result = result.pop(); continue }
+            var part: List[T] = []
+            var times = 1
+            if op == "head" { part = part.push(xs.at(start)) }
+            else if op == "tail" { for j in start+1 until xs.len() { part = part.push(xs.at(j)) } }
+            else if op == "other" { part = ys }
+            else if op == "recur-tail" { part = previous }
+            else if op == "zero" or op == "true" { part = part.push(atom) }
+            else if op == "repeat-tail" or op == "repeat-other" {
+                times = if op == "repeat-tail" { n-1 } else { ys.len() }
+                part = result
+                result = []
+            } else { return Err("Unknown vector constructor.") }
+            work = work + part.len()*times
+            if work > 262144 or result.len()+part.len()*times > 4096 {
+                return Err("Concrete vector example exceeds its work or storage budget.")
+            }
+            for i in 0 until times {
+                for x in part { result = result.push(x) }
+            }
+        }
+        previous = result
+    }
+    Ok(previous)
+}
+
+pub fn integers(expr: String, base: String, step: String, xs: List[Int], ys: List[Int]) -> Result[List[Int],String] {
+    indexed("Int", expr, base, step)?
+    execute[Int](base, step, xs, ys, 0)
+}
+
+pub fn booleans(expr: String, base: String, step: String, xs: List[Bool], ys: List[Bool]) -> Result[List[Bool],String] {
+    indexed("Bool", expr, base, step)?
+    execute[Bool](base, step, xs, ys, true)
+}
+
+test "two vector indices, polynomial equality and concrete structural recursion" {
+    for n in 0 to 9 {
+        var xs: List[Int] = []
+        for i in 0 until n { xs = xs.push(i+1) }
+        for m in 0 to 6 {
+            var ys: List[Int] = []
+            for j in 0 until m { ys = ys.push(10+j) }
+            match integers("n*m", "empty", "recur-tail other", xs, ys) {
+                Ok(items) => {
+                    assert items.len() == n*m
+                    for i in 0 until items.len() { assert items.at(i) == 10+i%m }
+                }
+                Err(e) => { print(e); assert false }
+            }
+            match integers("n*n", "empty", "recur-tail tail tail head", xs, ys) {
+                Ok(items) => { assert items.len() == n*n }
+                Err(e) => { print(e); assert false }
+            }
+            match integers("(n+1)*(m+1)", "other zero", "recur-tail other head", xs, ys) {
+                Ok(items) => {
+                    assert items.len() == (n+1)*(m+1)
+                    if n > 0 { assert items.last() == 1 }
+                }
+                Err(e) => { print(e); assert false }
+            }
+        }
+    }
+    match booleans("n*m+1", "true", "head tail repeat-other true", [true, false], [false, false]) {
+        Ok(v) => { assert v.len() == 5 and v.first() and not v.at(1) and v.at(2) and not v.at(3) and v.last() }
+        Err(e) => { print(e); assert false }
+    }
+}
+
+test "reject accidental equality at small lengths, invalid descent, wrong sorts and excessive indices" {
+    for triple in [["n*m","empty","recur-tail head"], ["n*n","empty","recur-tail head"],
+        ["n","empty","recur-self"], ["m","other","other drop zero"], ["n","recur-tail","tail head"],
+        ["n","empty","tail true"], ["0","empty","other repeat-tail"], ["n*m","empty","tail repeat-other"],
+        ["0","empty","head drop drop"], ["n","empty","tail recur-other"], ["n+n","empty","head tail"],
+        ["n","empty","tail head repeat-tail"], ["n","empty","recur-tail head head"]] {
+        match indexed("Int", triple.first(), triple.at(1), triple.last()) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+    for expr in ["", "n+", "m-1", "(n)(m)", "n()", "n+n)", "n**m", "n m", "foo", "01", "m^2",
+        "1000000001", "1000000000*1000000000", "m*m*m*m*m*m*m*m*m", "n*n*n*n*n*n*n*n*n"] {
+        match polynomial(expr, monomial(9,1), 0) {
+            Ok(_) => { print(expr); assert false }
+            Err(_) => { assert true }
+        }
+    }
+    match integers("n*n*n", "empty", "tail head repeat-tail", [1], [1]) {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+}
+
+test "proof and concrete resource bounds are independent" {
+    let expr = "m*m*m*m*m"
+    let code = "other repeat-other repeat-other repeat-other repeat-other"
+    match indexed("Int", expr, code, code) {
+        Ok(_) => { assert true }
+        Err(_) => { assert false }
+    }
+    let empty: List[Int] = []
+    match integers(expr, code, code, empty, [1,2,3,4,5,6,7,8]) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e == "Concrete vector example exceeds its work or storage budget." }
+    }
+    var too_many: List[Int] = []
+    for i in 0 to 64 { too_many = too_many.push(i) }
+    match integers("n", "empty", "tail head", too_many, empty) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e == "Use at most 64 elements per input." }
+    }
+    match booleans("n+m", "other true drop", "recur-tail head", [true,false], [true]) {
+        Ok(v) => { assert v.len() == 3 and v.first() and not v.at(1) and v.last() }
+        Err(_) => { assert false }
+    }
+}

@@ -14,17 +14,25 @@ This program prints `110`. A dot passes the value on its left as the first argum
 
 ## Run the example
 
-Run these commands in a terminal with Git installed.
+Clone a trusted revision and enter its directory.
 
-```sh
+```text
 git clone https://github.com/VibhavTiwari/Tachyon.git
 cd Tachyon
-./bin/tachyon run examples/chains.ty
 ```
 
-The first build runs the [compiler included in the repository](bootstrap/README.md) to build the compiler from source. The launcher caches it in `build/tachyon`. Subsequent builds and tests work offline.
+Run the command for your computer once.
 
-For a [direct build](bootstrap/README.md#native-driver) from the repository root, use `./bootstrap/native-linux-x86_64 --verify` on x86-64 Linux or `./bootstrap/native-macos-arm64 --verify` on Apple Silicon. The same driver can run a source file or test a project with no external packages.
+| Computer | Bootstrap command |
+| --- | --- |
+| Apple Silicon Mac | `./bootstrap/native-macos-arm64 --verify` |
+| x86-64 Linux | `./bootstrap/native-linux-x86_64 --verify` |
+
+The [bootstrap driver](bootstrap/README.md) checks the compiler seed, builds the compiler from source and compares two successive builds. It installs the compiler in `build/tachyon` and the command line in `bin/tachyon`. Both stay inside the checkout.
+
+```text
+./bin/tachyon run examples/chains.ty
+```
 
 ## Check host access
 
@@ -111,7 +119,7 @@ The [syntax guide](docs/syntax.md) pairs each program with its expected output.
 
 Try [JSON field selection](docs/json.md), [worker deadlines and recovery](docs/actors.md) or [training with checkpoint replay](docs/numerics.md).
 
-Run [actor batches](docs/actors.md) across four processes, check [Vulcan's integer rules](docs/proofs.md) or try [a small CPU model](docs/data.md). The separate [task pool](docs/tasks.md) uses a Perl adapter.
+Run [actor batches](docs/actors.md) across four processes, check [Vulcan's integer rules](docs/proofs.md) or try [a small CPU model](docs/data.md). The separate [task pool](docs/tasks.md) uses a Tachyon coordinator with bounded local connections.
 
 ```sh
 ./bin/tachyon run experimental/actors --production -- parallel
@@ -120,15 +128,15 @@ Run [actor batches](docs/actors.md) across four processes, check [Vulcan's integ
 ./bin/tachyon run experimental/data -- group experimental/data/countries.csv <experimental/data/transactions.csv
 ```
 
-The [experimental guide](docs/syntax.md#experimental-contracts-and-services) also covers checked slice contracts, live upgrades, columnar data, transformer training and accelerator experiments. The live counter, recovery and serving adapters still use Perl. Accelerator tests currently exercise the CPU implementation.
+The [experimental guide](docs/syntax.md#experimental-contracts-and-services) also covers checked slice contracts, live upgrades, columnar data, transformer training and accelerator experiments. Accelerator tests currently exercise the CPU implementation.
 
 ## Development
 
 The [implementation audit](docs/audit.md) records what passed, where timings changed and which platform and safety claims still need evidence.
 
-Run `./bin/tachyon test` to rebuild the compiler and run the [local tests](tests-native/README.md). On an Apple Silicon Mac, run `./tools/setup-mac` once per clone to test commits automatically before pushing.
+Run `./bin/tachyon test` to rebuild the compiler and run the [local tests](tests-native/README.md). On an Apple Silicon Mac, run `./bin/tachyon setup` once per clone to test commits automatically before pushing.
 
-The push hook includes a one-minute reliability check. To run the [local counter test](docs/tasks.md#check-reliability-on-your-mac) indefinitely on a Mac, use `./tools/soak-mac start`. Use `./tools/soak-mac status` to inspect it and `./tools/soak-mac stop` to turn it off, including at login.
+The push hook includes a one-minute reliability check. To run the [local counter test](docs/tasks.md#check-reliability-on-your-mac) indefinitely on a Mac, use `./bin/tachyon soak-mac start`. Use `./bin/tachyon soak-mac status` to inspect it and `./bin/tachyon soak-mac stop` to turn it off, including at login.
 
 See the [compiler overview](docs/compiler.md) for the build process, platform support and current limits. [Language proposals](docs/proposals.md) are separate from the supported syntax.
 

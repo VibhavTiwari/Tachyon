@@ -78,6 +78,6 @@ fn linux_service(op) {
     else if op == 197 or op == 451 {222} else if op == 73 {215}
     else if op == 5 {56} else if op == 6 {57} else if op == 10 {35}
     else if op == 20 {172} else if op == 95 {82} else if op == 128 {276}
-    else if op == 339 {80} else if op == 340 {79}
+    else if op == 459 {17} else if op == 339 {80} else if op == 340 {79}
     else {fail("Unknown Linux system call.")}
 }

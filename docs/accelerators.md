@@ -3,8 +3,8 @@
 The [request reader](../experimental/accelerators/request.ty) and [CPU implementation](../experimental/accelerators/cpu.ty) are compiled Tachyon. There is no bundled GPU provider. The old experimental WebGPU driver is no longer shipped. Device execution is blocked until a native implementation can validate device identity, upload data, dispatch a kernel and check the results on real hardware.
 
 ```sh
-./experimental/accelerators/test
-./experimental/accelerators/run cpu check
+./bin/tachyon accelerators test
+./bin/tachyon accelerators run cpu check
 ```
 
 The tests cover both binary modes, malformed requests, error limits and CPU fallback. The `--metal` and `--nvidia` acceptance commands currently exit with an error. A device acceptance check never permits fallback.
@@ -13,7 +13,7 @@ The tests cover both binary modes, malformed requests, error limits and CPU fall
 
 ```sh
 printf '%s\n' '{"rows":2,"inner":3,"cols":2,"a":[1,2,3,4,5,6],"b":[1,2,3,4,5,6]}' |
-    ./experimental/accelerators/run cpu matmul
+    ./bin/tachyon accelerators run cpu matmul
 ```
 
 The result contains `"shape":[2,2]` and `"values":[22,28,49,64]`. Flat arrays use row-major order. The matrices have dimensions `rows × inner` and `inner × cols`. For `relu` or `transpose`, supply only `rows`, `inner` and `a`. All dimensions must be integers from 1 through 64. Cells must be finite numbers between −1,000 and 1,000 with at most three decimal places. Requests are limited to 128 KiB.
@@ -22,14 +22,14 @@ All operations currently run on the CPU. The following command permits that fall
 
 ```sh
 printf '%s\n' '{"rows":2,"inner":2,"a":[1,2,3,4]}' |
-    ./experimental/accelerators/run nvidia transpose --allow-cpu
+    ./bin/tachyon accelerators run nvidia transpose --allow-cpu
 ```
 
 Without the flag the same request fails. The target absolute error limit for a future backend is `0.00001 + 0.00001 × abs(reference)` per output cell. A device error after dispatch must stop the operation.
 
 ## Mixed precision
 
-Run `./experimental/accelerators/run cpu train`. It uses the same 121 examples, seed 42, six weights, split, sample order, ten epochs and learning rate as the [original network](../experimental/data/src/dense.ty). A single work item preserves online gradient descent order. This is a correctness experiment. It does not measure parallel training throughput.
+Run `./bin/tachyon accelerators run cpu train`. It uses the same 121 examples, seed 42, six weights, split, sample order, ten epochs and learning rate as the [original network](../experimental/data/src/dense.ty). A single work item preserves online gradient descent order. This is a correctness experiment. It does not measure parallel training throughput.
 
 The mixed path rounds the active weights, inputs, hidden activations and scaled gradients to Float16 and retains Float32 master weights. An oversized gradient halves the scale before any weight changes. It retries the same example. Failure at scale one stops training. The controls compare every epoch with a second run starting at the recovered scale. A valid run requires 960 updates and at least one overflow retry. On this fixture the final held-out mean squared error must fall below 0.001 and beat the constant baseline. The prediction for inputs 2 and 3 must be within 0.02 of the saved Float64 model.
 

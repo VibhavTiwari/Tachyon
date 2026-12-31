@@ -1,14 +1,14 @@
 # Experimental tasks and actors
 
-Use this opt-in library on an Apple Silicon Mac or Linux x86-64 with Perl and its core modules. The coordinator, each worker and the counter transition compile to native executables. An external Perl adapter starts and monitors the processes. It uses Unix sockets for local messages and a monotonic clock for deadlines. Ordinary Tachyon executables have no dependency on this adapter.
+Use this opt-in library on an Apple Silicon Mac or Linux x86-64. The [Tachyon host](../experimental/tasks/host/src/main.ty) starts the coordinator and workers, exchanges messages over private Unix sockets and uses a monotonic clock for deadlines. Ordinary programs omit this runtime unless they use a host operation.
 
 ## Run a batch
 
 Run these commands from the repository root.
 
 ```sh
-./experimental/tasks/run experimental/tasks/example experimental/tasks/square.ty
-./experimental/tasks/run experimental/tasks/example experimental/tasks/square.ty --production
+./bin/tachyon tasks experimental/tasks/example experimental/tasks/square.ty
+./bin/tachyon tasks experimental/tasks/example experimental/tasks/square.ty --production
 ```
 
 Each run prints `9`, `1`, `4`, `81`, `7` and `12` on separate lines. The [coordinator](../experimental/tasks/example/src/main.ty) starts one task to square 9. It also sends two increments to a counter. While those run, the coordinator maps the same worker over a list.
@@ -38,33 +38,58 @@ The launcher reserves standard input and lines beginning with `@task ` on standa
 
 ## Scheduling and failure
 
-Two FIFO workers handle ordinary tasks. The short and blocking lanes each have one dedicated worker. The adapter starts workers on demand and limits the group to 256 outstanding tickets, including uncollected replies. Each dispatched calculation has five seconds to reply. Queue time is separate. Long calculations cannot occupy a reserved lane unless explicitly placed there. This is process-level scheduling. The OS schedules runnable workers across cores.
+Two FIFO workers handle ordinary tasks. The short and blocking lanes each have one dedicated worker. The host starts workers on demand and limits the group to 256 outstanding tickets, including uncollected replies. Each dispatched calculation has five seconds to reply. Queue time is separate. Long calculations cannot occupy a reserved lane unless explicitly placed there. This is process-level scheduling. The OS schedules runnable workers across cores.
 
 A worker failure stops and joins all ordinary siblings before reporting an error. Use `cancel_group()` to reset a failed group. Collect outstanding tickets or cancel before leaving the coordinator. Exiting with outstanding work fails the run. Cancellation terminates worker processes and lets the OS close their descriptors and reclaim their private memory. It cannot undo external side effects or run application cleanup handlers. Keep updates in the coordinator.
 
-Each counter gets a separate mailbox with eight places including the active message. The [adapter](../experimental/tasks/Tasks.pm) keeps the last committed integer in private host memory. A [counter worker](../experimental/tasks/counter.ty) computes the next state from that integer and a delta. A complete checked reply commits the state. On a crash, the adapter retries from the last committed state. Two restarts per actor are allowed over its lifetime. Further failure rejects queued and future sends to that actor. Other actors continue. This in-memory protocol loses state if the entire coordinator exits.
+Each counter gets a separate mailbox with eight places including the active message. The [scheduler](../experimental/tasks/host/src/pool.ty) keeps the last committed integer in private host memory. A [counter worker](../experimental/tasks/counter.ty) computes the next state from that integer and a delta. A complete checked reply commits the state. On a crash, the host retries from the last committed state. Two restarts per actor are allowed over its lifetime. Further failure rejects queued and future sends to that actor. Other actors continue. This in-memory protocol loses state if the entire coordinator exits.
+
+## Share CPU time
+
+The [time-sharing scheduler](../experimental/tasks/host/src/timeshare.ty) grants a bounded number of steps to each worker process. A program that calls `worker_quantum(n)` opts into compiler-inserted checkpoints at function entry and in user loops. A positive budget counts these checkpoints. Zero turns off the budget.
+
+```tachyon
+fn work(n) {
+    var i = 0
+    while i < n { i = i + 1 }
+    i
+}
+
+fn main() {
+    let amount = input[Int]()
+    let budget = input[Int]()
+    worker_quantum(budget)
+    let answer = work(amount)
+    worker_quantum(0)
+    answer
+}
+```
+
+Use this protocol only in a dedicated worker. The scheduler sends the input and budget on separate lines. Each exhausted quantum sends `@yield` on standard output and waits for a single `+` byte. The worker keeps its stack and locals. Losing the parent closes the stream and terminates the waiting worker. A blocking operating-system call or a built-in calculation can take longer than one quantum. The host separately limits each batch to two seconds and cancels unfinished workers on error.
+
+The test exercises one, two and four simultaneous grants. In both builds four long computations resume 128 times each. Four short tasks finish in their first turn. A nonterminating loop loses its process after the configured 16 turns. This measures progress and cancellation for eight dedicated processes. It gives no throughput guarantee.
 
 ## Loopback service
 
-[Counter.pm](../experimental/tasks/Counter.pm) is a host library. It accepts TCP connections on an ephemeral IPv4 loopback port. The caller drives `tick(seconds)`, which waits for worker or socket events up to the nearest deadline. A client sends signed decimal increments followed by LF. The server replies with the current sum, `busy` when submission fails or `error` when an accepted computation fails. The listener serves up to 16 clients, with at most 256 queued input bytes and one pending request per connection. Disconnect and timeout remove the client and cancel outstanding work. A completed update can survive a lost reply. Do not retry a missing response blindly. This local example has no authentication.
+The [counter service](../experimental/tasks/host/src/server.ty) accepts IPv4 connections on an ephemeral loopback port. The host admits one LF-terminated signed decimal increment per stream at a time, then collects a sum, `busy` when submission fails or `error` when computation fails. The example drives up to 16 clients, each with a 256-byte line limit. On disconnect the host can cancel an outstanding request. A completed update can survive a lost reply. Do not retry a missing response blindly. This local counter example has no authentication.
 
 ## Check reliability on your Mac
 
-Run [setup](../tools/setup-mac) once in each clone to install the local Git hook. The [Mac suite](../tools/test-mac) runs a 60-second counter test on each distinct commit being pushed. An existing Tachyon hook that calls this suite picks up the change when you push the updated commit. Push checks always finish or fail. They never install a background job.
+Run `./bin/tachyon setup` once in each clone to install the local Git hook. The Mac suite runs a 60-second counter test on each distinct commit being pushed. An existing Tachyon hook that calls this suite picks up the change when you push the updated commit. Push checks always finish or fail. They never install a background job.
 
 ### Leave the test running
 
 From a trusted checkout, run this command as your normal user on an Apple Silicon Mac.
 
 ```sh
-./tools/soak-mac start
+./bin/tachyon soak-mac start
 ```
 
 The command installs a per-user login job and starts it at background priority. You can close Terminal. The job uses a private package built from the current checkout, including any local edits to packaged files. It starts a fresh test each time you log in. A failure stops the current run for inspection. Launching again uses the installed copy. Stop and start to pick up changes from a new checkout.
 
 ```sh
-./tools/soak-mac status
-./tools/soak-mac stop
+./bin/tachyon soak-mac status
+./bin/tachyon soak-mac stop
 ```
 
 Use the first command to see the job state and last checkpoint. Use the second to stop the job and remove its login registration and private copy. Saved results stay in `~/Library/Logs/Tachyon/`. A run interrupted by a logout, reboot or stop cannot provide continuous evidence across the interruption. The job never disables Mac sleep. After an idle pause, the indefinite runner can reconnect between confirmed replies. If a request times out with an uncertain result, the run fails to avoid replaying a write. Keep the Mac awake for a timed release run.
@@ -73,15 +98,15 @@ The login job runs on the Mac. It uses local CPU, memory and power. Its sockets 
 
 ### Choose a duration
 
-Use one command at a time in the foreground. The duration can be any positive whole number of seconds that fits in a signed 64-bit integer, or use `s`, `m`, `h` or `d`. To keep going until you stop it, use `forever`. Press Ctrl-C to save an interrupted result and stop.
+Use one command at a time in the foreground. The duration can be any positive whole number of seconds that fits in a signed 64-bit integer, or use `s`, `m`, `h` or `d`. To keep going until you stop it, use `forever`. The host records a graceful interruption when it receives INT, TERM or HUP. Forced termination can leave a running snapshot.
 
 | Command | Use |
 | --- | --- |
-| `./experimental/tasks/soak 60` | Repeat the one-minute pre-push check. |
-| `./experimental/tasks/soak 24h` | Minimum continuous check before a major release. |
-| `./experimental/tasks/soak 7d` | Track gradual changes in memory. |
-| `./experimental/tasks/soak 30d` | Check a month of service. |
-| `./experimental/tasks/soak forever` | Run without a time limit in the current terminal. |
+| `./bin/tachyon soak 60` | Repeat the one-minute pre-push check. |
+| `./bin/tachyon soak 24h` | Minimum continuous check before a major release. |
+| `./bin/tachyon soak 7d` | Track gradual changes in memory. |
+| `./bin/tachyon soak 30d` | Check a month of service. |
+| `./bin/tachyon soak forever` | Run without a time limit in the current terminal. |
 
 These runs use `~/.tachyon/soak.status`. Add `--output FILE` to choose an existing private directory and a fresh filename. Only one writer can use a given path. Files are private to your user. A new run starts its clock at zero and keeps the previous snapshot as `FILE.previous`.
 
@@ -92,8 +117,8 @@ The runner replaces the status file atomically at startup, every minute and when
 The tab-separated `FILE.minutes` history groups measurements by start time. At 8 MiB it rotates to `FILE.minutes.1`, retaining at most two segments. The empty `FILE.lock` file is reused. The operating system releases its lock when the process exits.
 
 - `p99_us_at_most` is the upper bound in microseconds for 99% of all reply times so far.
-- `rss_kib_start`, `rss_kib_peak` and `rss_kib_end` sample combined resident memory of the main adapter and counter. They can double-count shared pages and miss short peaks. The separate stress workers are outside this measurement.
+- `rss_kib_start`, `rss_kib_peak` and `rss_kib_end` sample combined resident memory of the host and counter. They can double-count shared pages and miss short peaks. The separate stress workers are outside this measurement.
 - Every reply must equal the running total calculated from seed 731. The test kills a worker seven times per day, compressed into shorter runs. A deliberate restart earns back one retry only after recovery is verified. An unexpected restart fails the test. The private client reuses request numbers only when all earlier work is complete.
-- The runner schedules a [stress round](../experimental/tasks/stress) at the start of checks lasting at least one minute and every hour thereafter. Separate local workers keep two 8 MiB tensors live during three bursts from 16 clients, disconnect queued clients, retry rejected requests and swap native counter versions with messages in flight. A failed round fails the run. These controlled scenarios do not simulate every possible network or system failure.
+- The runner schedules a [stress round](../experimental/tasks/host/src/soak.ty) at the start of checks lasting at least one minute and every hour thereafter. Separate local workers keep two 8 MiB tensors live during three bursts from 16 clients, disconnect queued clients, retry rejected requests and swap native counter versions with messages in flight. A failed round fails the run. These controlled scenarios do not simulate every possible network or system failure.
 
-For a quick functional test, `./experimental/tasks/test` checks both compiler modes, replays the same 96 requests and two failures twice, then runs a one-second production check. `./experimental/tasks/stress` runs just one stress round. See the [release checklist](compatibility.md#rehearsal-and-signing) before collecting evidence.
+For a quick functional test, `./bin/tachyon run experimental/tasks/host --production -- . test` checks both compiler modes, replays the same 96 requests and two failures twice, then runs a one-second production check. `./bin/tachyon stress` runs just one stress round. See the [release checklist](compatibility.md#rehearsal-and-signing) before collecting evidence.

@@ -1,0 +1,45 @@
+module testpool
+from timeshare import preemption
+from wire import root
+from wire import build
+from wire import check
+from wire import run
+from wire import directory
+from wire import header_line
+from pool import pool_checks
+from server import server_checks
+
+pub fn test_pool(w: String) -> Result[Int,String] {
+    let base = root()
+    let dir = f"{base}/experimental/tasks"
+    let cc = f"{base}/bin/tachyon"
+    let exe = executable_arg()?
+    directory(f"{w}/project")?
+    directory(f"{w}/project/src")?
+    run(["/bin/cp",f"{dir}/example/Tachyon.toml",f"{w}/project/"])?
+    run(["/bin/cp",f"{dir}/example/src/tasks.ty",f"{w}/project/src/"])?
+    run(["/bin/cp",f"{dir}/fixtures/borrow.ty",f"{w}/project/src/main.ty"])?
+    write_file(f"{w}/expected","9\n1\n4\n81\n7\n12\n")?
+    for mode in ["--dev","--production"] {
+        preemption(w,mode)?
+        let message = f"{w}/{mode}.error"
+        check(run_files([cc,f"{w}/project",mode,"-o",f"{w}/invalid"],"-","-",message) != 0,"Borrow escaped.")?
+        check(run_files(["/usr/bin/grep","-qi","borrow",message],"-","-","-") == 0,"Wrong borrow diagnostic.")?
+        let actual = f"{w}/{mode}.actual"
+        check(run_files([exe,base,"tasks",f"{dir}/example",f"{dir}/square.ty",mode],"-",actual,"") == 0,"Example failed.")?
+        run(["/usr/bin/cmp",f"{w}/expected",actual])?
+        build(w,"worker",f"{dir}/fixtures/slow.ty",mode)?
+        build(w,"counter",f"{dir}/fixtures/actor.ty",mode)?
+        let errors = f"{w}/{mode}.errors"
+        check(run_files([exe,base,"test-pool",w],"-","",errors) == 0,"Pool checks failed.")?
+        let error = header_line(errors)?
+        check(lane_size(errors) == textlen(error)+1 and run_files(["/usr/bin/grep","-q","result is out of range",errors],"-","-","-") == 0,"Unexpected worker error.")?
+    }
+    print("Task scheduling, isolation, overload, disconnect and replay checks passed in both modes.")
+    Ok(0)
+}
+
+pub fn exercise(w: String) -> Result[Int,String] {
+    pool_checks(w)?
+    server_checks(w)
+}

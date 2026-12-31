@@ -1,0 +1,328 @@
+module manager
+from wire import root
+from wire import capture
+from wire import run
+from wire import header_line
+from wire import number
+from wire import directory
+from wire import check
+from wire import close
+from wire import yes
+from soak import wall
+
+fn label() -> String { "org.tachyonlang.local-soak" }
+
+fn escape(path: String) -> Result[String,String] {
+    for i in 0 until textlen(path) {
+        if textbyte(path,i) < 32 { return Err("Remove control characters from the path.") }
+    }
+    Ok(path.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;"))
+}
+
+fn plist(kit: String, file: String) -> Result[String,String] {
+    let id = label()
+    let base = escape(kit)?
+    let output = escape(file)?
+    // launchd tracks the actual process which holds the checkpoint lock.
+    let content = [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+        "<plist version=\"1.0\"><dict>\n",
+        f"<key>Label</key><string>{id}</string>\n",
+        "<key>ProgramArguments</key><array>\n",
+        f"<string>{base}/host</string><string>{base}</string><string>soak</string>\n",
+        f"<string>forever</string><string>--output</string><string>{output}</string>\n",
+        "</array>\n<key>RunAtLoad</key><true/>\n<key>KeepAlive</key><false/>\n",
+        "<key>ProcessType</key><string>Background</string>\n",
+        "<key>Nice</key><integer>15</integer>\n<key>ExitTimeOut</key><integer>30</integer>\n",
+        "</dict></plist>\n"
+    ]
+    Ok(join_text(content))
+}
+
+fn small(file: String) -> Result[String,String] {
+    let size = lane_size(file)
+    if size < 0 or size > 16384 { return Err("Unsafe or oversized management file.") }
+    let stream = open_file(file)?
+    var pieces: List[String] = []
+    while true {
+        match read_line(stream) {
+            Ok(data) => { pieces = pieces.push(concat(data,"\n")) }
+            Err(e) => { if e == "eof" { break }; return Err(e) }
+        }
+    }
+    let text = join_text(pieces)
+    if textlen(text) != size { return Err("Invalid management file.") }
+    Ok(text)
+}
+
+fn mock_path(w: String) -> String { f"{w}/loaded" }
+
+fn control(w: String, mock: Bool, action: String, domain: String, file: String) -> Result[Int,String] {
+    let id = label()
+    let target = f"{domain}/{id}"
+    if mock {
+        let loaded = mock_path(w)
+        if path_kind(f"{w}/broken") != 0 { return Err("Injected launch failure.") }
+        if action == "bootout" { return run(["/bin/rm","-f",loaded,f"{w}/running"]) }
+        if action == "bootstrap" {
+            check(path_kind(file) == 1 and path_kind(loaded) == 0,"Invalid mock bootstrap.")?
+            write_file(loaded,concat(file,"\n"))?
+        }
+        check(path_kind(loaded) == 1,"Mock job is absent.")?
+        write_file(f"{w}/running","1234\n")?
+        return Ok(0)
+    }
+    if action == "bootstrap" { return run(["/bin/launchctl",action,domain,file]) }
+    run(["/bin/launchctl",action,target])
+}
+
+// Return -1 for a missing job, zero for an installed idle job or its
+// positive process ID. A label belonging to another file always fails.
+fn inspect(w: String, mock: Bool, domain: String, file: String) -> Result[Int,String] {
+    let id = label()
+    var path = ""
+    var live = 0
+    if mock {
+        if path_kind(mock_path(w)) == 0 { return Ok(-1) }
+        path = header_line(mock_path(w))?
+        if path_kind(f"{w}/running") == 1 { live = 1234 }
+    } else {
+        let out = f"{w}/inspect"
+        let rc = run_files(["/bin/launchctl","print",f"{domain}/{id}"],"-",out,"-")
+        if rc == 0 {
+            let stream = open_file(out)?
+            while true {
+                match read_line(stream) {
+                    Ok(data) => {
+                        let fields = data.trim().split(" = ")
+                        if fields.len() >= 2 and fields.first() == "path" and path == "" {
+                            path = text_slice(data.trim(),7,textlen(data.trim()))
+                        }
+                        if fields.len() == 2 and fields.first() == "pid" { live = number(fields.last())? }
+                    }
+                    Err(e) => { if e == "eof" { break }; return Err(e) }
+                }
+            }
+        }
+        run(["/bin/rm","-f",out])?
+        if rc == 113 { return Ok(-1) }
+        check(rc == 0,"Could not inspect launchd.")?
+    }
+    check(path == file and path_kind(file) == 1,"The launchd label is already in use.")?
+    Ok(live)
+}
+
+fn status(w: String, pid: Int, installed: Bool, file: String) -> Result[String,String] {
+    let headline = if pid > 0 {"Running in the background."} else if installed {"Not running. Login job installed."} else {"Stopped. No login job installed."}
+    let prefix = f"{headline}\nProgress file {file}\n"
+    if path_kind(file) == 0 { return Ok(concat(prefix,"No saved progress yet.")) }
+    check(lane_size(file) > 0 and lane_size(file) <= 16384,"Unsafe progress file.")?
+    let line = header_line(file)?
+    for i in 0 until textlen(line) { if textbyte(line,i) < 32 { return Err("Invalid progress record.") } }
+    let words = line.split(" ")
+    var age = -1
+    for word in words {
+        let pair = word.split("=")
+        if pair.len() == 2 and pair.first() == "updated_unix" {
+            let time = number(pair.last())?
+            if time > 0 { age = wall(w)?-time }
+        }
+    }
+    let recent = pid > 0 and age >= 0 and age <= 120 and words.contains(f"pid={pid}") and words.contains("status=running")
+    let message = if recent {"Recent progress."} else {"Historical or stale report. Check the run state above."}
+    Ok(f"{prefix}{message}\n{line}")
+}
+
+fn remove_kit(file: String, kit: String) -> Result[Int,String] {
+    if path_kind(file) == 1 { run(["/bin/rm","-f",file])? }
+    if path_kind(kit) == 2 { run(["/bin/rm","-rf",kit])? }
+    Ok(0)
+}
+
+fn prepare(w: String, base: String, mock: Bool, file: String, kit: String, xml: String) -> Result[Int,String] {
+    let pid = process_id()
+    let stamp = monotonic_us()
+    let stage = f"{base}/setup-{pid}-{stamp}"
+    directory(stage)?
+    let outcome = install_kit(w,stage,mock,file,kit,xml)
+    run(["/bin/rm","-rf",stage])?
+    outcome
+}
+
+fn install_kit(w: String, stage: String, mock: Bool, file: String, kit: String, xml: String) -> Result[Int,String] {
+    let draft = f"{stage}/agent"
+    write_file(draft,xml)?
+    if mock {
+        for want in ["user &amp; &lt;owner&gt;","<string>forever</string>","<string>--output</string>",
+            "<key>RunAtLoad</key><true/>","<key>KeepAlive</key><false/>","<string>Background</string>"] {
+            check(xml.split(want).len() > 1,"Missing plist value.")?
+        }
+        directory(f"{stage}/tachyon")?
+        check(lane_append(f"{w}/builds","kit\n") == 0,"Cannot record build.")?
+    } else {
+        let dir = root()
+        run(["/usr/bin/plutil","-lint",draft])?
+        run([f"{dir}/bin/tachyon","package",f"{stage}/dist"])?
+        run(["/usr/bin/tar","-xzf",f"{stage}/dist/tachyon-macos-arm64.tar.gz","-C",stage])?
+        check(path_kind(f"{stage}/tachyon/bin/tachyon") == 1,"Missing packaged compiler.")?
+    }
+    run(["/bin/cp",executable_arg()?,f"{stage}/tachyon/host"])?
+    run(["/bin/chmod","700",f"{stage}/tachyon/host"])?
+    write_file(f"{stage}/tachyon/.managed",concat(label(),"\n"))?
+    check(path_kind(kit) == 0 and path_kind(file) == 0,"Login job already present.")?
+    run(["/bin/mv",f"{stage}/tachyon",kit])?
+    if run_process(["/bin/ln",draft,file]) != 0 {
+        run(["/bin/rm","-rf",kit])?
+        return Err("Could not install the login job.")
+    }
+    Ok(0)
+}
+
+fn manage(w: String, cmd: String, home: String, domain: String, mock: Bool) -> Result[String,String] {
+    if cmd != "start" and cmd != "stop" and cmd != "status" { return Err("Use start, stop or status.") }
+    check(textlen(home) > 1 and textbyte(home,0) == 47 and lane_directory(home) >= 0,"Invalid home directory.")?
+    let id = label()
+    let base = f"{home}/Library/Application Support/Tachyon"
+    let logs = f"{home}/Library/Logs/Tachyon"
+    let agents = f"{home}/Library/LaunchAgents"
+    let file = f"{agents}/{id}.plist"
+    let kit = f"{base}/CounterSoak"
+    let report = f"{logs}/soak.status"
+    let xml = plist(kit,report)?
+    for dir in [f"{home}/Library",f"{home}/Library/Application Support",base,f"{home}/Library/Logs",logs,agents] {
+        if path_kind(dir) == 0 {
+            if cmd != "start" { continue }
+            directory(dir)?
+        }
+        let flags = lane_directory(dir)
+        check(flags >= 0 and ((dir != base and dir != logs) or band(flags,63) == 0),"Unsafe manager directory.")?
+    }
+    if cmd != "status" and path_kind(base) == 2 { check(lane_lock(28,f"{base}/manager.lock") == 0,"Manager already running.")? }
+    let installed = path_kind(file) != 0
+    if installed { check(small(file)? == xml,"Another agent owns this file.")? }
+    let pid = inspect(w,mock,domain,file)?
+    if cmd == "status" { return status(w,pid,installed,report) }
+    let present = path_kind(kit) != 0
+    if present {
+        check(lane_directory(kit) >= 0 and small(f"{kit}/.managed")? == concat(id,"\n"),"Unrecognised private kit.")?
+    }
+    if cmd == "stop" {
+        if pid >= 0 {
+            control(w,mock,"bootout",domain,file)?
+            var n = 0
+            while inspect(w,mock,domain,file)? != -1 {
+                if n >= 150 { return Err("Still stopping. Retry shortly.") }
+                lane_sleep(200)
+                n = n+1
+            }
+        }
+        remove_kit(file,kit)?
+        return Ok("Stopped. Saved progress is retained.")
+    }
+    if pid > 0 { return Ok("Already running.") }
+    if not installed {
+        if present { return Err("An old kit remains. Stop first.") }
+        prepare(w,base,mock,file,kit,xml)?
+    }
+    check(lane_size(f"{kit}/host") > 0,"Missing test launcher.")?
+    let loaded = control(w,mock,if pid == 0 {"kickstart"} else {"bootstrap"},domain,file)
+    if not yes(loaded) {
+        if not installed and inspect(w,mock,domain,file)? == -1 { remove_kit(file,kit)? }
+        return Err("Failed to load the job. Check Background Items.")
+    }
+    Ok("Requested a background test now and at each login. Use tachyon soak-mac stop to remove it.")
+}
+
+pub fn manager(w: String, cmd: String) -> Result[Int,String] {
+    if target_id() != 0 { return Err("Use an Apple Silicon Mac login.") }
+    let uid = capture(w,["/usr/bin/id","-u"])?
+    check(number(uid)? > 0,"Run without sudo.")?
+    let message = manage(w,cmd,get_env("HOME")?,f"gui/{uid}",false)?
+    print(message)
+    Ok(0)
+}
+
+fn simulation(w: String, cmd: String, home: String) -> Result[String,String] {
+    let result = manage(w,cmd,home,"gui/1234",true)
+    close(28)
+    result
+}
+
+fn reject(w: String, cmd: String, home: String) -> Result[Int,String] {
+    match simulation(w,cmd,home) { Ok(_) => Err("Unexpected manager success."), Err(_) => Ok(0) }
+}
+
+fn contains_text(text: String, expected: String) -> Bool { text.split(expected).len() > 1 }
+
+pub fn test_manager(w: String) -> Result[Int,String] {
+    let home = f"{w}/user & <owner>"
+    directory(home)?
+    let id = label()
+    let file = f"{home}/Library/LaunchAgents/{id}.plist"
+    let kit = f"{home}/Library/Application Support/Tachyon/CounterSoak"
+    let report = f"{home}/Library/Logs/Tachyon/soak.status"
+    let loaded = mock_path(w)
+    let running = f"{w}/running"
+    let broken = f"{w}/broken"
+    reject(w,"unknown",home)?
+    check(contains_text(simulation(w,"status",home)?,"Stopped"),"Fresh status.")?
+    simulation(w,"stop",home)?
+    check(path_kind(f"{home}/Library") == 0,"Unexpected setup.")?
+    simulation(w,"start",home)?
+    check(path_kind(file) == 1 and lane_size(f"{kit}/host") > 0,"Installation.")?
+    check(simulation(w,"start",home)? == "Already running." and small(f"{w}/builds")? == "kit\n","Duplicate builds.")?
+    write_file(loaded,"another job\n")?
+    reject(w,"start",home)?
+    reject(w,"stop",home)?
+    write_file(loaded,concat(file,"\n"))?
+    let message = simulation(w,"status",home)?
+    check(contains_text(message,"Running in the background") and contains_text(message,"No saved progress"),"Job status.")?
+    let now = wall(w)?
+    write_file(report,f"status=running updated_unix={now} pid=1234 replies=42\n")?
+    let recent = simulation(w,"status",home)?
+    check(contains_text(recent,"Recent progress") and contains_text(recent,"replies=42"),"Recent progress.")?
+    for row in [f"status=running updated_unix={now} pid=7654 replies=42\n","status=running updated_unix=1 pid=1234 replies=42\n"] {
+        write_file(report,row)?
+        check(contains_text(simulation(w,"status",home)?,"stale report"),"Stale progress.")?
+    }
+    run(["/bin/rm",running])?
+    check(contains_text(simulation(w,"status",home)?,"Not running"),"Stopped job.")?
+    simulation(w,"start",home)?
+    check(path_kind(running) == 1,"Kickstart.")?
+    run(["/bin/rm",loaded,running])?
+    write_file(broken,"fail")?
+    reject(w,"start",home)?
+    check(path_kind(file) == 1 and path_kind(kit) == 2,"Reload lost kit.")?
+    run(["/bin/rm",broken])?
+    simulation(w,"start",home)?
+    check(small(f"{w}/builds")? == "kit\n","Reload rebuilt kit.")?
+    write_file(broken,"fail")?
+    reject(w,"stop",home)?
+    check(path_kind(file) == 1 and path_kind(kit) == 2,"Failed stop lost kit.")?
+    run(["/bin/rm",broken])?
+    simulation(w,"stop",home)?
+    simulation(w,"stop",home)?
+    check(path_kind(report) == 1 and path_kind(file) == 0 and path_kind(kit) == 0 and path_kind(loaded) == 0,"Stop retained private job.")?
+    check(contains_text(simulation(w,"status",home)?,"stale report"),"Lost report.")?
+    write_file(broken,"fail")?
+    reject(w,"start",home)?
+    check(path_kind(file) == 0 and path_kind(kit) == 0,"Failed fresh setup left files.")?
+    run(["/bin/rm",broken])?
+    write_file(file,"user\n")?
+    reject(w,"start",home)?
+    reject(w,"stop",home)?
+    check(small(file)? == "user\n","User job overwritten.")?
+    run(["/bin/rm",file])?
+    run(["/bin/ln","-s",report,file])?
+    reject(w,"start",home)?
+    reject(w,"stop",home)?
+    run(["/bin/rm",file])?
+    directory(kit)?
+    write_file(f"{kit}/unrelated","user\n")?
+    reject(w,"start",home)?
+    reject(w,"stop",home)?
+    check(path_kind(f"{kit}/unrelated") == 1,"User kit overwritten.")?
+    print("Mac job setup, status, stop, rollback and collision checks passed with mock launchd.")
+    Ok(0)
+}

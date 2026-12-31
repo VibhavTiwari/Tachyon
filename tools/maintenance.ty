@@ -1,0 +1,604 @@
+// Release and installation commands for an already trusted checkout.
+fn check(cmd: List[String]) -> Result[Int,String] {
+    let status = run_process(cmd)
+    if status != 0 { let line = cmd.join(" "); return Err(f"Command failed ({status}) {line}") }
+    Ok(0)
+}
+
+fn lines(path: String) -> Result[List[String],String] {
+    let file = open_file(path)?
+    var rows: List[String] = []
+    while true {
+        match read_line(file) {
+            Ok(row) => { rows = rows.push(row) }
+            Err(problem) => { if problem != "eof" { return Err(problem) }; break }
+        }
+    }
+    Ok(rows)
+}
+
+fn first(path: String) -> Result[String,String] { read_line(open_file(path)?) }
+
+fn capture(cmd: List[String], dest: String) -> Result[Int,String] {
+    if path_kind(dest) == 1 { check(["/bin/rm","-f",dest])? }
+    if run_files(cmd,"-",dest,"") != 0 { return Err("The command failed.") }
+    Ok(0)
+}
+
+fn folder(path: String) -> Result[Int,String] {
+    if path_kind(path) == 0 { make_directory(path) }
+    if path_kind(path) != 2 { return Err(f"Expected a directory at {path}.") }
+    Ok(0)
+}
+
+fn require(path: String, kind: Int) -> Result[Int,String] {
+    if path_kind(path) != kind { return Err(f"Unexpected file type or missing path at {path}.") }
+    Ok(0)
+}
+
+fn full(path: String) -> Result[String,String] {
+    if path == "" or path.split("\n").len() != 1 or path.split("\t").len() != 1 { return Err("Give a path without a tab or newline.") }
+    let base = cwd()?
+    if textbyte(path,0) == 47 { return Ok(path) }
+    Ok(f"{base}/{path}")
+}
+
+fn clean(dir: String) -> Result[Int,String] { check(["/bin/rm","-rf",dir]) }
+
+fn list(dir: String, tmp: String) -> Result[List[String],String] {
+    require(dir,2)?
+    capture(["/usr/bin/env","LC_ALL=C","/bin/ls","-1q",dir],f"{tmp}/ls")?
+    lines(f"{tmp}/ls")
+}
+
+fn same(a: String, b: String) -> Bool { run_files(["/usr/bin/cmp","-s",a,b],"-","-","-") == 0 }
+fn missing(i: Int) -> Bool {
+    match arg(i) {
+        Ok(_) => false
+        Err(reason) => reason == "argument"
+    }
+}
+
+fn argument(i: Int) -> String {
+    match arg(i) {
+        Ok(value) => value
+        Err(problem) => { if problem != "argument" { quit(2) }; "" }
+    }
+}
+
+
+
+fn message(s: String) {
+    for i in 0 until textlen(s) { setbyte(i,textbyte(s,i)) }
+    setbyte(textlen(s),10)
+    warn(0,textlen(s)+1)
+}
+
+fn bytes(at: Int, s: String) -> Int {
+    let n = textlen(s)
+    for i in 0 until n { setbyte(at+i,textbyte(s,i)) }
+    at+n
+}
+
+fn copy_source(file: String, at: Int) -> Result[Int, String] {
+    if path_kind(file) != 1 { return Err(f"Expected a regular file at {file}.") }
+    let source = open_file(file)?
+    var cursor = at
+    while true {
+        let space = workspace_size()-cursor
+        if space <= 0 { return Err("This source exceeds the build driver's 64 MiB input budget.") }
+        let n = read_block(source,cursor,space)
+        if n < 0 { return Err(f"Could not read {file}.") }
+        if n == 0 { break }
+        cursor = cursor+n
+    }
+    Ok(cursor)
+}
+
+
+fn digest(path: String, record: String) -> Result[String,String] {
+    let mac = target_id() == 0
+    let command = if mac { ["/usr/bin/openssl","dgst","-sha256",path] }
+        else { ["/usr/bin/sha256sum",path] }
+    if run_files(command,"-",record,"") != 0 { return Err("Could not calculate the file digest.") }
+    let source = open_file(record)?
+    let row = read_line(source)?
+    if textlen(row) < 64 { return Err("Incomplete digest.") }
+    let start = if mac { textlen(row)-64 } else { 0 }
+    let hash = text_slice(row,start,start+64)
+    for i in 0 until 64 {
+        let c = textbyte(hash,i)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) { return Err("Invalid digest.") }
+    }
+    Ok(hash)
+}
+
+fn hash(path: String, work: String) -> Result[String,String] {
+    require(path,1)?
+    let log = f"{work}/sha"
+    if path_kind(log) == 1 { clean(log)? }
+    digest(path,log)
+}
+
+fn put(path: String, rows: List[String]) -> Result[Int,String] {
+    let value = if rows.len() == 0 { "" } else { concat(rows.join("\n"),"\n") }
+    write_scratch(path,value)?
+    Ok(0)
+}
+
+
+fn git() -> List[String] { ["/usr/bin/env","git"] }
+fn tar() -> List[String] { ["/usr/bin/env","-u","TAR_OPTIONS","-u","GZIP","COPYFILE_DISABLE=1","tar"] }
+fn platform() -> String { if target_id() == 0 { "macos-arm64" } else { "linux-x86_64" } }
+
+fn cd(path: String) -> Result[Int,String] {
+    if not change_directory(path) { return Err(f"Cannot enter {path}.") }
+    Ok(0)
+}
+
+fn fresh(dir: String) -> Result[Int,String] {
+    if not make_directory(dir) { return Err(f"Choose a new directory for {dir}.") }
+    Ok(0)
+}
+
+fn compare(a: String, b: String) -> Result[Int,String] {
+    if not same(a,b) { return Err(f"Contents differ for {a} and {b}.") }
+    Ok(0)
+}
+
+fn one(cmd: List[String], w: String) -> Result[String,String] {
+    capture(cmd,f"{w}/line")?
+    first(f"{w}/line")
+}
+
+fn prepare(root: String, w: String, source: String) -> Result[Int,String] {
+    cd(root)?
+    if path_kind(".git") == 0 or one(git().push("rev-parse").push("--show-toplevel"),w)? != cwd()? {
+        return Err("Install from the root of a Git clone.")
+    }
+    if run_files(["/usr/bin/env","git","config","--get","core.hooksPath"],"-","-","-") != 1 {
+        return Err("This clone uses custom hooks. Nothing was changed.")
+    }
+    let hook = full(one(["/usr/bin/env","git","rev-parse","--git-path","hooks/pre-push"],w)?)?
+    let kind = path_kind(hook)
+    if kind != 0 {
+        if kind != 1 { return Err("A different hook already exists.") }
+        if not same(hook,source) {
+            let current = hash(hook,w)?
+            if not ["36a91f773fb0607645afa6dc81db7824b945aba5a85933aa9ee3f71c91cdb6eb","bdd4009494a3b87b814e362e9fcd9245f7fe2495a162eb272a982c019a060caf"].contains(current) {
+                return Err(f"You already have a different hook at {hook}. Nothing was changed.")
+            }
+        }
+    }
+    let head = one(["/usr/bin/env","git","rev-parse","--verify","HEAD"],w)?
+    check(["/usr/bin/env","git","cat-file","-e","HEAD:tools/suite.ty"])?
+    check(["./bin/tachyon","test","--check"])?
+    let dir = hook.split("/").pop().join("/")
+    folder(dir)?
+    let pid = process_id()
+    let tick = monotonic_us()
+    let staged = f"{dir}/.tachyon-{pid}-{tick}"
+    if path_kind(staged) != 0 { return Err("Hook staging path already exists.") }
+    if run_files(["/bin/cat",source],"-",staged,"") != 0 { return Err("Cannot copy hook.") }
+    check(["/bin/chmod","755",staged])?
+    check(["/bin/mv","-f",staged,hook])?
+    write_scratch(f"{w}/update",f"HEAD {head} HEAD {head}\n")?
+    if run_files([hook],f"{w}/update","","") != 0 { return Err("The current commit failed the pre-push check.") }
+    print("Installed the pre-push check for this clone.")
+    Ok(0)
+}
+
+fn upgrade(root: String, prior: String, w: String) -> Result[Int,String] {
+    cd(w)?
+    folder("home")?
+    for dir in ["pricing","voting","customer"] { folder(dir)?; folder(f"{dir}/src")? }
+    write_scratch("pricing/src/pricing.ty","module pricing\n/// example sale(500, 100)\npub fn sale(price: Int, discount: Int) -> Int { price - discount }\n")?
+    write_scratch("voting/src/voting.ty","module voting\n/// example quorum(3, 5)\npub fn quorum(yes: Int, total: Int) -> Bool { yes * 2 > total }\n")?
+    write_scratch("customer/Tachyon.toml","entry = \"main\"\n")?
+    write_scratch("customer/dependencies.txt","pricing 1.2.0\nvoting 2.0.1\n")?
+    write_scratch("customer/src/main.ty","module main\nfrom pricing import sale\nfrom voting import quorum\nfn main() { if quorum(3, 5) { sale(500, 100) } else { 0 } }\n")?
+    let old = f"{prior}/bin/tachyon"
+    check([old,"publish","pricing","pricing","1.2.0","registry"])?
+    check([old,"publish","voting","voting","2.0.1","registry"])?
+    check([old,"resolve","customer","registry"])?
+    check(["/bin/cp","customer/Tachyon.lock","saved"])?
+    check(["/bin/mv","registry","offline"])?
+    let example = f"{root}/examples/report"
+    for install in [prior,root] {
+        let cli = f"{install}/bin/tachyon"
+        check([cli,"doc","pricing"])?
+        check([cli,"doc","voting"])?
+        for mode in ["--dev","--production"] {
+            check([cli,"customer",mode,"-o","app"])?
+            if one(["./app"],w)? != "400" { return Err("Unexpected upgrade output.") }
+            check([cli,"run",example,mode,"--",f"{example}/orders.csv","output.csv"])?
+            compare("output.csv",f"{example}/expected.csv")?
+            clean("output.csv")?
+        }
+        compare("saved","customer/Tachyon.lock")?
+    }
+    print("Two pinned libraries and the report rebuilt offline in both modes with the original lock.")
+    Ok(0)
+}
+
+fn rollback(prior: String, next: String, w: String) -> Result[Int,String] {
+    cd(w)?
+    if same_file(prior,next) { return Err("Choose two installations.") }
+    check(["/bin/cp",f"{prior}/build/tachyon","saved"])?
+    let example = f"{next}/examples/report"
+    for stage in ["before","during","after"] {
+        let base = if stage == "during" { next } else { prior }
+        check(["/bin/ln","-s",base,"current"])?
+        check(["./current/bin/tachyon",f"{next}/examples/chains.ty","--production","-o",stage])?
+        if one([f"./{stage}"],w)? != "110" { return Err("Unexpected result during rollback.") }
+        if stage == "during" {
+            check(["./current/bin/tachyon","run",example,"--",f"{example}/orders.csv","report.csv"])?
+            compare("report.csv",f"{example}/expected.csv")?
+        }
+        check(["/bin/rm","current"])?
+    }
+    compare("saved",f"{prior}/build/tachyon")?
+    compare("before","after")?
+    print("Rollback restored the prior compiler and a byte-identical application.")
+    Ok(0)
+}
+
+fn safe(path: String) -> Bool {
+    if path == "" or path.split("\n").len() != 1 or path.split("\\").len() != 1 { return false }
+    for part in path.split("/") { if part == "" or part == "." or part == ".." { return false } }
+    true
+}
+
+fn sums(paths: List[String], tmp: String) -> Result[List[String],String] {
+    var rows: List[String] = []
+    for path in paths {
+        let h = hash(path,tmp)?
+        rows = rows.push(f"{h}  {path}")
+    }
+    Ok(rows)
+}
+
+fn verify(path: String, tmp: String) -> Result[Int,String] {
+    require(path,1)?
+    let rows = lines(path)?
+    if rows.len() == 0 { return Err("Empty manifest.") }
+    for row in rows {
+        let n = textlen(row)
+        if n < 67 or text_slice(row,64,66) != "  " { return Err("Malformed checksum row.") }
+        let name = text_slice(row,66,n)
+        if not safe(name) { return Err("Use a relative manifest path.") }
+        var dir = "."
+        for part in name.split("/") {
+            require(dir,2)?
+            dir = f"{dir}/{part}"
+        }
+        if hash(dir,tmp)? != text_slice(row,0,64) { return Err(f"Digest mismatch for {name}.") }
+        print(f"{name} OK")
+    }
+    Ok(0)
+}
+
+fn seeds() -> List[String] {
+    ["bootstrap/tachyon-arm64","bootstrap/tachyon-linux-x86_64","bootstrap/native-linux-x86_64","bootstrap/native-macos-arm64"]
+}
+
+fn release_files(host: String) -> List[String] {
+    ["revision.tsv","tests.log","benchmark.csv","benchmark.log","rollback.log","package.log","dist/MANIFEST.sha256","dist/SHA256SUMS",f"dist/tachyon-{host}.tar.gz"]
+}
+
+// The caller supplies the trust root independently of the archive. Verify
+// the exact expected file names without treating a record as a path list.
+fn verify_package(dest: String, allowed: String, w: String) -> Result[Int,String] {
+    require(dest,2)?
+    require(allowed,1)?
+    let record = f"{dest}/SHA256SUMS"
+    require(record,1)?
+    require(f"{record}.sig",1)?
+    if run_files(["/usr/bin/ssh-keygen","-Y","verify","-f",allowed,"-I","tachyon-release","-n","tachyon-archive-v1","-s",f"{record}.sig"],record,"-","-") != 0 {
+        return Err("The release signature does not match a trusted signer.")
+    }
+    let host = platform()
+    cd(dest)?
+    put(f"{w}/check",sums([f"tachyon-{host}.tar.gz","MANIFEST.sha256"],w)?)?
+    compare(f"{w}/check",record)
+}
+
+// Deterministic ustar. Explicit entries avoid sweeping private working
+// files into the package. Do not encode the builder's UID or clock.
+fn octal(offset: Int, width: Int, value: Int) -> Result[Int,String] {
+    var left = value
+    for i in 1 to width {
+        setbyte(offset+width-i,48+left%8)
+        left = left/8
+    }
+    if left != 0 { return Err("Archive field overflow.") }
+    Ok(0)
+}
+
+fn archive_bytes(items: List[String]) -> Result[Int,String] {
+    var offset = 0
+    for path in items {
+        let file = f"tachyon/{path}"
+        if textlen(file) >= 100 or offset > workspace_size()-2048 {
+            return Err(f"File exceeds the package format limits at {file}.")
+        }
+        let body = offset+512
+        let end = copy_source(file,body)?
+        let next = (end+511)/512*512
+        if next > workspace_size()-1024 { return Err("Archive exceeds the staging workspace.") }
+        for i in end until next { setbyte(i,0) }
+        for i in 0 until 64 { poke(offset/8+i,0) }
+        bytes(offset,file)
+        let app = path == "bin/tachyon" or path == "build/tachyon" or seeds().contains(path)
+        octal(offset+100,7,if app { 493 } else { 420 })?
+        octal(offset+108,7,0)?
+        octal(offset+116,7,0)?
+        octal(offset+124,11,end-body)?
+        octal(offset+136,11,0)?
+        bytes(offset+148,"        0")
+        bytes(offset+257,"ustar")
+        bytes(offset+263,"00")
+        var total = 0
+        for i in offset until body { total = total+octet(i) }
+        octal(offset+148,6,total)?
+        setbyte(offset+154,0)
+        offset = next
+    }
+    for i in 0 until 128 { poke(offset/8+i,0) }
+    Ok(offset+1024)
+}
+
+fn package(root: String, dest: String, w: String, key: String) -> Result[Int,String] {
+    if path_kind(dest) != 0 { return Err("Give the package a new directory.") }
+    cd(root)?
+    let host = platform()
+    let install = f"{w}/tachyon"
+    fresh(install)?
+    let items = lines("tools/distribution.txt")?
+    for path in items {
+        if not safe(path) or textbyte(path,0) == 45 { return Err(f"Unexpected distribution path {path}.") }
+        var dir = "."
+        for part in path.split("/") {
+            require(dir,2)?
+            dir = f"{dir}/{part}"
+        }
+        require(path,1)?
+    }
+    // Only approved regular files enter the archive. File names in the
+    // distribution list never come from a directory walk of the checkout.
+    check(tar().push("-cf").push(f"{w}/src.tar").push("-T").push("tools/distribution.txt"))?
+    check(tar().push("-xf").push(f"{w}/src.tar").push("-C").push(install))?
+    cd(install)?
+    check(["/usr/bin/env","LC_ALL=C",f"./bootstrap/native-{host}","--verify"])?
+    var paths = ["build/tachyon"]
+    for seed in seeds() { paths = paths.push(seed) }
+    put("MANIFEST.sha256",sums(paths,w)?)?
+    verify("MANIFEST.sha256",w)?
+    cd(w)?
+    let archive = f"tachyon-{host}.tar.gz"
+    let members = items.push("build/tachyon").push("build/modules").push("bin/tachyon").push("MANIFEST.sha256")
+    let length = archive_bytes(members)?
+    write_scratch_block("release.tar",0,length)?
+    if run_files(["/usr/bin/env","-u","GZIP","gzip","-n","-c"],"release.tar",archive,"") != 0 {
+        return Err("Archive compression failed.")
+    }
+    var record = sums([archive],w)?
+    if key != "" {
+        require(key,1)?
+        let h = hash(f"{install}/MANIFEST.sha256",w)?
+        record = record.push(f"{h}  MANIFEST.sha256")
+    }
+    put("SHA256SUMS",record)?
+    if key != "" and run_files(["/usr/bin/ssh-keygen","-q","-Y","sign","-f",key,"-n","tachyon-archive-v1"],"SHA256SUMS","SHA256SUMS.sig","") != 0 {
+        return Err("Cannot sign this package.")
+    }
+    fresh(dest)?
+    check(["/bin/mv",archive,dest])?
+    check(["/bin/cp",f"{install}/MANIFEST.sha256",dest])?
+    if key != "" { check(["/bin/mv","SHA256SUMS.sig",dest])? }
+    check(["/bin/mv","SHA256SUMS",dest])?
+    print(f"Built {dest}/{archive}")
+    check(["/bin/cat",f"{dest}/SHA256SUMS",f"{dest}/MANIFEST.sha256"])
+}
+
+fn tag(root: String, name: String, w: String) -> Result[String,String] {
+    check(["/usr/bin/env","git","check-ref-format",f"refs/tags/{name}"])?
+    one(["/usr/bin/env","git","-C",root,"rev-parse","--verify",concat(f"refs/tags/{name}","^{commit}")],w)
+}
+
+fn ancestor(root: String, parent: String, commit: String) -> Result[Int,String] {
+    if textlen(parent) != 40 or parent == commit { return Err("Choose a distinct earlier revision.") }
+    for i in 0 until 40 {
+        let c = textbyte(parent,i)
+        if (c < 48 or c > 57) and (c < 97 or c > 102) { return Err("Invalid parent.") }
+    }
+    check(["/usr/bin/env","git","-C",root,"merge-base","--is-ancestor",parent,commit])
+}
+
+fn host_check(root: String, w: String, dir: String, host: String, commit: String, prior: String, evidence: String) -> Result[Int,String] {
+    cd(dir)?
+    let expected = f"{w}/expected"
+    write_scratch(expected,f"{commit}\t{prior}\t{host}\n")?
+    compare(expected,"revision.tsv")?
+    put(expected,sums(release_files(host),w)?)?
+    compare(expected,"results.sha256")?
+    let archive = f"tachyon-{host}.tar.gz"
+    let sum = hash(f"dist/{archive}",w)?
+    write_scratch(expected,f"{sum}  {archive}\n")?
+    compare(expected,"dist/SHA256SUMS")?
+    let item = f"{w}/item"
+    let extract = tar().push("-xzOf").push(f"dist/{archive}")
+    capture(extract.push("tachyon/build/tachyon"),item)?
+    if lane_size(item) <= 0 { return Err("Missing compiler.") }
+    let compiler = hash(item,w)?
+    var rows = [f"{compiler}  build/tachyon"]
+    for path in seeds() {
+        capture(extract.push(f"tachyon/{path}"),item)?
+        capture(["/usr/bin/env","git","-C",root,"show",f"{commit}:{path}"],f"{w}/tag")?
+        compare(item,f"{w}/tag")?
+        let h = hash(item,w)?
+        rows = rows.push(f"{h}  {path}")
+    }
+    put(expected,rows)?
+    compare(expected,"dist/MANIFEST.sha256")?
+    let system = if host == "macos-arm64" { "^Native test host: Darwin .*arm64, Apple M5" } else { "^Native test host: Linux .*x86_64" }
+    check(["/usr/bin/grep","-Eq",system,"tests.log"])?
+    if host == "macos-arm64" { check(["/usr/bin/grep","-Fq","Apple signature checks passed","tests.log"])? }
+    for marker in [compiler,"on 10000 generated programs.","Offline package verification, report, rebuild and removal passed."] {
+        check(["/usr/bin/grep","-Fq",marker,"tests.log"])?
+    }
+    check(["/usr/bin/grep","-Fq","Rollback restored the prior compiler and a byte-identical application.","rollback.log"])?
+    check([evidence,"host",host,"benchmark.csv","tests.log"])
+}
+
+fn release(root: String, w: String, commit: String, mac: String, linux: String, pilot: String, signoff: String, evidence: String) -> Result[Int,String] {
+    check([evidence,"release",commit,pilot,signoff])?
+    let revision = first(f"{mac}/revision.tsv")?.split("\t")
+    if revision.len() != 3 { return Err("Invalid revision.") }
+    let prior = revision.at(1)
+    ancestor(root,prior,commit)?
+    host_check(root,w,mac,"macos-arm64",commit,prior,evidence)?
+    host_check(root,w,linux,"linux-x86_64",commit,prior,evidence)?
+    print(f"Release records match {commit}. Review the underlying evidence before publishing.")
+    Ok(0)
+}
+
+fn stable(root: String, w: String, commit: String, dir: String, trust: String, evidence: String) -> Result[Int,String] {
+    cd(dir)?
+    let paths = ["pilot.tsv","signoff.tsv","review.tsv","mac/soak.status","mac/results.sha256","linux/results.sha256","mac/dist/tachyon-macos-arm64.tar.gz","linux/dist/tachyon-linux-x86_64.tar.gz"]
+    var rows = [f"tachyon-stable-v2 {commit}"]
+    for row in sums(paths,w)? { rows = rows.push(row) }
+    if trust == "" { for row in rows { print(row) }; return Ok(0) }
+    let expected = f"{w}/manifest"
+    put(expected,rows)?
+    compare(expected,"release.manifest")?
+    if run_files(["/usr/bin/ssh-keygen","-Y","verify","-f",trust,"-I","tachyon-release","-n","tachyon-stable","-s","release.manifest.sig"],expected,"","") != 0 {
+        return Err("Release signature verification failed.")
+    }
+    let seconds = one([evidence,"review",commit,"review.tsv"],w)?
+    release(root,w,commit,f"{dir}/mac",f"{dir}/linux","pilot.tsv","signoff.tsv",evidence)?
+    cd(dir)?
+    check([evidence,"soak",seconds,"mac/soak.status","mac/dist/MANIFEST.sha256"])?
+    for name in ["mac","linux"] {
+        for marker in ["Two pinned libraries and the report rebuilt offline","Actor and worker integration passed.","The second and third compiler builds are byte-identical."] {
+            check(["/usr/bin/grep","-Fq",marker,f"{name}/tests.log"])?
+        }
+    }
+    print("Both signed host records passed. Review the evidence before distributing these archives.")
+    Ok(0)
+}
+
+fn log(cmd: List[String], path: String, w: String) -> Result[Int,String] {
+    let stdout = f"{w}/log-out"
+    let stderr = f"{w}/log-err"
+    clean(stdout)?
+    clean(stderr)?
+    let status = run_files(cmd,"-",stdout,stderr)
+    capture(["/bin/cat",stdout,stderr],path)?
+    if status != 0 { return Err(f"Check {path}.") }
+    Ok(0)
+}
+
+fn rehearse(root: String, w: String, commit: String, old: String, dest: String) -> Result[Int,String] {
+    if old == "" or textbyte(old,0) == 45 { return Err("Choose an earlier revision.") }
+    let prior = one(["/usr/bin/env","git","-C",root,"rev-parse","--verify",concat(old,"^{commit}")],w)?
+    ancestor(root,prior,commit)?
+    let host = platform()
+    if target_id() == 0 and one(["/usr/sbin/sysctl","-n","machdep.cpu.brand_string"],w)?.split("Apple M5").len() < 2 {
+        return Err("Rehearse this release on the M5.")
+    }
+    fresh(dest)?
+    cd(w)?
+    for dir in ["source","previous","installed","home"] { fresh(dir)? }
+    for dir in ["source","previous"] {
+        let id = if dir == "source" { commit } else { prior }
+        check(["/usr/bin/env","git","-C",root,"archive",f"--output={w}/{dir}.tar",id])?
+        check(tar().push("-xf").push(f"{dir}.tar").push("-C").push(dir))?
+        cd(dir)?
+        check([f"./bootstrap/native-{host}","--verify"])?
+        cd(w)?
+    }
+    let cli = f"{w}/source/bin/tachyon"
+    let installed = f"{w}/installed/tachyon"
+    cd("source")?
+    let base = ["/usr/bin/env",f"HOME={w}/home",cli]
+    log(base.push("test"),f"{dest}/tests.log",w)?
+    if run_files(base.push("bench"),"-",f"{dest}/benchmark.csv",f"{dest}/benchmark.log") != 0 { return Err("Benchmark failed.") }
+    log(base.push("package").push(f"{dest}/dist"),f"{dest}/package.log",w)?
+    cd(f"{dest}/dist")?
+    verify("SHA256SUMS",w)?
+    check(tar().push("-xzf").push(f"tachyon-{host}.tar.gz").push("-C").push(f"{w}/installed"))?
+    cd(installed)?
+    verify("MANIFEST.sha256",w)?
+    compare("build/tachyon",f"{w}/source/build/tachyon")?
+    log(base.push("upgrade-check").push(f"{w}/previous"),f"{w}/upgrade",w)?
+    check(["/bin/mv",f"{dest}/tests.log",f"{w}/tests"])?
+    capture(["/bin/cat",f"{w}/tests",f"{w}/upgrade"],f"{dest}/tests.log")?
+    log(base.push("rollback").push(f"{w}/previous").push(installed),f"{dest}/rollback.log",w)?
+    cd(dest)?
+    write_scratch("revision.tsv",f"{commit}\t{prior}\t{host}\n")?
+    put("results.sha256",sums(release_files(host),w)?)?
+    print(f"Saved {host} release evidence for {commit} in {dest}.")
+    Ok(0)
+}
+
+fn command(root: String, w: String) -> Result[Int,String] {
+    let action = arg(1)?
+    let a = argument(2)
+    let b = argument(3)
+    let c = argument(4)
+    let cli = f"{root}/bin/tachyon"
+    if action == "setup" and missing(2) {
+        check([cli,f"{root}/tools/pre-push.ty","--production","-o",f"{w}/hook"])?
+        return prepare(root,w,f"{w}/hook")
+    }
+    if action == "package" and missing(4) {
+        let key = if missing(3) { "" } else { full(b)? }
+        return package(root,full(a)?,w,key)
+    }
+    if action == "verify-package" and missing(4) { return verify_package(full(a)?,full(b)?,w) }
+    if action == "upgrade-check" and missing(3) { return upgrade(root,full(a)?,w) }
+    if action == "rollback" and missing(4) { return rollback(full(a)?,full(b)?,w) }
+    if action == "digest" {
+        if a == "-c" and missing(4) { return verify(b,w) }
+        if missing(2) or (a == "-" and missing(3)) {
+            let input = f"{w}/input"
+            if run_files(["/bin/cat"],"",input,"") != 0 { return Err("Cannot read digest input.") }
+            let h = hash(input,w)?
+            print(f"{h}  -")
+            return Ok(0)
+        }
+        var i = 2
+        while not missing(i) {
+            let path = arg(i)?
+            let h = hash(full(path)?,w)?
+            print(f"{h}  {path}")
+            i = i+1
+        }
+        return Ok(0)
+    }
+    let commit = tag(root,a,w)?
+    if action == "rehearse" and missing(5) { return rehearse(root,w,commit,b,full(c)?) }
+    let evidence = f"{w}/evidence"
+    check([cli,f"{root}/tools/evidence.ty","--production","-o",evidence])?
+    if action == "stable-manifest" and missing(4) { return stable(root,w,commit,full(b)?,"",evidence) }
+    if action == "stable-check" and missing(5) { return stable(root,w,commit,full(b)?,full(c)?,evidence) }
+    if action == "release-check" and missing(7) {
+        return release(root,w,commit,full(b)?,full(c)?,full(arg(5)?)?,full(arg(6)?)?,evidence)
+    }
+    Err("Check the command and arguments.")
+}
+
+fn main() {
+    workspace(4194304)
+    let id = process_id()
+    let root = argument(0)
+    let tmp = f"{root}/build/.maint-{id}"
+    if id <= 0 or textbyte(root,0) != 47 or not make_directory(tmp) { quit(1) }
+    let result = command(root,tmp)
+    if not change_directory(root) or run_process(["/bin/rm","-rf",tmp]) != 0 { quit(1) }
+    match result {
+        Ok(status) => quit(status)
+        Err(problem) => { message(problem); quit(1) }
+    }
+}

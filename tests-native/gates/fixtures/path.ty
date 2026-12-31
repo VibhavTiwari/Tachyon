@@ -1,0 +1,10 @@
+fn main() {
+    match open_file("data file\u0000a") {
+        Ok(f) => print("opened")
+        Err(e) => print(e)
+    }
+    match write_file("report\u0000a", "new") {
+        Ok(n) => print(n)
+        Err(e) => print(e)
+    }
+}

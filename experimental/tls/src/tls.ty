@@ -1,0 +1,96 @@
+module tls
+
+// Use a dedicated trust store, never a name from the network. Restrict the
+// peer address to loopback. The name is used for both SNI and verification.
+pub fn provider() -> Result[String,String] {
+    if target_id()==0 {
+        let path = "/opt/homebrew/opt/openssl@3/bin/openssl"
+        if path_kind(path)==1 { return Ok(path) }
+        return Err("This experiment needs OpenSSL 3 at /opt/homebrew/opt/openssl@3/bin/openssl.")
+    }
+    if path_kind("/usr/bin/openssl")!=1 { return Err("This experiment needs OpenSSL 3 at /usr/bin/openssl.") }
+    Ok("/usr/bin/openssl")
+}
+
+pub fn valid_hostname(name: String) -> Bool {
+    if textlen(name)==0 or textlen(name)>253 { return false }
+    var alpha = false
+    for part in name.split(".") {
+        let n = textlen(part)
+        if n==0 or n>63 or textbyte(part,0)==45 or textbyte(part,n-1)==45 { return false }
+        for i in 0 until n {
+            let c = textbyte(part,i)
+            if (c>=65 and c<=90) or (c>=97 and c<=122) { alpha = true }
+            else if c!=45 and (c<48 or c>57) { return false }
+        }
+    }
+    alpha
+}
+
+fn remaining(end: Int) -> Int {
+    let now = monotonic_us()
+    if now<0 or now>=end { return 0 }
+    (end-now+999)/1000
+}
+
+// The peer closes after one reply. The process must successfully verify
+// the peer and receive a complete TLS close notification before publication.
+fn exchange(slot: Int,message: String,start: Int,capacity: Int,end: Int) -> Result[Int,String] {
+    for i in 0 until textlen(message) { setbyte(start+i,textbyte(message,i)) }
+    var sent = 0
+    while sent<textlen(message) {
+        let ms = remaining(end)
+        if ms==0 or lane_writable(slot,ms)<=0 { return Err("TLS write deadline expired.") }
+        let n = lane_send(slot,start+sent,textlen(message)-sent)
+        if n<=0 { return Err("Incomplete TLS request.") }
+        sent = sent+n
+    }
+    if lane_shutdown(slot)!=0 { return Err("Request channel did not close.") }
+    var size = 0
+    while true {
+        let ms = remaining(end)
+        if ms==0 or lane_ready(slot,ms)<=0 { return Err("TLS read deadline expired.") }
+        let n = lane_read(slot,start+size,capacity+1-size)
+        if n<0 { return Err("TLS read failed.") }
+        if n==0 { break }
+        size = size+n
+        if size>capacity { return Err("TLS reply exceeds the byte limit.") }
+    }
+    while remaining(end)>0 {
+        let code = worker_poll(slot)
+        if code==0 { return Ok(size) }
+        if code!= -3 { return Err("TLS verification or transport failed.") }
+        lane_sleep(1)
+    }
+    Err("TLS process did not finish before the deadline.")
+}
+
+// The caller supplies a free slot and capacity+1 private bytes. A rejected
+// exchange exposes no partial data. An invalid argument touches no storage.
+pub fn tls_local(slot: Int,name: String,port: Int,ca: String,message: String,start: Int,capacity: Int,timeout_ms: Int) -> Result[Int,String] {
+    if not valid_hostname(name) or port<1 or port>65535 { return Err("Use a DNS name and a local port from 1 to 65535.") }
+    if textbyte(ca,0)!=47 or path_kind(ca)!=1 { return Err("Supply an absolute path to a trusted PEM certificate file.") }
+    if slot<1 or slot>31 or timeout_ms<1 or timeout_ms>60000 { return Err("Choose a free child slot and a 1 to 60000 ms timeout.") }
+    if start<0 or capacity<1 or capacity>1048576 or start>=workspace_size() or capacity>=workspace_size()-start {
+        return Err("Reserve one extra byte beyond the response capacity.")
+    }
+    if textlen(message)>capacity or textlen(message)>16384 { return Err("Request too large.") }
+    let command = ["/usr/bin/env","-i","LC_ALL=C",provider()?,"s_client","-quiet","-ign_eof","-nocommands","-tls1_3",
+        "-connect",f"127.0.0.1:{port}","-servername",name,"-verify_hostname",name,"-verify_return_error","-verify_quiet",
+        "-verify_depth","5","-purpose","sslserver","-x509_strict","-no-CApath","-no-CAfile","-no-CAstore","-verifyCAfile",ca]
+    let now = monotonic_us()
+    if now<0 or lane_spawn(slot,command)<=0 { return Err("Cannot start TLS provider.") }
+    let outcome = exchange(slot,message,start,capacity,now+timeout_ms*1000)
+    lane_close(slot)
+    if worker_poll(slot)== -3 { worker_cancel(slot) }
+    let keep = match outcome { Ok(n) => n, Err(_) => 0 }
+    // Clear any unsent application bytes and the overrun sentinel.
+    let clear = if keep==0 { capacity+1 } else { textlen(message) }
+    if clear>keep { for i in keep until clear { setbyte(start+i,0) } }
+    outcome
+}
+
+test "server names cannot carry routes, addresses, flags or wildcard patterns" {
+    for name in ["localhost","a.test","Tachyon-2.test"] { assert valid_hostname(name) }
+    for name in ["","a..b","-x","a-","b.","*.example","127.0.0.1","[::1]","a/b","a:3","a b"] { assert not valid_hostname(name) }
+}

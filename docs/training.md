@@ -1,25 +1,24 @@
 # Train and serve a tiny transformer
 
-This two-token experiment tests attention, reproducibility and recovery. Tachyon implements the model, gradients, updates, prediction, [packet checks and promotion rules](../experimental/training/batch.ty). A zsh host launcher supplies process pipes, locking and deadlines. The remaining loopback HTTP adapter uses Perl for sockets and child processes. The checker uses the compiler’s existing SHA-256 implementation. The packaging command assembles that source with the training rules before compilation.
+This two-token experiment tests attention, reproducibility and recovery. Tachyon implements the model, gradients, updates, prediction, [packet checks and promotion rules](../experimental/training/batch.ty). The [Tachyon coordinator](../experimental/host/src/train.ty) supplies process channels, locking and deadlines. The [HTTP service](../experimental/host/src/server.ty) handles requests over loopback and keeps the current and previous approved models in memory. The checker uses the compiler’s existing SHA-256 implementation. The packaging command assembles that source with the training rules before compilation.
 
 ## Build and train
 
 Run from a trusted checkout in a private working directory.
 
 ```sh
-t=experimental/training
 work=$(mktemp -d)
-"$t/package" "$work/kit"
+./bin/tachyon training package "$work/kit"
 ./bin/tachyon "$work/kit/app" --production -o "$work/worker"
 mkdir "$work/v1" "$work/v2"
-"$t/drive" "$work/worker" "$work/v1" 1 12
+./bin/tachyon training drive "$work/worker" "$work/v1" 1 12
 cp "$work/v1/checkpoint" "$work/v2/"
-"$t/drive" "$work/worker" "$work/v2" 2 20
+./bin/tachyon training drive "$work/worker" "$work/v2" 2 20
 ```
 
-The [packager](../experimental/training/package) publishes two version 1.0.0 libraries to a new local registry. Pin `attention 1.0.0` for inference or `learn 1.0.0` for training. The second depends on the first. Run `./bin/tachyon resolve PROJECT "$work/kit/registry"` to generate an offline lock and cache. The [example project](../experimental/training/app/src/main.ty) uses both libraries.
+The [packager](../experimental/host/src/train.ty) publishes two version 1.0.0 libraries to a new local registry. Pin `attention 1.0.0` for inference or `learn 1.0.0` for training. The second depends on the first. Run `./bin/tachyon resolve PROJECT "$work/kit/registry"` to generate an offline lock and cache. The [example project](../experimental/training/app/src/main.ty) uses both libraries.
 
-The final two arguments to [drive](../experimental/training/drive) are the CPU worker count (1–6) and the target step (0–99,999). A fresh run starts from fixed weights. An existing checkpoint resumes at the next step. The first result line is validation mean squared error. Nine predictions follow, ordered by the first token and then the second.
+The final two arguments to [drive](../experimental/host/src/train.ty) are the CPU worker count (1–6) and the target step (0–99,999). A fresh run starts from fixed weights. An existing checkpoint resumes at the next step. The first result line is validation mean squared error. Nine predictions follow, ordered by the first token and then the second.
 
 ## What the model learns
 
@@ -34,7 +33,7 @@ For the two logits, the probability of the first token is the sigmoid of their d
 ```sh
 mkdir "$work/lost"
 cp "$work/v1/checkpoint" "$work/lost/"
-"$t/drive" "$work/worker" "$work/lost" 2 20 14
+./bin/tachyon training drive "$work/worker" "$work/lost" 2 20 14
 cmp "$work/v2/checkpoint" "$work/lost/checkpoint"
 ```
 
@@ -44,10 +43,10 @@ Each checkpoint names the exact worker binary by digest and stores the step and 
 
 ## Serve and roll back
 
-Start the endpoint in the same shell. Keep the directory path from the training step.
+Run the endpoint from the checkout. Keep the directory path from the training step.
 
 ```sh
-"$t/serve" "$work/worker" "$work" 8181
+./bin/tachyon training serve "$work/worker" "$work" 8181
 ```
 
 In another terminal, set `work` to that same path. The first request uses v1. The next request evaluates the candidate before switching. The previous version remains addressable.
@@ -69,9 +68,9 @@ This single-request-at-a-time service binds to loopback. It offers no user authe
 
 ## Measurements and limits
 
-Run `./experimental/training/test` for development and production. Both modes trained from validation error 0.49220955 to 0.02698737 after 20 steps. Resuming at step 12 and killing a worker at step 14 produced the same final checkpoint as uninterrupted training in that mode. All nine predictions and validation loss were identical across both modes and worker counts. The test also rejects a damaged checkpoint, out-of-range weights with a valid digest, symlinks, mismatched worker binaries and concurrent writers, builds with the registry offline and probes a live endpoint with valid, inaccurate and over-budget versions.
+Run `./bin/tachyon training test` for development and production. Both modes trained from validation error 0.49220955 to 0.02698737 after 20 steps. Resuming at step 12 and killing a worker at step 14 produced the same final checkpoint as uninterrupted training in that mode. All nine predictions and validation loss were identical across both modes and worker counts. The test also rejects a damaged checkpoint, out-of-range weights with a valid digest, symlinks, mismatched worker binaries and concurrent writers, builds with the registry offline and probes a live endpoint with valid, inaccurate and over-budget versions. The probe also requests a discarded model and malformed token IDs. It verifies complete HTTP responses over the loopback connection.
 
-Nine paired 20-step production runs on shared Linux x86-64 alternated the order of one and two workers. Each run used a new directory. The native checker stays alive for the training run and closes before the final report. Timings include worker launches, gradient collection, reduction and checkpoint writes. They exclude checker compilation, initial setup and the final report.
+Before the Tachyon coordinator replaced the original launcher, nine paired 20-step production runs on shared Linux x86-64 alternated the order of one and two workers. Each run used a new directory. The native checker stays alive for the training run and closes before the final report. Timings include worker launches, gradient collection, reduction and checkpoint writes. They exclude checker compilation, initial setup and the final report.
 
 | CPU workers | Median | Range | Largest sampled worker RSS sum |
 | ---: | ---: | ---: | ---: |

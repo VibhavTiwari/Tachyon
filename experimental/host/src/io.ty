@@ -1,0 +1,290 @@
+module io
+
+// All child commands use argument vectors, never command text. Each test
+// and public operation owns a fresh directory for private staging.
+pub fn home() -> String {
+    match arg(0) { Ok(path) => path, Err(_) => "" }
+}
+
+pub fn tool() { concat(home(),"/bin/tachyon") }
+
+pub fn base(name: String) { concat(home(),concat("/experimental/",name)) }
+
+pub fn emit(s: String, error: Bool) {
+    var at = 0
+    while at < textlen(s) {
+        let n = if textlen(s)-at < 4096 { textlen(s)-at } else { 4096 }
+        for i in 0 until n { setbyte(i,textbyte(s,at+i)) }
+        if error {
+            if warn(0,n) != 0 { quit(1) }
+        } else if send(0,n) != 0 { quit(1) }
+        at = at+n
+    }
+    0
+}
+
+pub fn note(s: String) { emit(concat(s,"\n"),true) }
+
+pub fn ok(command: List[String]) -> Result[Int,String] {
+    let code = run_process(command)
+    if code != 0 { return Err(f"Command {command.first()} failed with status {code}.") }
+    Ok(0)
+}
+
+pub fn directory(path: String) -> Result[Int,String] {
+    if not make_directory(path) { return Err(f"Expected a fresh directory at {path}.") }
+    Ok(0)
+}
+
+pub fn remove_file(path: String) -> Result[Int,String] {
+    if path_kind(path) == 0 { return Ok(0) }
+    ok(["/bin/rm","-f",path])
+}
+
+pub fn limit(text: String, maximum: Int) -> Result[Int,String] {
+    if textlen(text) == 0 or (textlen(text)>1 and textbyte(text,0) == 48) { return Err("Expected a decimal integer.") }
+    var n = 0
+    for i in 0 until textlen(text) {
+        let d = textbyte(text,i)-48
+        if d < 0 or d > 9 or d > maximum or n > (maximum-d)/10 { return Err(f"Expected a number between 0 and {maximum}.") }
+        n = n*10+d
+    }
+    Ok(n)
+}
+
+pub fn fill(path: String, start: Int, cap: Int) -> Result[Int,String] {
+    if path_kind(path) != 1 { return Err(f"Use a regular file for {path}.") }
+    let file = open_file(path)?
+    var total = 0
+    while total < cap {
+        let n = read_block(file,start+total,cap-total)
+        if n < 0 { return Err("Read error.") }
+        if n == 0 { break }
+        total = total+n
+    }
+    Ok(total)
+}
+
+pub fn snapshot(path: String, dst: String) -> Result[Int,String] {
+    let n = fill(path,0,8193)?
+    if n > 8192 { return Err(f"{path} exceeds 8192 bytes.") }
+    for i in 0 until n {
+        if octet(i) == 0 { return Err("Remove the NUL byte.") }
+    }
+    write_scratch_block(dst,0,n)
+}
+
+pub fn lines(path: String) -> Result[List[String],String] {
+    let f = open_file(path)?
+    var items: List[String] = []
+    while true {
+        match read_line(f) {
+            Ok(s) => { items = items.push(s) }
+            Err(reason) => { if reason != "eof" { return Err(reason) }; break }
+        }
+    }
+    Ok(items)
+}
+
+pub fn contents(path: String) -> Result[String,String] {
+    let rows = lines(path)?
+    if rows.len() == 0 { return Ok("") }
+    Ok(concat(rows.join("\n"),"\n"))
+}
+
+pub fn same(a: String,b: String) -> Result[Int,String] {
+    if run_process(["/usr/bin/cmp","-s",a,b]) != 0 { return Err(f"Contents differ between {a} and {b}.") }
+    Ok(0)
+}
+
+pub fn call(cmd: List[String], input_path: String, dst: String) -> Result[Int,String] {
+    if dst != "" and dst != "-" { remove_file(dst)? }
+    let status = run_files(cmd,input_path,dst,"")
+    if status != 0 { return Err(f"{cmd.first()} returned {status}.") }
+    Ok(0)
+}
+
+pub fn digest_of(w: String, path: String) -> Result[String,String] {
+    let mac = target_id() == 0
+    let command = if mac { ["/usr/bin/openssl","dgst","-sha256"] } else { ["/usr/bin/sha256sum"] }
+    let output = f"{w}/digest"
+    call(command,path,output)?
+    let fields = contents(output)?.trim().split(" ")
+    let key = if mac { fields.last() } else { fields.first() }
+    if textlen(key) != 64 { return Err("Expected a SHA-256 digest.") }
+    Ok(key)
+}
+
+pub fn exec_input(w: String, cmd: List[String], data: String) -> Result[String,String] {
+    let input_path = f"{w}/packet"
+    let destination = f"{w}/reply"
+    write_scratch(input_path,data)?
+    call(cmd,input_path,destination)?
+    contents(destination)
+}
+
+pub fn record(w: String, cmd: List[String], input_path: String, status: Int) -> Result[String,String] {
+    let destination = f"{w}/out"
+    let errors = f"{w}/err"
+    remove_file(destination)?
+    remove_file(errors)?
+    let code = run_files(cmd,input_path,destination,errors)
+    if code != status {
+        note(contents(errors)?)
+        return Err(f"Expected {status}, saw {code} from {cmd.join(" ")}.")
+    }
+    contents(destination)
+}
+
+pub fn repeat_text(s: String, n: Int) -> String {
+    var list: List[String] = []
+    for i in 0 until n { list = list.push(s) }
+    list.join("")
+}
+
+pub fn until_exit(slot: Int, deadline: Int) -> Int {
+    var spins = 0
+    while true {
+        let code = worker_poll(slot)
+        let now = monotonic_us()
+        if now < 0 or now >= deadline {
+            if code == -3 { worker_cancel(slot) }
+            return if now < 0 { 125 } else { 124 }
+        }
+        if code != -3 { return code }
+        if spins<16 { spins = spins+1 } else { lane_sleep(1) }
+    }
+    125
+}
+
+pub fn timed(cmd: List[String], input_path: String, path: String, deadline: Int) -> Int {
+    if spawn_files(cmd,input_path,path,"",1) <= 0 { return 125 }
+    until_exit(1,deadline)
+}
+
+
+pub fn expect(condition: Bool, detail: String) -> Result[Int,String] {
+    if not condition { return Err(detail) }
+    Ok(0)
+}
+
+pub fn has(text: String, part: String) -> Bool { text.split(part).len() > 1 }
+
+pub fn equal(actual: String, expected: String) -> Result[Int,String] {
+    if actual != expected { return Err(f"Expected {expected} but saw {actual}.") }
+    Ok(0)
+}
+
+pub fn test_host(w: String) -> Result[String,String] {
+    let self = executable_arg()?
+    if textbyte(self,0)==47 and path_kind(self)==1 { return Ok(self) }
+    let exe = f"{w}/host"
+    ok([tool(),base("host"),"--production","-o",exe])?
+    Ok(exe)
+}
+
+pub fn reject(w: String, cmd: List[String], input_path: String) -> Result[String,String] {
+    let destination = f"{w}/out"
+    let errors = f"{w}/err"
+    remove_file(destination)?
+    remove_file(errors)?
+    let code = run_files(cmd,input_path,destination,errors)
+    if code <= 0 or code >= 126 { return Err(f"Expected a rejection, saw {code} from {cmd.join(" ")}.") }
+    contents(destination)
+}
+
+pub fn replace_all(s: String, original: String, replacement: String) { s.split(original).join(replacement) }
+
+pub fn project(p: String) -> Result[Int,String] {
+    directory(p)?
+    directory(f"{p}/src")?
+    write_scratch(f"{p}/Tachyon.toml","entry = \"main\"\n")
+}
+
+pub fn points() -> Result[String,String] {
+    let rows = lines(concat(base("data"),"/points.csv"))?
+    expect(rows.len()==122,"Expected 121 training rows.")?
+    Ok(concat(rows.slice(1,122).join("\n").split(",").join("\n"),"\n"))
+}
+
+pub fn absolute(path: String) -> Result[String,String] {
+    if path == "" { return Err("Expected a file path.") }
+    if textbyte(path,0)==47 { return Ok(path) }
+    // Resolve relative paths against the caller's working directory.
+    let dir = cwd()?
+    Ok(f"{dir}/{path}")
+}
+
+pub fn cancel_all(count: Int) {
+    for i in 1 to count {
+        if worker_poll(i)== -3 { worker_cancel(i) }
+    }
+    0
+}
+
+pub fn cap_memory(command: List[String], bytes: Int) -> List[String] {
+    var cmd = ["/usr/bin/prlimit",f"--as={bytes}","--"]
+    for item in command { cmd = cmd.push(item) }
+    cmd
+}
+
+// Host protocols use printable ASCII and explicit line endings. Read raw
+// lengths before interpreting a packet as text, including partial reads.
+pub fn ascii(start: Int,end: Int) -> Result[String,String] {
+    let chars = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    var letters: List[String] = []
+    for i in start until end {
+        let b = octet(i)
+        if b==10 { letters = letters.push("\n") }
+        else if b==13 { letters = letters.push("\r") }
+        else if b>=32 and b<127 { letters = letters.push(text_slice(chars,b-32,b-31)) }
+        else { return Err("Malformed protocol byte.") }
+    }
+    Ok(letters.join(""))
+}
+
+pub fn remaining(deadline: Int) -> Int {
+    let now = monotonic_us()
+    if now<0 or now>=deadline { return 0 }
+    (deadline-now+999)/1000
+}
+
+pub fn transmit(slot: Int,total: Int,deadline: Int) -> Result[Int,String] {
+    var sent = 0
+    while sent < total {
+        let ms = remaining(deadline)
+        if ms<=0 or lane_writable(slot,ms)<=0 { return Err("Write deadline expired.") }
+        let n = lane_send(slot,sent,total-sent)
+        if n<=0 { return Err("Could not finish sending a packet.") }
+        sent = sent+n
+    }
+    Ok(sent)
+}
+
+pub fn request(slot: Int,data: String,deadline: Int) -> Result[Int,String] {
+    if textlen(data)>8192 { return Err("Packet too large.") }
+    for i in 0 until textlen(data) { setbyte(i,textbyte(data,i)) }
+    transmit(slot,textlen(data),deadline)
+}
+
+pub fn receive(slot: Int,expected: Int,cap: Int,deadline: Int) -> Result[String,String] {
+    var count = 0
+    var rows = 0
+    while count < cap {
+        let ms = remaining(deadline)
+        if ms<=0 or lane_ready(slot,ms)<=0 { return Err("Read deadline expired.") }
+        let n = lane_read(slot,count,cap-count)
+        if n<0 { return Err("Worker read failed.") }
+        if n==0 {
+            if expected>0 { return Err("Incomplete packet.") }
+            return ascii(0,count)
+        }
+        for i in count until count+n { if octet(i)==10 { rows = rows+1 } }
+        count = count+n
+        if expected>0 and rows>=expected and count<cap {
+            if rows!=expected or octet(count-1)!=10 { return Err("Unexpected trailing bytes.") }
+            return ascii(0,count)
+        }
+    }
+    Err("Oversized reply.")
+}

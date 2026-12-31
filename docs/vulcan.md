@@ -24,7 +24,7 @@ The comparison alternated the order of the two compilers on successive trials. E
 
 The nested loop benefited from inlining. Clean builds and the other two run times had slower medians in this sample. Comparing the sum and tensor executables byte by byte found one changed byte per file, in the stack limit. Host load varied enough to make small differences inconclusive. Repeat on a quiet machine before using the figures to predict another project's performance.
 
-Run `./tools/bench` for the 514-function build, edit, sum and tensor workloads. Run `./tools/bench-workers` for the worker comparison and nested loop.
+Run `./bin/tachyon bench` for the 514-function build, edit, sum and tensor workloads. Run `./bin/tachyon bench-workers` for the worker comparison and nested loop.
 
 ## One or four workers
 
@@ -58,7 +58,7 @@ On Linux x86-64, `fn main() { 42 }` produces 9,108 bytes in production. Adding `
 ## Correctness and limits
 
 - [Source cases](../tests-native/vulcan.cases) cover weighted byte addition, subtraction, tails, overlapping read-only slices, arithmetic overflow, ordered floating-point results and calls with up to 16 inputs. The vector path only accepts monotone integer updates. A negative, variable or overly large multiplier keeps the original loop.
-- [Backend checks](../tests-native/backend) exercise a function with 1,400 local slots and 20,000 nested calls. A separate overflow case verifies that excessive recursion stops at the stack guard. Command-line programs have a 768 KiB stack budget. The iOS object keeps its 512 KiB budget.
-- `./tests-native/backend --stress` generated a 34 MiB source file. Its token reservation crossed 1 GiB and its 17 MiB literal exceeded both the old 16 MiB image limit and the ARM64 near-address range. The Linux x86-64 executable occupied 17,834,936 bytes. It printed the first literal and the exact length of the second. The ordinary and requested four-worker builds matched. The latter took the single-process fallback for a large checked program.
+- [Backend checks](../tests-native/gates/src/backend.ty) exercise a function with 1,400 local slots and 20,000 nested calls. A separate overflow case verifies that excessive recursion stops at the stack guard. Command-line programs have a 768 KiB stack budget. The iOS object keeps its 512 KiB budget.
+- `./bin/tachyon run tests-native/gates --production -- backend "$PWD" "$PWD/build/backend-stress" --stress` generated a 34 MiB source file. Its token reservation crossed 1 GiB and its 17 MiB literal exceeded both the old 16 MiB image limit and the ARM64 near-address range. The Linux x86-64 executable occupied 17,834,936 bytes. It printed the first literal and the exact length of the second. The ordinary and requested four-worker builds matched. The latter took the single-process fallback for a large checked program.
 - The [shared instruction prototype](../compiler/machine.ty) keeps direct calls and literal references symbolic until each CPU backend lowers them. A comparison during development used the same compiler with the previous relocation path, before adding the new test cases. All 879 source fixtures across two modes and seven targets matched. That includes 9,870 generated images and 2,436 rejections with matching diagnostics. This comparison verified emitted bytes without testing other devices.
 - The shared layer stays limited to these two operations. It removes the ARM64 short-address limit from x86-64 and RISC-V relocation handling. ARM64 uses a short branch through a nearby address calculation only for distant literals. Most arithmetic still uses the existing instruction forms. A wider replacement needs separate evidence.

@@ -11,7 +11,7 @@ Use the [syntax guide](syntax.md#typed-tensors) for complete programs. Tensor di
 | Other numeric types and Bool | 8 | One checked scalar value |
 | Managed values | 8 | One reference to a separate value |
 
-A tensor that owns its cells requests 48 bytes for its header, 16 bytes per axis and the payload. The allocator has its own bookkeeping and can round the request up. A 17 by 19 tensor holds 323 cells. The [allocation probe](../tests-native/owners) checks for requests of 403 bytes with UInt8 and 1,372 bytes with Float32. Transposing either matrix requests 80 bytes for a new descriptor.
+A tensor that owns its cells requests 48 bytes for its header, 16 bytes per axis and the payload. The allocator has its own bookkeeping and can round the request up. A 17 by 19 tensor holds 323 cells. The [allocation probe](../tests-native/gates/src/ownership.ty) checks for requests of 403 bytes with UInt8 and 1,372 bytes with Float32. Transposing either matrix requests 80 bytes for a new descriptor.
 
 A tensor view retains its backing storage. Releasing the original name leaves the view valid. The final owner releases the allocation, including each managed value held by the original tensor. An index map left by a previous reshape is retained only while needed. Keeping a small view can keep a large allocation alive.
 

@@ -1,0 +1,941 @@
+// Native development commands. No untrusted path is used as a command.
+fn check(cmd: List[String]) -> Result[Int,String] {
+    let status = run_process(cmd)
+    if status != 0 { let line = cmd.join(" "); return Err(f"Command failed ({status}) {line}") }
+    Ok(0)
+}
+
+fn lines(path: String) -> Result[List[String],String] {
+    let file = open_file(path)?
+    var rows: List[String] = []
+    while true {
+        match read_line(file) {
+            Ok(row) => { rows = rows.push(row) }
+            Err(problem) => { if problem != "eof" { return Err(problem) }; break }
+        }
+    }
+    Ok(rows)
+}
+
+fn first(path: String) -> Result[String,String] { read_line(open_file(path)?) }
+
+fn capture(cmd: List[String], dest: String) -> Result[Int,String] {
+    if path_kind(dest) == 1 { check(["/bin/rm","-f",dest])? }
+    if run_files(cmd,"-",dest,"") != 0 { return Err("The command failed.") }
+    Ok(0)
+}
+
+fn folder(path: String) -> Result[Int,String] {
+    if path_kind(path) == 0 { make_directory(path) }
+    if path_kind(path) != 2 { return Err(f"Expected a directory at {path}.") }
+    Ok(0)
+}
+
+fn require(path: String, kind: Int) -> Result[Int,String] {
+    if path_kind(path) != kind { return Err(f"Unexpected file type or missing path at {path}.") }
+    Ok(0)
+}
+
+fn full(path: String) -> Result[String,String] {
+    if path == "" or path.split("\n").len() != 1 or path.split("\t").len() != 1 { return Err("Give a path without a tab or newline.") }
+    let base = cwd()?
+    if textbyte(path,0) == 47 { return Ok(path) }
+    Ok(f"{base}/{path}")
+}
+
+fn clean(dir: String) -> Result[Int,String] { check(["/bin/rm","-rf",dir]) }
+
+fn list(dir: String, tmp: String) -> Result[List[String],String] {
+    require(dir,2)?
+    capture(["/usr/bin/env","LC_ALL=C","/bin/ls","-1q",dir],f"{tmp}/ls")?
+    lines(f"{tmp}/ls")
+}
+
+fn same(a: String, b: String) -> Bool { run_files(["/usr/bin/cmp","-s",a,b],"-","-","-") == 0 }
+fn missing(i: Int) -> Bool {
+    match arg(i) {
+        Ok(_) => false
+        Err(reason) => reason == "argument"
+    }
+}
+
+fn argument(i: Int) -> String {
+    match arg(i) {
+        Ok(value) => value
+        Err(problem) => { if problem != "argument" { quit(2) }; "" }
+    }
+}
+
+
+
+fn message(s: String) {
+    for i in 0 until textlen(s) { setbyte(i,textbyte(s,i)) }
+    setbyte(textlen(s),10)
+    warn(0,textlen(s)+1)
+}
+
+fn bytes(at: Int, s: String) -> Int {
+    let n = textlen(s)
+    for i in 0 until n { setbyte(at+i,textbyte(s,i)) }
+    at+n
+}
+
+fn copy_source(file: String, at: Int) -> Result[Int, String] {
+    if path_kind(file) != 1 { return Err(f"Expected a regular file at {file}.") }
+    let source = open_file(file)?
+    var cursor = at
+    while true {
+        let space = workspace_size()-cursor
+        if space <= 0 { return Err("This source exceeds the build driver's 64 MiB input budget.") }
+        let n = read_block(source,cursor,space)
+        if n < 0 { return Err(f"Could not read {file}.") }
+        if n == 0 { break }
+        cursor = cursor+n
+    }
+    Ok(cursor)
+}
+
+
+fn digest(path: String, record: String) -> Result[String,String] {
+    let mac = target_id() == 0
+    let command = if mac { ["/usr/bin/openssl","dgst","-sha256",path] }
+        else { ["/usr/bin/sha256sum",path] }
+    if run_files(command,"-",record,"") != 0 { return Err("Could not calculate the file digest.") }
+    let source = open_file(record)?
+    let row = read_line(source)?
+    if textlen(row) < 64 { return Err("Incomplete digest.") }
+    let start = if mac { textlen(row)-64 } else { 0 }
+    let hash = text_slice(row,start,start+64)
+    for i in 0 until 64 {
+        let c = textbyte(hash,i)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) { return Err("Invalid digest.") }
+    }
+    Ok(hash)
+}
+
+fn hash(path: String, work: String) -> Result[String,String] {
+    require(path,1)?
+    let log = f"{work}/sha"
+    if path_kind(log) == 1 { clean(log)? }
+    digest(path,log)
+}
+
+fn put(path: String, rows: List[String]) -> Result[Int,String] {
+    let value = if rows.len() == 0 { "" } else { concat(rows.join("\n"),"\n") }
+    write_scratch(path,value)?
+    Ok(0)
+}
+
+fn space(c: Int) -> Bool { c == 32 or c == 9 }
+fn digit(c: Int) -> Bool { c >= 48 and c <= 57 }
+fn letter(c: Int) -> Bool { c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) }
+
+fn skip(line: String, start: Int) -> Int {
+    var i = start
+    while space(textbyte(line, i)) { i = i + 1 }
+    i
+}
+
+fn starts(line: String, start: Int, token: String) -> Bool {
+    if start + textlen(token) > textlen(line) { return false }
+    for i in 0 until textlen(token) {
+        if textbyte(line, start + i) != textbyte(token, i) { return false }
+    }
+    true
+}
+
+fn has(line: String, token: String) -> Bool {
+    if textlen(token) == 0 { return true }
+    for i in 0 until textlen(line) {
+        if textbyte(line, i) == textbyte(token, 0) and starts(line, i, token) { return true }
+    }
+    false
+}
+
+fn identifier(name: String) -> Bool {
+    if not letter(textbyte(name, 0)) { return false }
+    for i in 1 until textlen(name) {
+        let c = textbyte(name, i)
+        if not letter(c) and not digit(c) { return false }
+    }
+    true
+}
+
+fn digits(text: String, start: Int) -> Bool {
+    if start >= textlen(text) { return false }
+    for i in start until textlen(text) {
+        if not digit(textbyte(text, i)) { return false }
+    }
+    true
+}
+
+fn natural(text: String) -> Bool {
+    digits(text, 0) and (textlen(text) == 1 or textbyte(text, 0) != 48)
+}
+
+
+fn small(text: String) -> Int {
+    if textlen(text) > 5 or not natural(text) { return -1 }
+    var n = 0
+    for i in 0 until textlen(text) { n = n * 10 + textbyte(text, i) - 48 }
+    n
+}
+
+
+fn helper(root: String, name: String) -> Result[String,String] {
+    let src = f"{root}/tools/{name}.ty"
+    let app = f"{root}/build/{name}"
+    if path_kind(app) != 1 or newer_than(src,app) or newer_than(f"{root}/build/tachyon",app) {
+        if run_process([f"{root}/bin/tachyon",src,"--production","-o",app]) != 0 {
+            return Err(f"Cannot build {name}.")
+        }
+    }
+    Ok(app)
+}
+
+
+fn modules(project: String, tmp: String) -> Result[List[String],String] {
+    require(project,2)?
+    var names: List[String] = []
+    for file in list(f"{project}/src",tmp)? {
+        let n = textlen(file)
+        if n < 3 or text_slice(file,n-3,n) != ".ty" { continue }
+        if not identifier(text_slice(file,0,n-3)) { return Err(f"Invalid module {file}.") }
+        require(f"{project}/src/{file}",1)?
+        names = names.push(file)
+    }
+    if names.len() == 0 { return Err("Expected at least one source file.") }
+    Ok(names)
+}
+
+fn manifest(project: String, tmp: String) -> Result[List[String],String] {
+    var rows: List[String] = []
+    let files = modules(project,tmp)?
+    let dep = f"{project}/dependencies.txt"
+    if path_kind(dep) != 0 {
+        let h = hash(dep,tmp)?
+        rows = rows.push(f"{h}  dependencies.txt")
+    }
+    for file in files {
+        let h = hash(f"{project}/src/{file}",tmp)?
+        rows = rows.push(f"{h}  src/{file}")
+    }
+    Ok(rows)
+}
+
+fn copy_package(project: String, dest: String, expected: String, tmp: String) -> Result[Int,String] {
+    if not make_directory(f"{dest}/src") { return Err("Cannot stage sources.") }
+    for file in ["dependencies.txt","Publisher.sig"] {
+        let path = f"{project}/{file}"
+        if path_kind(path) != 0 { require(path,1)?; check(["/bin/cp",path,dest])? }
+    }
+    for file in modules(project,tmp)? { check(["/bin/cp",f"{project}/src/{file}",f"{dest}/src/"])? }
+    put(f"{dest}/SHA256SUMS",manifest(dest,tmp)?)?
+    if not same(f"{dest}/SHA256SUMS",expected) { return Err("Package changed during the copy.") }
+    Ok(0)
+}
+
+fn install(src: String, dest: String, expected: String, tmp: String, signer: List[String]) -> Result[Int,String] {
+    let pid = process_id()
+    let tick = monotonic_us()
+    let stage = f"{dest}.stage-{pid}-{tick}"
+    let lock = f"{dest}.lock"
+    if not make_directory(stage) { return Err("Cannot reserve package staging directory.") }
+    let result = stage_package(src,stage,dest,expected,tmp,signer,lock)
+    clean(stage)?
+    result
+}
+
+fn stage_package(src: String, stage: String, dest: String, expected: String, tmp: String,
+    signer: List[String], lock: String) -> Result[Int,String] {
+    copy_package(src,stage,expected,tmp)?
+    if signer.len() > 0 {
+        let h = hash(f"{stage}/SHA256SUMS",tmp)?
+        check([signer.at(0),"seal",stage,signer.at(1),signer.at(2),h,signer.at(3),tmp])?
+    }
+    if not make_directory(lock) { return Err("Another installation is in progress.") }
+    let ok = path_kind(dest) == 0 and run_process(["/bin/mv",stage,dest]) == 0
+    check(["/bin/rmdir",lock])?
+    if not ok { return Err("Could not install this version.") }
+    Ok(0)
+}
+
+fn deps(src: String, tools: String, tmp: String) -> Result[List[String],String] {
+    let path = f"{src}/dependencies.txt"
+    if path_kind(path) == 0 { let empty: List[String] = []; return Ok(empty) }
+    require(path,1)?
+    capture([tools,"deps",path],f"{tmp}/queue")?
+    lines(f"{tmp}/queue")
+}
+
+fn validate(tools: String, id: String, version: String) -> Result[Int,String] {
+    if not identifier(id) or run_process([tools,"version",version]) != 0 { return Err(f"Pin {id} to one exact version, for example 1.0.0.") }
+    Ok(0)
+}
+
+fn replace(src: String, dest: String, preserve: Bool) -> Result[Int,String] {
+    if path_kind(dest) != 0 { require(dest,1)? }
+    let pid = process_id()
+    let tick = monotonic_us()
+    let stage = f"{dest}.replace-{pid}-{tick}"
+    if not make_directory(stage) { return Err("Cannot reserve file staging directory.") }
+    let staged = f"{stage}/file"
+    var ok = true
+    if preserve { ok = run_process(["/bin/cp","-p",dest,staged]) == 0 }
+    ok = ok and run_process(["/bin/cp",src,staged]) == 0 and run_process(["/bin/mv","-f",staged,dest]) == 0
+    clean(stage)?
+    if not ok { return Err(f"Could not replace {dest}.") }
+    Ok(0)
+}
+
+fn resolve(tools: String, tmp: String, project: String, registry: String, snapshot: String, protected: String) -> Result[Int,String] {
+    let policy = f"{project}/Tachyon.publishers"
+    let pins = f"{tmp}/publishers"
+    let signed = path_kind(policy) != 0
+    let online = registry != ""
+    let cache = f"{project}/.tachyon-cache"
+    let lock = f"{project}/Tachyon.lock"
+    var files = modules(project,tmp)?
+    if signed { require(policy,1)?; check(["/bin/cp",policy,pins])? }
+    var queue = deps(project,tools,tmp)?
+    var locked: List[String] = []
+    var seen: List[String] = []
+    var resolved: List[String] = []
+    var paths: List[String] = []
+    if online { require(registry,2)?; folder(cache)? }
+    else {
+        require(lock,1)?
+        capture([tools,"lock",lock],f"{tmp}/locked")?
+        locked = lines(f"{tmp}/locked")?
+    }
+    if snapshot != "" and not make_directory(snapshot) { return Err("Cannot reserve private package snapshot.") }
+    var i = 0
+    while i < queue.len() {
+        let row = queue.at(i)
+        i = i+1
+        let pair = row.split(" ")
+        if pair.len() != 2 { return Err("Invalid dependency.") }
+        let id = pair.at(0)
+        let ver = pair.at(1)
+        validate(tools,id,ver)?
+        if seen.contains(row) { continue }
+        for entry in seen {
+            if entry.split(" ").at(0) == id { return Err(f"Conflicting versions of {id}.") }
+        }
+        seen = seen.push(row)
+        let src = f"{registry}/{id}/{ver}"
+        var sum = ""
+        var key = ""
+        let sums = f"{tmp}/sums"
+        let pin = f"{tmp}/pin"
+        if online {
+            require(f"{registry}/{id}",2)?
+            require(src,2)?
+            if path_kind(f"{src}/withdrawn") != 0 { return Err(f"{row} was withdrawn.") }
+            require(f"{src}/SHA256SUMS",1)?
+            put(sums,manifest(src,tmp)?)?
+            if not same(sums,f"{src}/SHA256SUMS") { return Err(f"Contents of {row} differ from its published digest.") }
+            sum = hash(sums,tmp)?
+            if signed {
+                capture([tools,"attest",src,id,ver,sum,pins,tmp],pin)?
+                key = first(pin)?
+            } else if path_kind(f"{src}/Publisher.sig") != 0 { return Err(f"Review the publisher of {id} in Tachyon.publishers before resolving.") }
+            folder(f"{cache}/{id}")?
+        } else {
+            for item in locked {
+                let parts = item.split(" ")
+                if parts.at(0) == id and parts.at(1) == ver {
+                    sum = parts.at(2)
+                    if parts.len() == 4 { key = parts.at(3) }
+                    break
+                }
+            }
+            if sum == "" { return Err(f"Missing lock entry for {row}. Run resolve first.") }
+        }
+        require(cache,2)?
+        require(f"{cache}/{id}",2)?
+        var slot = sum
+        if key != "" {
+            write_scratch(f"{tmp}/identity",f"{row} {sum} {key}\n")?
+            slot = concat("signed-",hash(f"{tmp}/identity",tmp)?)
+        }
+        var location = f"{cache}/{id}/{slot}"
+        if online and path_kind(location) == 0 {
+            let unsigned: List[String] = []
+            install(src,location,sums,tmp,unsigned)?
+        }
+        put(sums,manifest(location,tmp)?)?
+        if hash(sums,tmp)? != sum { return Err(f"Cached contents of {row} have changed.") }
+        if snapshot != "" {
+            if protected != "" {
+                for file in modules(location,tmp)? {
+                    if same_file(protected,f"{location}/src/{file}") { return Err(f"This would overwrite {file}.") }
+                }
+            }
+            if not make_directory(f"{snapshot}/{id}") { return Err("Cannot snapshot dependency.") }
+            copy_package(location,f"{snapshot}/{id}",sums,tmp)?
+            location = f"{snapshot}/{id}"
+        }
+        if signed {
+            capture([tools,"attest",location,id,ver,sum,pins,tmp],pin)?
+            if first(pin)? != key { return Err(f"Publisher pin changed for {id}.") }
+            resolved = resolved.push(f"{row} {sum} {key}")
+        } else {
+            if key != "" or path_kind(f"{location}/Publisher.sig") != 0 { return Err(f"Restore Tachyon.publishers to verify {id}.") }
+            resolved = resolved.push(f"{row} {sum}")
+        }
+        for file in modules(location,tmp)? {
+            if files.contains(file) { return Err(f"Two packages define module {file}. Remove the ambiguous import.") }
+            files = files.push(file)
+            paths = paths.push(f"{location}/src/{file}")
+        }
+        for item in deps(location,tools,tmp)? { queue = queue.push(item) }
+    }
+    put(f"{tmp}/resolved",resolved)?
+    capture(["/usr/bin/env","LC_ALL=C","sort",f"{tmp}/resolved"],f"{tmp}/sorted")?
+    if online { return replace(f"{tmp}/sorted",lock,false) }
+    if not same(lock,f"{tmp}/sorted") { return Err("Stale Tachyon.lock. Run resolve again.") }
+    for path in paths { print(path) }
+    Ok(0)
+}
+
+fn docs(cli: String, tools: String, project: String, tmp: String, publish: Bool) -> Result[Int,String] {
+    let example = f"{tmp}/example"
+    let src = f"{example}/src"
+    let entry = f"{src}/docEntry.ty"
+    let names = modules(project,tmp)?
+    folder(example)?
+    folder(src)?
+    write_scratch(f"{example}/Tachyon.toml","entry = \"docEntry\"\n")?
+    for file in names {
+        if file == "docEntry.ty" { return Err("Use another module name for documentation builds.") }
+        check(["/bin/cp",f"{project}/src/{file}",src])?
+    }
+    if path_kind(f"{project}/dependencies.txt") != 0 or path_kind(f"{project}/Tachyon.lock") != 0 {
+        capture([cli,"package-files",project,f"{tmp}/snapshot",""],f"{tmp}/deps")?
+        for file in lines(f"{tmp}/deps")? {
+            if file.split("/").last() == "docEntry.ty" { return Err("Rename the dependency docEntry.") }
+            check(["/bin/cp",file,src])?
+        }
+    }
+    let required = if publish { "1" } else { "0" }
+    var rows: List[String] = []
+    for file in names {
+        let id = text_slice(file,0,textlen(file)-3)
+        capture([tools,"doc",f"{project}/src/{file}",id,required,entry],f"{tmp}/doc")?
+        for row in lines(f"{tmp}/doc")? { rows = rows.push(row) }
+        if lane_size(entry) > 0 { check([cli,example,"--check"])? }
+    }
+    if rows.len() == 0 { return Err("No public functions. Export one with pub fn.") }
+    put(f"{tmp}/docs",rows)
+}
+
+fn one_format(tools: String, tmp: String, file: String, verify: Bool) -> Result[Int,String] {
+    require(file,1)?
+    let dest = f"{tmp}/formatted"
+    capture([tools,"fmt",file],dest)?
+    if same(dest,file) { return Ok(0) }
+    if verify { return Err(f"{file} needs formatting.") }
+    replace(dest,file,true)
+}
+
+fn execute(root: String, tmp: String) -> Result[Int,String] {
+    let cli = f"{root}/bin/tachyon"
+    let action = arg(1)?
+    let a = argument(2)
+    let b = argument(3)
+    let c = argument(4)
+    if action == "new" and missing(3) {
+        let path = full(a)?
+        if not make_directory(path) or not make_directory(f"{path}/src") { return Err("Choose a new directory.") }
+        write_file(f"{path}/Tachyon.toml","entry = \"main\"\n")?
+        write_file(f"{path}/src/main.ty","module main\npermissions scoped {}\n\nfn square(x) { x * x }\n\nfn main() { square(3) }\n\ntest \"square of three\" {\n    assert square(3) == 9\n}\n")?
+        write_file(f"{path}/.gitignore",".tachyon-cache/\n")?
+        print(f"Project created at {path}.")
+        return Ok(0)
+    }
+    let tools = helper(root,"dev-tools")?
+    if action == "fmt" {
+        let verify = a == "--check"
+        if not missing(if verify { 4 } else { 3 }) { return Err("Use fmt [--check] FILE.ty|PROJECT.") }
+        let path = full(if verify { b } else { a })?
+        if path_kind(path) == 2 {
+            for file in modules(path,tmp)? { one_format(tools,tmp,f"{path}/src/{file}",verify)? }
+            return Ok(0)
+        }
+        if path.split(".").last() != "ty" { return Err("Format a .ty file.") }
+        return one_format(tools,tmp,path,verify)
+    }
+    if action == "resolve" and missing(4) { return resolve(tools,tmp,full(a)?,full(b)?,"","") }
+    if action == "package-files" and missing(5) and (missing(3) or not missing(4)) {
+        let snapshot = if missing(3) { "" } else { full(b)? }
+        return resolve(tools,tmp,full(a)?,"",snapshot,c)
+    }
+    if action == "doc" and missing(4) {
+        docs(cli,tools,full(a)?,tmp,false)?
+        return Ok(run_process([tools,"search",f"{tmp}/docs",b]))
+    }
+    if action == "publish" and missing(7) {
+        let project = full(a)?
+        validate(tools,b,c)?
+        let registry = full(arg(5)?)?
+        folder(registry)?
+        folder(f"{registry}/{b}")?
+        let dest = f"{registry}/{b}/{c}"
+        if path_kind(dest) != 0 { return Err("This version is immutable. Use a new version.") }
+        if path_kind(f"{project}/Publisher.sig") != 0 { return Err("Publish from a source directory without Publisher.sig.") }
+        let sums = f"{tmp}/original"
+        put(sums,manifest(project,tmp)?)?
+        docs(cli,tools,project,tmp,true)?
+        var signer: List[String] = []
+        if not missing(6) { signer = [tools,b,c,full(arg(6)?)?] }
+        install(project,dest,sums,tmp,signer)?
+        print(hash(f"{dest}/SHA256SUMS",tmp)?)
+        return Ok(0)
+    }
+    if action == "withdraw" and missing(5) {
+        validate(tools,a,b)?
+        let dir = full(c)?
+        require(dir,2)?
+        require(f"{dir}/{a}",2)?
+        require(f"{dir}/{a}/{b}",2)?
+        if not make_directory(f"{dir}/{a}/{b}/withdrawn") { return Err("Cannot withdraw this version.") }
+        return Ok(0)
+    }
+    if action == "history" and missing(4) and identifier(a) {
+        let registry = full(b)?
+        require(registry,2)?
+        for v in list(f"{registry}/{a}",tmp)? {
+            let dir = f"{registry}/{a}/{v}"
+            if path_kind(dir) != 2 or path_kind(f"{dir}/SHA256SUMS") != 1 { continue }
+            let state = if path_kind(f"{dir}/withdrawn") == 0 { "available" } else { "withdrawn" }
+            print(f"{a} {v} {state}")
+        }
+        return Ok(0)
+    }
+    if action == "explain" and missing(3) {
+        let log = f"{tmp}/error"
+        if run_files([cli,full(a)?,"--check"],"-","-",log) == 0 {
+            print("The program passed the compiler's checks.")
+            return Ok(0)
+        }
+        warn(0,copy_source(log,0)?)
+        capture([tools,"explain",log],f"{tmp}/help")?
+        warn(0,copy_source(f"{tmp}/help",0)?)
+        return Ok(1)
+    }
+    return extra(root,cli,tools,tmp,action)
+}
+
+fn main() {
+    workspace(8388608)
+    let root = argument(0)
+    let pid = process_id()
+    let tick = monotonic_us()
+    let work = f"{root}/build/.developer-{pid}-{tick}"
+    if textbyte(root,0) != 47 or pid <= 0 or not make_directory(work) { quit(1) }
+    let result = execute(root,work)
+    if run_process(["/bin/rm","-rf",work]) != 0 { quit(1) }
+    match result {
+        Ok(n) => { if n < 0 { quit(1) }; quit(n) }
+        Err(problem) => { message(problem); quit(1) }
+    }
+}
+
+// Hold at most one record and one extra byte. Truncation and trailing bytes
+// are failures. Close and reap the child even when it stalls or overproduces.
+fn transfer(request: Int, response: Int) -> Result[Int,String] {
+    var sent = 0
+    while sent < request {
+        if lane_writable(1,5000) != 1 { return Err("Adapter input timed out.") }
+        let n = lane_send(1,sent,request-sent)
+        if n <= 0 { return Err("The native adapter failed.") }
+        sent = sent+n
+    }
+    if lane_shutdown(1) != 0 { return Err("Could not finish the adapter request.") }
+    var got = 0
+    while got <= response {
+        if lane_ready(1,5000) != 1 { return Err("Adapter response timed out.") }
+        let n = lane_read(1,got,response+1-got)
+        if n < 0 { return Err("The native adapter failed.") }
+        if n == 0 { break }
+        got = got+n
+    }
+    if got != response { return Err("The adapter returned the wrong record size.") }
+    for i in 0 until 500 {
+        let status = worker_poll(1)
+        if status == 0 { return Ok(send(0,got)) }
+        if status != -3 { return Err("The native adapter failed.") }
+        lane_sleep(10)
+    }
+    Err("Adapter did not exit.")
+}
+
+fn adapter(tools: String, tmp: String, call: Bool) -> Result[Int,String] {
+    for i in 2 to 3 {
+        let path = full(arg(i)?)?
+        let copy = f"{tmp}/abi{i}"
+        write_scratch_block(copy,0,copy_source(path,0)?)?
+        capture([tools,"abi",copy],f"{tmp}/sizes")?
+    }
+    if not same(f"{tmp}/abi2",f"{tmp}/abi3") { return Err("Native layouts differ. Supply an adapter with the expected layout.") }
+    if not call { print("Interface declarations match."); return Ok(0) }
+    let sizes = first(f"{tmp}/sizes")?.split(" ")
+    let request = small(sizes.at(0))
+    let response = small(sizes.at(1))
+    let app = full(arg(4)?)?
+    require(app,1)?
+    var n = 0
+    while n <= request {
+        let count = readin(n,request+1-n)
+        if count < 0 { return Err("Cannot read request.") }
+        if count == 0 { break }
+        n = n+count
+    }
+    if n != request { return Err(f"Wrong request size. Supply exactly {request} bytes.") }
+    if lane_spawn(1,[app]) <= 0 { return Err("Cannot start adapter.") }
+    let result = transfer(request,response)
+    lane_close(1)
+    worker_cancel(1)
+    result
+}
+
+fn snapshot(project: String, tmp: String) -> Result[Int,String] {
+    let src = f"{tmp}/view/src"
+    clean(src)?
+    folder(src)?
+    var files: List[String] = []
+    var opened: List[String] = []
+    for dir in [f"{project}/src",f"{tmp}/open"] {
+        for file in list(dir,tmp)? {
+            let n = textlen(file)
+            if n < 4 or text_slice(file,n-3,n) != ".ty" { continue }
+            let id = text_slice(file,0,n-3)
+            if not identifier(id) { continue }
+            if dir == f"{tmp}/open" { opened = opened.push(id) }
+            else if path_kind(f"{tmp}/open/{file}") == 1 { continue }
+            let size = copy_source(f"{dir}/{file}",0)?
+            if size > 33554432 { return Err("Source exceeds 32 MiB.") }
+            write_scratch_block(f"{src}/{file}",0,size)?
+            files = files.push(id)
+        }
+    }
+    put(f"{tmp}/modules",files)?
+    put(f"{tmp}/opened",opened)
+}
+
+fn overlay(cli: String, project: String, tmp: String) -> Result[Int,String] {
+    snapshot(project,tmp)?
+    let view = f"{tmp}/view"
+    let errors = f"{tmp}/errors"
+    clean(errors)?
+    check(["/bin/cp",f"{project}/Tachyon.toml",view])?
+    if path_kind(f"{project}/dependencies.txt") != 0 or path_kind(f"{project}/Tachyon.lock") != 0 {
+        let deps = f"{tmp}/deps"
+        let snap = f"{tmp}/snapshot"
+        clean(deps)?
+        clean(snap)?
+        if run_files([cli,"package-files",project,snap,""],"-",deps,errors) != 0 { return Ok(0) }
+        clean(errors)?
+        for path in lines(deps)? {
+            let file = path.split("/").last()
+            if path_kind(f"{view}/src/{file}") != 0 { return Err("Conflicting module in editor overlay.") }
+            check(["/bin/cp",path,f"{view}/src/"])?
+        }
+    }
+    if run_files([cli,view,"--check"],"-","-",errors) != 0 and lane_size(errors) <= 0 { return Err("Cannot run compiler.") }
+    Ok(0)
+}
+
+fn editor(cli: String, app: String, tmp: String) -> Result[Int,String] {
+    if not change_directory(arg(2)?) { return Err("Choose an existing project.") }
+    let project = cwd()?
+    let src = f"{project}/src"
+    require(src,2)?
+    require(f"{project}/Tachyon.toml",1)?
+    folder(f"{tmp}/open")?
+    folder(f"{tmp}/view")?
+    write_scratch(f"{tmp}/reported","")?
+    while true {
+        let request = f"{tmp}/request"
+        clean(request)?
+        if run_files([app,"frame"],"",request,"") != 0 { return Ok(1) }
+        if lane_size(request) == 0 { break }
+        snapshot(project,tmp)?
+        if run_files([app,"serve",tmp,src],"-","","") != 0 { return Ok(1) }
+        if path_kind(f"{tmp}/exit") == 1 {
+            if path_kind(f"{tmp}/shutdown") != 1 { return Ok(1) }
+            break
+        }
+        if path_kind(f"{tmp}/check") == 1 {
+            if path_kind(f"{tmp}/close") == 1 {
+                let name = first(f"{tmp}/close")?
+                if not identifier(name) { return Err("Invalid module.") }
+                clean(f"{tmp}/open/{name}.ty")?
+                clean(f"{tmp}/close")?
+            }
+            clean(f"{tmp}/check")?
+            overlay(cli,project,tmp)?
+            if run_files([app,"diagnostics",tmp,src],"-","","") != 0 { return Ok(1) }
+        }
+    }
+    Ok(0)
+}
+
+fn observe(root: String, cli: String, tools: String, tmp: String, cmd: String) -> Result[Int,String] {
+    let src = full(arg(2)?)?
+    var point = ""
+    var unit = "unused"
+    var name = "unused"
+    var line = "0"
+    var i = 3
+    let probe = if cmd == "profile" { 1 } else if cmd == "trace" { 2 } else { 3 }
+    if cmd == "debug" {
+        point = arg(3)?
+        name = arg(4)?
+        i = 5
+        let parts = point.split(":")
+        line = parts.last()
+        let file = parts.pop().join(":").split("/").last()
+        if not natural(line) or line == "0" or textlen(line) > 8 or file.split(".").last() != "ty" or textlen(file) < 4 {
+            return Err("Use a point like main.ty:3.")
+        }
+        if path_kind(src) != 2 and file != src.split("/").last() { return Err("The breakpoint names a different file.") }
+        unit = text_slice(file,0,textlen(file)-3)
+        if not identifier(name) or not identifier(unit) { return Err("Use plain identifiers.") }
+    }
+    let prod = if target_id() == 0 { "p" } else { "y" }
+    var mode = if target_id() == 0 { "d" } else { "x" }
+    if argument(i) == "--production" { mode = prod; i = i+1 }
+    if not missing(i) and argument(i) != "--" { return Err("Use -- before any program arguments.") }
+    check([cli,src,"--check"])?
+    var command = [tools,"instrument"]
+    for file in list(f"{root}/compiler",tmp)? {
+        if file.split(".").last() == "ty" { command = command.push(f"{root}/compiler/{file}") }
+    }
+    capture(command,f"{tmp}/probe")?
+    let part = copy_source(f"{tmp}/probe",bytes(0,prod))?
+    let end = copy_source(f"{root}/tools/dev-probes.ty",part)?
+    let a = bytes(end,f"fn probe_mode() {{ {probe} }}\nfn probe_at() {{ {line} }}\n")
+    let b = bytes(a,f"fn probe_name() {{ \"{name}\" }}\nfn probe_module() {{ \"{unit}\" }}\n")
+    write_scratch_block(f"{tmp}/input",0,b)?
+    let compiler = f"{tmp}/compiler"
+    if run_files([f"{root}/build/tachyon"],f"{tmp}/input",compiler,"") != 0 { return Err("Probe compilation failed.") }
+    check(["/bin/chmod","700",compiler])?
+    let app = f"{tmp}/app"
+    var path = src
+    var prefix = f"{src}:"
+    if path_kind(src) == 2 {
+        path = f"{tmp}/frames"
+        prefix = f"{src}/"
+        capture([f"{root}/build/project","P",src,"",app,tmp,cli],path)?
+    }
+    write_scratch_block(f"{tmp}/source",0,copy_source(path,bytes(0,mode))?)?
+    let symbols = f"{tmp}/symbols"
+    if run_files([compiler],f"{tmp}/source",app,symbols) != 0 { warn(0,copy_source(symbols,0)?); return Ok(1) }
+    if cmd == "debug" {
+        var decl = false
+        var active = false
+        for row in lines(symbols)? {
+            if row == "@decl" { decl = true }
+            if starts(row,0,"@active ") { active = true }
+        }
+        if not decl { return Err("Use the declaration line of the local to inspect.") }
+        if not active {
+            if mode == prod { return Err(f"{name} was optimised out. Try a development build.") }
+            return Err("This declaration has no executable location.")
+        }
+    }
+    check(["/bin/chmod","700",app])?
+    i = i+1
+    var args = [app]
+    while not missing(i) { args = args.push(arg(i)?); i = i+1 }
+    let status = run_files(args,"","",f"{tmp}/events")
+    let rc = run_files([tools,"events",symbols,cmd,name,prefix,point],f"{tmp}/events",f"{tmp}/report","")
+    warn(0,copy_source(f"{tmp}/report",0)?)
+    if rc != 0 { return Err("Could not decode events.") }
+    Ok(status)
+}
+
+fn exercise(cli: String, tmp: String, mode: String, code: String) -> Result[String,String] {
+    let out = f"{tmp}/stdout"
+    let err = f"{tmp}/stderr"
+    let app = f"{tmp}/edge"
+    let path = f"{tmp}/edge.ty"
+    write_scratch(path,code)?
+    check(["/bin/rm","-f",out,err])?
+    let built = run_files([cli,path,mode,"-o",app],"-",out,err)
+    if built != 0 { return Ok(f"build-{built}") }
+    check(["/bin/rm","-f",out,err])?
+    let rc = run_files([app],"-",out,err)
+    Ok(f"run-{rc}")
+}
+
+fn edges(root: String, cli: String, tools: String, tmp: String) -> Result[Int,String] {
+    let spec = if missing(2) { f"{root}/tools/dev-edges.txt" } else { full(arg(2)?)? }
+    require(spec,1)?
+    capture([tools,"edges",spec],f"{tmp}/cases")?
+    let cases = lines(f"{tmp}/cases")?
+    let count = cases.len()
+    if count == 0 { return Err("Give at least one edge case.") }
+    let traps = lines(f"{root}/tests-native/traps.tsv")?
+    for row in cases {
+        let fields = row.split("\t")
+        let expected = fields.at(2)
+        let expr = fields.at(3)
+        var status = "run-0"
+        var out = f"{expected}\n"
+        var err = ""
+        for trap in traps {
+            let parts = trap.split("\t")
+            if parts.at(0) == expected {
+                out = ""
+                status = "run-1"
+                err = concat(parts.at(1),"\n")
+            }
+        }
+        write_scratch(f"{tmp}/out",out)?
+        write_scratch(f"{tmp}/err",err)?
+        for mode in ["--dev","--production"] {
+            var code = f"fn identityEdge(x) {{ x }}\nfn main() {{ let answer = {expr}; identityEdge(answer) }}\n"
+            let failure = exercise(cli,tmp,mode,code)?
+            if failure == status and same(f"{tmp}/stdout",f"{tmp}/out") and same(f"{tmp}/stderr",f"{tmp}/err") { continue }
+            check(["/bin/cp",f"{tmp}/stdout",f"{tmp}/bad-out"])?
+            check(["/bin/cp",f"{tmp}/stderr",f"{tmp}/bad-err"])?
+            for variant in [f"let answer = {expr}; answer",expr] {
+                let smaller = f"fn main() {{ {variant} }}\n"
+                if exercise(cli,tmp,mode,smaller)? == failure and same(f"{tmp}/stdout",f"{tmp}/bad-out") and same(f"{tmp}/stderr",f"{tmp}/bad-err") { code = smaller }
+            }
+            let rule = fields.at(0)
+            let value = fields.at(1)
+            message(f"Failure for {rule} {value} in {mode}. Expected {expected}. Smallest reproducer found")
+            warn(0,bytes(0,code))
+            warn(0,copy_source(f"{tmp}/bad-out",0)?)
+            warn(0,copy_source(f"{tmp}/bad-err",0)?)
+            return Ok(1)
+        }
+    }
+    print(f"{count} generated edge cases passed in both modes.")
+    Ok(0)
+}
+
+fn extra(root: String, cli: String, tools: String, tmp: String, action: String) -> Result[Int,String] {
+    if action == "diagnose" { return diagnose(root,cli,tmp) }
+    if action == "lsp" and missing(3) { return editor(cli,helper(root,"dev-lsp")?,tmp) }
+    if action == "edges" and missing(3) { return edges(root,cli,tools,tmp) }
+    if action == "native-call" and missing(5) and not missing(4) { return adapter(tools,tmp,true) }
+    if action == "native-check" and missing(4) { return adapter(tools,tmp,false) }
+    if ["debug","profile","trace"].contains(action) { return observe(root,cli,tools,tmp,action) }
+    Err("Invalid arguments. See tachyon --help.")
+}
+// Build an instrumented copy. The supported insertion point must occur
+// exactly once. Ordinary builds carry no allocation counter or trace log.
+fn probes(root: String, cli: String, work: String) -> Result[String,String] {
+    var n = 0
+    for file in list(f"{root}/compiler",work)? {
+        if file.split(".").last() == "ty" { n = copy_source(f"{root}/compiler/{file}",n)? }
+    }
+    let source = f"{work}/plain"
+    let result = f"{work}/instrumented"
+    write_scratch_block(source,0,n)?
+    capture([cli,"run",f"{root}/tests-native/probes.ty","--production","--",source],result)?
+    setbyte(0,if target_id() == 0 { 112 } else { 121 })
+    let input = f"{work}/compiler-input"
+    let app = f"{work}/compiler"
+    write_scratch_block(input,0,copy_source(result,1)?)?
+    if run_files([f"{root}/build/tachyon"],input,app,"") != 0 { return Err("Cannot build replay compiler.") }
+    check(["/bin/chmod","700",app])?
+    Ok(app)
+}
+
+fn attach(root: String, work: String) -> Result[Int,String] {
+    let base = f"{root}/experimental/actors"
+    let project = f"{work}/observer"
+    folder(project)?
+    folder(f"{project}/src")?
+    check(["/bin/cp",f"{base}/Tachyon.toml",project])?
+    var probes = 0
+    for file in modules(base,work)? {
+        let src = f"{base}/src/{file}"
+        let dest = f"{project}/src/{file}"
+        if file != "replica.ty" and file != "main.ty" { check(["/bin/cp",src,dest])?; continue }
+        var rows: List[String] = []
+        var line = 0
+        for row in lines(src)? {
+            line = line+1
+            if file == "main.ty" and row == "from sync import replication_check" {
+                rows = rows.push("from sync import explain_conflict")
+                probes = probes+1
+            }
+            if file == "main.ty" and row == "            if option == \"replicate\" { return replication_check(arg(1)?) }" {
+                rows = rows.push("            if option == \"inspect\" { print(explain_conflict(arg(1)?,arg(2)?)?); return Ok(0) }")
+                probes = probes+1
+            }
+            if file == "replica.ty" and row == "    let records = saved.records.push(Record(packet: packet, outcome: outcome))" {
+                rows = rows.push("    let before_event = allocations()")
+                rows = rows.push("    let byte_start = requested()")
+                rows = rows.push("    let event_record = Record(packet: packet, outcome: outcome)")
+                rows = rows.push("    let event_id = allocations()")
+                rows = rows.push("    let size = requested() - byte_start")
+                rows = rows.push("    if event_id != before_event+1 or size < 1 { return Err(\"Ambiguous allocation event.\") }")
+                rows = rows.push("    let records = saved.records.push(event_record)")
+                rows = rows.push("    let actor_id = packet.channel")
+                rows = rows.push("    let seq_id = packet.seq")
+                rows = rows.push("    let contents = describe(packet)?")
+                rows = rows.push(f"    print(f\"{{actor_id}} {{seq_id}} {{event_id}} {{size}} replica.ty:{line} {{contents}}\")")
+                probes = probes+1
+            } else { rows = rows.push(row) }
+        }
+        put(dest,rows)?
+    }
+    if probes != 3 { return Err("The journal source changed. Review the replay probes.") }
+    Ok(0)
+}
+
+fn diagnose(root: String, cli: String, tmp: String) -> Result[Int,String] {
+    let mode = argument(4)
+    if not missing(5) or not ["","--dev","--production"].contains(mode) { return Err("Use diagnose LEFT RIGHT [--dev | --production].") }
+    let left = full(arg(2)?)?
+    let right = full(arg(3)?)?
+    let first_log = f"{tmp}/left"
+    let other_log = f"{tmp}/right"
+    write_scratch_block(first_log,0,copy_source(left,0)?)?
+    write_scratch_block(other_log,0,copy_source(right,0)?)?
+    let compiler = probes(root,cli,tmp)?
+    attach(root,tmp)?
+    let app = f"{tmp}/replay"
+    let loader = helper(root,"project")?
+    let data = f"{tmp}/framed"
+    capture([loader,"P",f"{tmp}/observer","",app,tmp,cli],data)?
+    let production = if target_id() == 0 { 112 } else { 121 }
+    setbyte(0,if mode == "--production" { production } else { production-1 })
+    let input = f"{tmp}/input"
+    write_scratch_block(input,0,copy_source(data,1)?)?
+    if run_files([compiler],input,app,"") != 0 { return Err("Replay build failed.") }
+    check(["/bin/chmod","700",app])?
+    let replay = [app,"inspect",first_log,other_log]
+    let record = f"{tmp}/first"
+    if run_files(replay,"-",record,"") != 0 { warn(0,copy_source(record,0)?); return Err("Supply two valid journal histories with a conflicting command.") }
+    capture(replay,f"{tmp}/second")?
+    if not same(record,f"{tmp}/second") { return Err("Conflicting replay evidence.") }
+    let rows = lines(record)?
+    let summary = rows.last().split(" ")
+    if summary.len() < 5 or summary.at(0) != "Actor" { return Err("Missing conflict record.") }
+    let actor = summary.at(1)
+    let seq = summary.at(3)
+    var found = 0
+    for row in rows {
+        let fields = row.split(" ")
+        if fields.len() >= 6 and fields.at(0) == actor and fields.at(1) == seq {
+            let id = fields.at(2)
+            let size = fields.at(3)
+            let point = fields.at(4)
+            let log = if found == 0 { left } else { right }
+            print(f"Actor {actor} message {seq} in {log} allocated record {id} at {point} ({size} requested bytes).")
+            found = found+1
+        }
+    }
+    if found != 2 { return Err("The allocation trace is incomplete or ambiguous.") }
+    print("Two independent replays agreed.")
+    Ok(0)
+}

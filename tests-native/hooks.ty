@@ -1,0 +1,135 @@
+// Test the installed executable with a local bare remote and a disposable
+// test body. Commit selection, bootstrap and Git invocation are real.
+fn ok(command: List[String]) -> Result[Int,String] {
+    if run_files(command,"-","-","") != 0 { return Err(command.join(" ")) }
+    Ok(0)
+}
+
+fn reject(command: List[String]) -> Result[Int,String] {
+    if run_files(command,"-","-","-") == 0 { return Err("Unexpected success.") }
+    Ok(0)
+}
+
+fn commit(name: String) -> Result[Int,String] {
+    write_scratch("marker",concat(name,"\n"))?
+    ok(["/usr/bin/env","git","add","."])?
+    ok(["/usr/bin/env","git","commit","-q","-m",name])
+}
+
+fn tested(path: String, expected: String) -> Result[Int,String] {
+    write_scratch("expected",expected)?
+    ok(["/usr/bin/cmp",path,"expected"])?
+    write_scratch(path,"")?
+    ok(["/bin/rm","expected"])
+}
+
+fn empty(home: String) -> Result[Int,String] {
+    let file = f"{home}/refs"
+    if run_files(["/usr/bin/env","git","ls-remote","origin"],"-",file,"") != 0 or lane_size(file) != 0 {
+        return Err("Published untested changes.")
+    }
+    ok(["/bin/rm",file])
+}
+
+fn check(root: String, home: String) -> Result[Int,String] {
+    let dir = f"{home}/working copy"
+    let remote = f"{home}/remote.git"
+    if not make_directory(dir) or not change_directory(dir) { return Err("Cannot start local hook test.") }
+    ok(["/usr/bin/env","git","init","-q","--bare",remote])?
+    ok(["/usr/bin/env","git","init","-q","-b","main"])?
+    ok(["/usr/bin/env","git","config","user.name","Tachyon tests"])?
+    ok(["/usr/bin/env","git","config","user.email","test@example.invalid"])?
+    ok(["/usr/bin/env","git","remote","add","origin",remote])?
+    ok(["/bin/cp","-R",f"{root}/bootstrap",f"{root}/compiler","."])?
+    ok(["/bin/mkdir","tools","tests-native","bin"])?
+    for file in ["tools/maintenance.ty","tools/launcher.ty","tools/pre-push.ty","tests-native/prepare.ty",".gitignore"] {
+        if file == ".gitignore" { write_scratch(file,"/build/\n/bin/tachyon\n") }
+        else { ok(["/bin/cp",f"{root}/{file}",file])? }
+    }
+    ok(["/bin/cp",f"{root}/bin/tachyon","bin/"])?
+    write_scratch("tools/suite.ty",[
+        "fn exercise() -> Result[Int,String] {",
+        "    let value = read_line(open_file(\"marker\")?)?",
+        "    let log = concat(get_env(\"HOME\")?,\"/tested\")",
+        "    if lane_append(log,concat(value,\"\\n\")) != 0 { return Err(\"log\") }",
+        "    if value == \"fail\" { return Err(\"failed\") }",
+        "    Ok(0)",
+        "}",
+        "fn main() { match exercise() { Ok(n) => quit(n), Err(_) => quit(1) } }",""
+    ].join("\n"))?
+    commit("first")?
+    let cli = ["./bin/tachyon","setup"]
+    let hook = ".git/hooks/pre-push"
+    let log = f"{home}/tested"
+    write_scratch(log,"")?
+    write_scratch(hook,"existing\n")?
+    reject(cli)?
+    if read_line(open_file(hook)?)? != "existing" { return Err("Existing hook overwritten.") }
+    ok(["/bin/rm",hook])?
+    ok(["/usr/bin/env","git","config","core.hooksPath","custom-hooks"])?
+    reject(cli)?
+    if path_kind("custom-hooks/pre-push") != 0 { return Err("Changed custom hooks.") }
+    ok(["/usr/bin/env","git","config","--unset","core.hooksPath"])?
+    ok(cli)?
+    ok(cli)?
+    tested(log,"first\nfirst\n")?
+    empty(home)?
+    let push = ["/usr/bin/env","git","push","-q","origin"]
+    ok(["/usr/bin/env","git","checkout","-qb","other"])?
+    commit("fail")?
+    reject(push.push("other"))?
+    tested(log,"fail\n")?
+    write_scratch("marker","repaired\n")?
+    reject(push.push("other"))?
+    tested(log,"fail\n")?
+    if read_line(open_file("marker")?)? != "repaired" { return Err("Working file changed.") }
+    ok(["/usr/bin/env","git","add","marker"])?
+    reject(push.push("other"))?
+    tested(log,"fail\n")?
+    empty(home)?
+    ok(["/usr/bin/env","git","restore","--source=HEAD","--staged","--worktree","marker"])?
+    ok(["/usr/bin/env","git","checkout","-q","main"])?
+    reject(push.push("main").push("other"))?
+    ok(["/usr/bin/grep","-qx","fail",log])?
+    write_scratch(log,"")?
+    empty(home)?
+    write_scratch("marker","staged\n")?
+    ok(["/usr/bin/env","git","add","marker"])?
+    write_scratch("marker","fail\n")?
+    ok(push.push("main"))?
+    tested(log,"first\n")?
+    if read_line(open_file("marker")?)? != "fail" { return Err("Working file changed.") }
+    if run_files(["/usr/bin/env","git","show",":marker"],"-",f"{home}/index","") != 0 { return Err("Missing index.") }
+    if read_line(open_file(f"{home}/index")?)? != "staged" { return Err("Index changed.") }
+    ok(["/usr/bin/env","git","branch","-f","other"])?
+    commit("second")?
+    ok(["/usr/bin/env","git","tag","-a","release","-m","release"])?
+    ok(push.push("other").push("main").push("refs/tags/release"))?
+    if run_files(["/usr/bin/env","sort",log],"-",f"{home}/sorted","") != 0 { return Err("Missing results.") }
+    tested(f"{home}/sorted","first\nsecond\n")?
+    write_scratch(log,"")?
+    ok(push.push("--delete").push("other"))?
+    tested(log,"")?
+    print("Local Git hook checks passed.")
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let home = arg(0)?
+    if not make_directory(home) { return Err("Choose a new test directory.") }
+    let path = get_env("PATH")?
+    let root = cwd()?
+    Ok(run_process(["/usr/bin/env","-i",f"PATH={path}",f"HOME={home}",f"XDG_CONFIG_HOME={home}",f"TMPDIR={home}","LC_ALL=C",
+        "GIT_CONFIG_NOSYSTEM=1","GIT_CONFIG_GLOBAL=/dev/null","GIT_ALLOW_PROTOCOL=file",executable_arg()?,"test",root,home]))
+}
+
+fn main() {
+    let a = match arg(0) { Ok(v) => v, Err(_) => "" }
+    let root = match arg(1) { Ok(v) => v, Err(_) => "" }
+    let home = match arg(2) { Ok(v) => v, Err(_) => "" }
+    let result = if a == "test" { check(root,home) } else { run() }
+    match result {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

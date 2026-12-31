@@ -9,10 +9,10 @@ The developer builds require the platform SDKs and your own signing setup. No ke
 Run the following from the repository root on Apple Silicon macOS or x86-64 Linux.
 
 ```sh
-./examples/mobile/check
+./bin/tachyon mobile check
 mkdir -p build
-./examples/mobile/prepare --production build/phone-production
-./examples/mobile/prepare --dev build/phone-dev
+./bin/tachyon mobile prepare --production build/phone-production
+./bin/tachyon mobile prepare --dev build/phone-dev
 ```
 
 Choose fresh output directories. The first command runs host controls, checks the Android ELF headers, validates the renamed iOS entry points against the compiler output and compares two independent builds per mode. It never installs or launches a phone app.
@@ -22,8 +22,8 @@ Choose fresh output directories. The first command runs host controls, checks th
 Use a JDK with `javac` and `jar`, the Android SDK platform for API 35, Build Tools 35.0.0 and `adb`. Set `ANDROID_HOME` to the absolute SDK path. Set `ANDROID_TOOLS` to select a different compatible Build Tools directory. Use a separate **test** keystore with one key. The SDK prompts for its password.
 
 ```sh
+./bin/tachyon mobile build-android build/phone-production/android /absolute/path/to/test.jks
 cd build/phone-production/android
-./build-android /absolute/path/to/test.jks
 adb -s "$ANDROID_SERIAL" install -r Probe.apk
 adb -s "$ANDROID_SERIAL" shell am start -S -n org.example.tachyonprobe/.Probe
 ```
@@ -32,7 +32,7 @@ The APK contains two executable files in its ARM64 native directory. The Android
 
 ## iPhone
 
-Open the prepared project on a Mac with Xcode. The target uses the device SDK and requires iOS 15 or newer. Select a development team for the Probe target, choose a unique bundle identifier, select a paired iPhone and run. Alternatively, with a matching local development profile and the three shell variables below set, use the following from the repository root.
+Open the prepared project on a Mac with Xcode. The target uses the device SDK and requires iOS 15 or newer. Select a development team for the Probe target, choose a unique bundle identifier, select a paired iPhone and run. Alternatively, with a matching local development profile and the three environment variables below set, use the following from the repository root.
 
 ```sh
 cd build/phone-production/ios
@@ -44,7 +44,7 @@ xcrun devicectl device install app --device "$DEVICE_ID" product/Probe.app
 xcrun devicectl device process launch --device "$DEVICE_ID" "$BUNDLE_ID"
 ```
 
-The test host supplies the app's main entry point. The preparation script checks each Mach-O symbol table and changes only the five-byte name `_main` to `_pass` or `_fail`. Xcode links the two objects into a SwiftUI app. Each probe takes no arguments, returns its status in the ARM64 result register and writes any diagnostic to standard error. The private Swift declarations are specific to this probe and its calling convention. Keep the app in the foreground and check the Xcode console for the overflow message.
+The test host supplies the app's main entry point. The [Tachyon preparation tool](../../tools/platform/src/phone.ty) checks each Mach-O symbol table and changes only the five-byte name `_main` to `_pass` or `_fail`. Xcode links the two objects into a SwiftUI app. Each probe takes no arguments, returns its status in the ARM64 result register and writes any diagnostic to standard error. The private Swift declarations are specific to this probe and its calling convention. Keep the app in the foreground and check the Xcode console for the overflow message.
 
 ## Collect device evidence
 

@@ -1,0 +1,199 @@
+module server
+from io import note
+from io import ok
+from io import remove_file
+from io import limit
+from io import fill
+from io import expect
+from io import has
+from io import equal
+from io import ascii
+from io import remaining
+from io import request
+from io import receive
+from model import invoke
+from model import model
+from model import restore
+
+fn revert(state: Service,discard: Bool) -> Service {
+    Service(live: state.prior,weights: state.backup,
+        prior: if discard { "" } else { state.live },backup: if discard { "" } else { state.weights },
+        newest: state.newest,monitor: "")
+}
+
+fn promote(state: Service,dir: String,bin: String,batch: String,id: String,version: String,budget: String,deadline: Int) -> Result[Service,String] {
+    let candidate = restore(batch,f"{dir}/{version}/checkpoint",id,deadline)?
+    let start = monotonic_us()
+    let report = model(bin,concat("3\n",candidate.last()),10,deadline)?
+    let elapsed = monotonic_us()-start
+    let decision = invoke([batch,"gate",text_int(elapsed),budget],report,1024,deadline)?
+    if decision=="accuracy\n" { return Err(f"Accuracy gate rejected {version}") }
+    if decision!="approved\n" { return Err(f"Latency gate rejected {version}") }
+    let loss = report.split("\n").first()
+    print(f"Promoted {version} at step {candidate.first()}, validation MSE {loss}, {elapsed}us")
+    Ok(Service(live: version,weights: candidate.last(),prior: state.live,backup: state.weights,
+        newest: text_slice(version,1,textlen(version)),monitor: budget))
+}
+
+fn changes(state: Service,dir: String,bin: String,batch: String,id: String) -> Result[Service,String] {
+    let path = f"{dir}/change"
+    let current = f"{dir}/current"
+    if path_kind(path)!=1 { return Ok(state) }
+    let deadline = monotonic_us()+3000000
+    if path_kind(current)!=0 { return Err("A previous change is still pending.") }
+    ok(["/bin/mv",path,current])?
+    let n = fill(current,0,65)?
+    remove_file(current)?
+    if n<2 or n>64 or octet(n-1)!=10 { return Err("Ignored invalid upgrade request.") }
+    for i in 0 until n-1 {
+        if octet(i)<32 or octet(i)>126 { return Err("Ignored invalid upgrade request.") }
+    }
+    let packet = ascii(0,n)?
+    let previous = if state.prior!="" { "1" } else { "0" }
+    let action = invoke([batch,"change",state.newest,previous],packet,1024,deadline)?.trim().split(" ")
+    if action.first()=="rollback" and state.prior!="" {
+        print(f"Rolled back to {state.prior}")
+        return Ok(revert(state,false))
+    }
+    if action.first()=="watch" and action.len()==2 {
+        return Ok(Service(live: state.live,weights: state.weights,prior: state.prior,
+            backup: state.backup,newest: state.newest,monitor: action.last()))
+    }
+    if action.first()=="promote" and action.len()==3 {
+        return promote(state,dir,bin,batch,id,action.at(1),action.last(),deadline)
+    }
+    Err("Ignored invalid upgrade request.")
+}
+
+fn parse_http(deadline: Int) -> Result[List[String],String] {
+    var count = 0
+    var first = 0
+    var complete = false
+    while count<2048 and not complete {
+        let ms = remaining(deadline)
+        if ms<=0 or lane_ready(21,ms)<=0 { return Err("Incomplete request.") }
+        let n = lane_read(21,count,2048-count)
+        if n<=0 { return Err("Incomplete request.") }
+        for i in count until count+n {
+            if i>=1 and octet(i-1)==13 and octet(i)==10 {
+                if first==0 { first = i-1 }
+                if i>=3 and octet(i-3)==13 and octet(i-2)==10 { complete = true; break }
+            }
+        }
+        count = count+n
+    }
+    if not complete or first==0 or first>64 { return Err("Invalid header.") }
+    let line = ascii(0,first)?.split(" ")
+    if line.len()!=3 or line.first()!="GET" or not ["HTTP/1.0","HTTP/1.1"].contains(line.last()) { return Err("Invalid method.") }
+    let route = line.at(1).split("/")
+    if route.len()!=5 or route.first()!="" or route.at(2)!="score" { return Err("Invalid route.") }
+    let version = route.at(1)
+    if version!="live" {
+        if textbyte(version,0)!=118 or textlen(version)<2 { return Err("Invalid version.") }
+        expect(limit(text_slice(version,1,textlen(version)),999999)?>0,"Invalid version.")?
+    }
+    limit(route.at(3),2)?
+    limit(route.at(4),2)?
+    Ok([version,route.at(3),route.at(4)])
+}
+
+fn respond(code: String,body: String,deadline: Int) -> Result[Int,String] {
+    let n = textlen(body)
+    request(21,f"HTTP/1.0 {code}\r\nContent-Type: text/plain\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n{body}",deadline)
+}
+
+fn score(state: Service,bin: String,batch: String,deadline: Int) -> Result[Service,String] {
+    let route = match parse_http(deadline) {
+        Ok(parts) => parts
+        Err(_) => { respond("400 Bad Request","Expected two token IDs.\n",deadline)?; return Ok(state) }
+    }
+    let current = route.first()=="live"
+    let version = if current { state.live } else { route.first() }
+    if version!=state.live and version!=state.prior {
+        respond("404 Not Found","Version unavailable.\n",deadline)?
+        return Ok(state)
+    }
+    let weights = if version==state.live { state.weights } else { state.backup }
+    let tokens = f"{route.at(1)}\n{route.at(2)}\n"
+    let start = monotonic_us()
+    let result = model(bin,f"4\n{weights}{tokens}",1,deadline)?
+    let elapsed = monotonic_us()-start
+    if current and state.prior!="" and state.monitor!="" {
+        let decision = invoke([batch,"live",text_int(elapsed),state.monitor],"",1024,deadline)?
+        if decision!="keep\n" {
+            let previous = revert(state,true)
+            print(f"Latency exceeded. Restored {previous.live}")
+            // Restore even if the client disconnects during the retry.
+            match model(bin,f"4\n{previous.weights}{tokens}",1,deadline) {
+                Ok(retry) => { respond("200 OK",f"{previous.live} {retry}",deadline); 0 }
+                Err(problem) => note(problem)
+            }
+            return Ok(previous)
+        }
+    }
+    respond("200 OK",f"{version} {result}",deadline)?
+    Ok(state)
+}
+
+fn trial(dir: String,port: Int,index: Int,deadline: Int) -> Result[Int,String] {
+    let actions = ["","v2 2000000","","v3 2000000","v4 1","rollback","rollback","watch 1","","",""]
+    let action = actions.at(index)
+    if action!="" { write_file(f"{dir}/change",concat(action,"\n"))? }
+    let route = if index==2 { "v1" } else if index==8 { "v2" } else { "live" }
+    let tokens = if index==9 { "0/3" } else if index==10 { "00/1" } else { "0/1" }
+    expect(lane_connect(22,port)==0,"Could not connect to loopback.")?
+    request(22,f"GET /{route}/score/{tokens} HTTP/1.0\r\n\r\n",deadline)
+}
+
+fn inspect(dir: String,bin: String,batch: String,id: String,index: Int,deadline: Int) -> Result[Int,String] {
+    let response = receive(22,0,4096,deadline)?
+    lane_close(22)
+    if index>=8 {
+        let code = if index==8 { "404 Not Found" } else { "400 Bad Request" }
+        return expect(has(response,code),"Unexpected status for a rejected request.")
+    }
+    let versions = ["v1","v2","v1","v2","v2","v1","v2","v1"]
+    let expected = versions.at(index)
+    let saved = restore(batch,f"{dir}/{expected}/checkpoint",id,deadline)?
+    let predicted = model(bin,f"4\n{saved.last()}0\n1\n",1,deadline)?
+    let body = f"{expected} {predicted}"
+    equal(response,f"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {textlen(body)}\r\nConnection: close\r\n\r\n{body}")
+}
+
+pub fn serve(bin: String,dir: String,batch: String,id: String,port: String) -> Result[Int,String] {
+    let probe = port=="--probe"
+    let number = if probe { 0 } else { limit(port,65535)? }
+    let initial = restore(batch,f"{dir}/v1/checkpoint",id,monotonic_us()+3000000)?
+    var state = Service(live: "v1",weights: initial.last(),prior: "",backup: "",newest: "1",monitor: "")
+    let local = lane_listen(20,number)
+    expect(local>0,"Cannot listen on loopback.")?
+    expect(watch_stop()==0,"Cannot install stop handler.")?
+    print(f"Listening on 127.0.0.1:{local}")
+    var count = 0
+    let deadline = monotonic_us()+12000000
+    while stop_reason()==0 and (not probe or count<11) {
+        if probe { trial(dir,local,count,deadline)? }
+        let timeout = if probe { remaining(deadline) } else { 250 }
+        if lane_ready(20,timeout)<=0 {
+            if probe { return Err("Probe timed out.") }
+        } else {
+            expect(lane_accept(20,21)==0,"Could not accept connection.")?
+            match changes(state,dir,bin,batch,id) {
+                Ok(next) => { state = next }
+                Err(problem) => { print(f"Kept {state.live}. {problem}") }
+            }
+            match score(state,bin,batch,monotonic_us()+3000000) {
+                Ok(next) => { state = next }
+                Err(problem) => { note(problem) }
+            }
+            lane_close(21)
+            if probe { inspect(dir,bin,batch,id,count,deadline)?; count = count+1 }
+        }
+    }
+    lane_close(20)
+    if probe {
+        expect(count==11,"Probe interrupted.")?
+        print("Upgrade, accuracy, latency and rollback probes passed.")
+    }
+    Ok(0)
+}

@@ -1,0 +1,11 @@
+fn save() -> Result[Int, String] {
+    let path = arg(0)?
+    write_file(path, input())
+}
+
+fn main() {
+    match save() {
+        Ok(n) => print(n)
+        Err(e) => print(e)
+    }
+}

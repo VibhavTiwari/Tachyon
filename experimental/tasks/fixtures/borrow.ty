@@ -1,0 +1,10 @@
+module main
+from tasks import parallel_map
+fn main() {
+    let values = [1, 2]
+    let view = borrow(values)
+    match parallel_map(view) {
+        Ok(xs) => print(xs.sum())
+        Err(problem) => print(problem)
+    }
+}

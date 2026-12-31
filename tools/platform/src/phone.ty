@@ -1,0 +1,147 @@
+module phone
+from common import root
+from common import cli
+from common import require
+from common import checked
+from common import fresh
+from common import canonical
+from common import stream
+from common import read_rows
+from common import diagnostic
+from common import read_bytes
+from common import discard
+from common import compare
+
+fn matches(offset: Int,values: List[Int]) -> Bool {
+    for i in 0 until values.len() {
+        if octet(offset+i)!=values.at(i) { return false }
+    }
+    true
+}
+
+fn little_word(offset: Int) -> Int {
+    var value = 0
+    for i in 0 until 4 { value = value*256+octet(offset+3-i) }
+    value
+}
+
+// Keep all load commands, relocations and section sizes intact. Only the
+// fixed-width name of the unique exported symbol is allowed to change.
+fn rename_entry(path: String,old: String,next: String) -> Result[Int,String] {
+    let n = read_bytes(path,0)?
+    require(n>=256 and matches(0,[207,250,237,254,12,0,0,1,0,0,0,0,1,0,0,0]),"Expected a device ARM64 object.")?
+    require(matches(208,[2,0,0,0,24,0,0,0]),"Unexpected symbol table header.")?
+    require(little_word(248)==0 and little_word(252)==1,"Expected one exported symbol.")?
+    let symbols = little_word(216)
+    let strings = little_word(224)
+    let count = little_word(220)
+    let length = little_word(228)
+    require(count>0 and symbols>=256 and symbols+16*count==strings and strings+length<=n and length>=7,"Unexpected symbol table size.")?
+    require(matches(symbols,[1,0,0,0,15,1,0,0]),"Expected first symbol to define the entry.")?
+    require(octet(strings)==0 and octet(strings+6)==0 and textlen(old)==5 and textlen(next)==5,"Expected a five-byte symbol at offset one.")?
+    for i in 0 until 5 {
+        require(octet(strings+i+1)==textbyte(old,i),"Unexpected entry name.")?
+        setbyte(strings+i+1,textbyte(next,i))
+    }
+    write_block(path,0,n)?
+    require(read_bytes(path,0)?==n,"Unexpected object size after rename.")?
+    for i in 0 until 5 { require(octet(strings+i+1)==textbyte(next,i),"Entry rename failed.")? }
+    Ok(0)
+}
+
+fn prepare(mode: String,dir: String) -> Result[Int,String] {
+    require(mode=="--dev" or mode=="--production","Choose --dev or --production.")?
+    let src = concat(root(),"/examples/mobile")
+    let android = f"{dir}/android"
+    let ios = f"{dir}/ios"
+    for path in [dir,android,f"{android}/lib",f"{android}/lib/arm64-v8a",ios,f"{ios}/Probe.xcodeproj"] { fresh(path)? }
+    checked(["/bin/cp",f"{src}/AndroidManifest.xml",f"{src}/Probe.java",f"{android}/"])?
+    checked(["/bin/cp",f"{src}/Probe.swift",f"{ios}/"])?
+    checked(["/bin/cp",f"{src}/project.pbxproj",f"{ios}/Probe.xcodeproj/"])?
+    for name in ["pass","fail"] {
+        let lib = f"{android}/lib/arm64-v8a/lib{name}.so"
+        let object = f"{ios}/{name}.o"
+        checked([cli(),f"{src}/{name}.ty",mode,"--target","android-arm64","-o",lib])?
+        checked([cli(),f"{src}/{name}.ty",mode,"--target","ios-arm64-object","-o",object])?
+        rename_entry(object,"_main",concat("_",name))?
+    }
+    Ok(0)
+}
+
+fn android(w: String,dir: String,key: String) -> Result[Int,String] {
+    require(path_kind(key)==1,"Supply the test keystore.")?
+    require(path_kind(f"{dir}/Probe.apk")==0,"Use a fresh Android directory.")?
+    let sdk = match get_env("ANDROID_HOME") { Ok(s) => s, Err(_) => "" }
+    require(textbyte(sdk,0)==47,"Set ANDROID_HOME to the absolute SDK path.")?
+    let version = match get_env("ANDROID_TOOLS") { Ok(s) => s, Err(_) => "35.0.0" }
+    require(version!="" and version.split("/").len()==1 and version!=".." and version!=".","Choose a Build Tools version.")?
+    let tools = f"{sdk}/build-tools/{version}"
+    let api = f"{sdk}/platforms/android-35/android.jar"
+    fresh(f"{w}/classes")?
+    fresh(f"{w}/dex")?
+    require(change_directory(dir),"Cannot enter prepared Android project.")?
+    checked(["/usr/bin/env","javac","-source","8","-target","8","-bootclasspath",api,"-d",f"{w}/classes","Probe.java"])?
+    let classes = f"{w}/classes/org/example/tachyonprobe"
+    stream(["/bin/ls","-1q",classes],"-",f"{w}/names")?
+    var dex = [f"{tools}/d8","--lib",api,"--min-api","26","--output",f"{w}/dex"]
+    for file in read_rows(f"{w}/names")? {
+        let end = textlen(file)
+        if end>=6 and text_slice(file,end-6,end)==".class" { dex = dex.push(f"{classes}/{file}") }
+    }
+    checked(dex)?
+    checked([f"{tools}/aapt","package","-M","AndroidManifest.xml","-I",api,"-F",f"{w}/base.apk"])?
+    checked(["/usr/bin/env","jar","uf",f"{w}/base.apk","-C",f"{w}/dex","classes.dex","lib/arm64-v8a/libpass.so","lib/arm64-v8a/libfail.so"])?
+    checked([f"{tools}/zipalign","-P","16","4",f"{w}/base.apk",f"{w}/aligned.apk"])?
+    checked([f"{tools}/apksigner","sign","--ks",key,"--out",f"{w}/Probe.apk",f"{w}/aligned.apk"])?
+    checked([f"{tools}/apksigner","verify","--verbose",f"{w}/Probe.apk"])?
+    require(path_kind("Probe.apk")==0,"An APK already exists.")?
+    checked(["/bin/mv",f"{w}/Probe.apk","Probe.apk"])
+}
+
+fn controls(w: String) -> Result[Int,String] {
+    let src = concat(root(),"/examples/mobile")
+    write_scratch(f"{w}/expected",diagnostic("overflow")?)?
+    for mode in ["dev","production"] {
+        let stdout = f"{w}/out"
+        let stderr = f"{w}/err"
+        for name in ["pass","fail"] {
+            let rc = run_files([cli(),"run",f"{src}/{name}.ty",f"--{mode}"],"-",stdout,stderr)
+            require(read_bytes(stdout,0)?==0,"Unexpected probe output.")?
+            if name=="pass" {
+                require(rc==0 and read_bytes(stderr,0)?==0,"Positive phone control failed.")?
+            } else {
+                require(rc==1,"Checked overflow must exit with status 1.")?
+                compare(f"{w}/expected",stderr)?
+            }
+            discard(stdout)?
+            discard(stderr)?
+        }
+        let first = f"{w}/one {mode}"
+        let second = f"{w}/two {mode}"
+        prepare(f"--{mode}",first)?
+        prepare(f"--{mode}",second)?
+        checked(["/usr/bin/diff","-r",first,second])?
+        for name in ["pass","fail"] {
+            let apk = f"{first}/android/lib/arm64-v8a/lib{name}.so"
+            let ios = f"{first}/ios/{name}.o"
+            require(read_bytes(apk,0)?>=20 and matches(0,[127,69,76,70,2,1,1]) and matches(16,[3,0,183,0]),"Invalid Android ELF header.")?
+            rename_entry(ios,concat("_",name),"_main")?
+            checked([cli(),f"{src}/{name}.ty",f"--{mode}","--target","ios-arm64-object","-o",f"{w}/reference.o"])?
+            compare(f"{w}/reference.o",ios)?
+        }
+    }
+    print("Mobile fixture host controls, Android ELF headers and iOS object checks passed.")
+    Ok(0)
+}
+
+pub fn mobile(w: String,a: List[String]) -> Result[Int,String] {
+    if a.len()==1 and a.first()=="check" { return controls(w) }
+    if a.len()==3 and a.first()=="prepare" {
+        let path = canonical(a.last())?
+        prepare(a.at(1),path)?
+        print(f"Prepared {a.at(1)} probes in {path}.")
+        return Ok(0)
+    }
+    if a.len()==3 and a.first()=="build-android" { return android(w,canonical(a.at(1))?,canonical(a.last())?) }
+    Err("Use mobile check, mobile prepare MODE NEW_DIRECTORY or mobile build-android PROJECT TEST_KEYSTORE.")
+}

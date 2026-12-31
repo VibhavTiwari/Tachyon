@@ -30,7 +30,9 @@ fn systemcall(id, args, at) {
 
 fn builtin(id, args, hint, at) {
     if mem(16) != 0 { policy_call(id,args,at) }
-    if isname(id,"target_id") {
+    if mem(id+9) <= -20 or isname(id,"same_file") or isname(id,"newer_than") {
+        host_info_call(id,args)
+    } else if isname(id,"target_id") {
         seq_check(args,0)
         num(mem(40))
     } else if isname(id,"path_kind") or isname(id,"make_directory") or isname(id,"change_directory") {
@@ -91,6 +93,13 @@ fn builtin(id, args, hint, at) {
         require_runtime(38)
         require_runtime(50)
         native("rt_read_block",args,1,0)
+    } else if isname(id,"child_peak_rss") {
+        if not worker_host() { fail("Measure processes on a macOS or Linux target.") }
+        seq_check(args,0)
+        require_runtime(46)
+        require_runtime(47)
+        require_runtime(48)
+        native("rt_child_peak_rss",args,1,0)
     } else if isname(id,"run_process") or isname(id,"time_process") {
         if not worker_host() { fail("Run processes on a macOS or Linux target.") }
         seq_check(args,1)
@@ -129,6 +138,7 @@ fn builtin(id, args, hint, at) {
         if n == 0 { n = collectioncall(id,args,hint) }
         if n == 0 { n = file_call(id,args) }
         if n == 0 { n = worker_call(id,args) }
+        if n == 0 { n = channel_call(id,args,at) }
         if n == 0 { n = systemcall(id,args,at) }
         n
     }

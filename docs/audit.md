@@ -2,7 +2,11 @@
 
 ## 31 December 2026. Review of the 40 roadmap areas
 
-The [current assessment](l2.md) covers the compiler, proof checker, package signatures, actors, tooling and numerical work following `1ad3f64`. The [roadmap](Tachyon-Roadmap.xlsx) now records 18 areas at L2, 21 at L1 and one at L0. All 40 security reviews remain pending. The following sections preserve the results at earlier revisions.
+The [current assessment](l2.md) lists the evidence and remaining gaps for all 40 areas following `da8ab68`. Compiler, launcher, worker coordination, developer commands, test harnesses and release tooling now have Tachyon implementations. The two mobile probes still have platform entry points written in Java and Swift. The [roadmap](Tachyon-Roadmap.xlsx) keeps all security reviews pending.
+
+## Earlier reviews
+
+The remaining sections describe earlier revisions. Script counts, performance numbers and maturity levels below apply only to their named revisions.
 
 ## 31 December 2026. Ownership, compiler checks and module permissions
 
@@ -70,12 +74,12 @@ The first useful end-to-end exercise is a small service that accepts requests, c
 ### Regressions found and fixed
 
 - A temporary file writer used on its own could omit required runtime functions. The [writer tests](../tests-native/security.ty) now build and execute both variants independently in each mode.
-- When the checked graph exceeded the transfer budget, the coordinator discarded a finished image and ran the compiler again. The [large graph test](../tests-native/backend) now passes with the original one-process result and an identical clean image.
+- When the checked graph exceeded the transfer budget, the coordinator discarded a finished image and ran the compiler again. The [large graph test](../tests-native/gates/src/backend.ty) now passes with the original one-process result and an identical clean image.
 - An expression followed by a minus on the next line could silently discard the first number. The [language tests](../tests-native/meaning.cases) cover explicit subtraction, intentional negative results and invalid breaks.
 
 ### Measured performance
 
-Linux x86-64, 30 samples per row with [the same benchmark](../tools/bench) on the same shared host. Each time is in milliseconds. The edit changes one literal in a project with 512 helpers.
+Linux x86-64, 30 samples per row with [the same benchmark](../tools/metrics) on the same shared host. Each time is in milliseconds. The edit changes one literal in a project with 512 helpers.
 
 | Build | Median at d042101 | New median | Earlier p95 | New p95 |
 | --- | ---: | ---: | ---: | ---: |
@@ -186,15 +190,15 @@ Run the first command on Linux x86-64 or Apple Silicon. The large and physical d
 
 ```sh
 ./bin/tachyon test
-./tests-native/backend --stress
-./experimental/data/test --large
-./experimental/data/test --physical
-./experimental/distributed/test --large
+./bin/tachyon run tests-native/gates --production -- backend "$PWD" "$PWD/build/long" --stress
+./bin/tachyon data test --large
+./bin/tachyon data test --physical
+./bin/tachyon distributed test --large
 ./bin/tachyon run experimental/actors --production -- million
 ./bin/tachyon run experimental/actors --production -- fanin
 ./bin/tachyon run experimental/actors --production -- stream
 ./bin/tachyon run experimental/actors --production -- serial
 ./bin/tachyon run experimental/actors --production -- parallel
-./tools/bench
-./tools/bench-workers
+./bin/tachyon bench
+./bin/tachyon bench-workers
 ```

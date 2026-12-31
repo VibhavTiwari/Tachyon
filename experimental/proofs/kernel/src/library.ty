@@ -1,6 +1,5 @@
 module library
-from search import search
-from search import checked
+from laws import review_laws
 
 // Every subset of a three-point space is a 3-bit mask. A family of
 // subsets is an 8-bit mask. Check the exact finite topology axioms.
@@ -77,21 +76,8 @@ fn leibniz(p: List[Int], q: List[Int]) -> Bool {
     true
 }
 
-fn theorem(goal: String) -> Bool {
-    match search(goal) {
-        Ok(steps) => checked(goal, steps.split("\n"))
-        Err(_) => false
-    }
-}
-
 pub fn library() -> Result[String, String] {
-    if not theorem("0 + n = n") or not theorem("0 * n = 0") { return Err("Natural-number identity failed.") }
-    // f(n)=x+n. For every x,n the forward step obeys f(n+1)=f(n)+1.
-    if not theorem("x + succ(n) = succ(x + n)") { return Err("Discrete difference failed.") }
-    if not theorem("x + y = y + x") or not theorem("succ(x) + y = succ(x + y)") or
-        not theorem("(x + y) + z = x + (y + z)") or not theorem("x * (y + z) = x * y + x * z") {
-        return Err("A natural-number proof did not replay.")
-    }
+    let verified = review_laws()?
     var count = 0
     for family in 0 until 256 {
         if not topology(family) { continue }
@@ -129,7 +115,7 @@ pub fn library() -> Result[String, String] {
             }
         }
     }
-    Ok("Replayed 7 natural-number proofs. Checked 729 polynomial pairs, 29 topologies, 256 event pairs and 15625 point triples.")
+    Ok(f"Replayed {verified} general proofs. Checked 729 polynomial pairs, 29 topologies, 256 event pairs and 15625 point triples.")
 }
 
 test "the theorem library declares exact finite domains" {

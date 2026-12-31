@@ -27,7 +27,7 @@ Emulation covered macOS ARM64, Linux ARM64 and RISC-V, Android ARM64, Windows x8
 
 ## Build and run times
 
-The same [benchmark](../tools/bench) ran 30 samples per workload and mode on a shared x86-64 Linux host. Times include process launch. Each pair gives median and 95th percentile in milliseconds. Peak memory is the largest resident set reported for the new compiler or program.
+The same [benchmark](../tools/metrics/src/bench.ty) ran 30 samples per workload and mode on a shared x86-64 Linux host. Times include process launch. Each pair gives median and 95th percentile in milliseconds. Peak memory is the largest resident set reported for the new compiler or program.
 
 | Workload | Mode | b52118a (ms) | 4cb3775 (ms) | Peak (MiB) |
 | --- | --- | ---: | ---: | ---: |
@@ -53,6 +53,6 @@ The edit reused 513 of 514 functions. Cache overhead still exceeded the cost of 
 
 ## Remaining checks
 
-1. On an M5 Mac, run `./tools/setup-mac`, verify the actual push hook, run `./bin/tachyon test` and collect native [benchmarks](compiler.md#measure-performance) and package results.
+1. On an M5 Mac, run `./bin/tachyon setup`, verify the actual push hook, run `./bin/tachyon test` and collect native [benchmarks](compiler.md#measure-performance) and package results.
 2. Observe [five first-time users](first-use.md), fix the most common issue and retest it. At least four must finish unaided in 15 minutes.
 3. Follow the [release checks](releasing.md) for the same tagged revision on both hosts. Review failures, measurements and rollback evidence before deciding whether to publish an alpha.

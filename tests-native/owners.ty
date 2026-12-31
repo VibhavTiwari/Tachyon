@@ -1,4 +1,4 @@
-// Compiled by tests-native/owners using the private counters in probes.ty.
+// Compiled by the ownership test using the private counters in probes.ty.
 // Check live blocks at boundaries and count transfers inside each operation.
 fn change() {
     var values = [0, 3]
@@ -223,6 +223,18 @@ fn append_growth() {
     0
 }
 
+// Native path conversion allocates a private terminated path. Neither a failed
+// lookup nor closing a channel may leave a live allocation in the caller.
+fn host_paths() {
+    let before = live_blocks()
+    for i in 0 until 500 {
+        if lane_size("missing-entry") != -1 or lane_directory(".") < 0 { quit(1) }
+        if not same_file("examples","./examples") or newer_than("examples","examples") { quit(1) }
+        if lane_lock(3,"owner-lock") != 0 or lane_close(3) != 0 { quit(1) }
+        if live_blocks() != before { quit(1) }
+    }
+}
+
 fn main() {
     print(live_blocks())
     print(change())
@@ -232,6 +244,7 @@ fn main() {
     for i in 1 to 20000 { words(i) }
     print(live_blocks())
     for i in 1 to 3000 { check_result(i) }
+    host_paths()
     let baseline = live_blocks()
     append_growth()
     if live_blocks() != baseline { quit(1) }

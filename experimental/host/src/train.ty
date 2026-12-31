@@ -1,0 +1,261 @@
+module train
+from io import home
+from io import tool
+from io import base
+from io import emit
+from io import note
+from io import ok
+from io import directory
+from io import remove_file
+from io import limit
+from io import lines
+from io import contents
+from io import same
+from io import digest_of
+from io import exec_input
+from io import record
+from io import until_exit
+from io import expect
+from io import has
+from io import equal
+from io import test_host
+from io import reject
+from io import absolute
+from io import cancel_all
+from io import request
+from io import receive
+from model import model
+from model import restore
+from server import serve
+
+fn package(dest: String) -> Result[Int,String] {
+    let d = base("training")
+    directory(dest)?
+    ok(["/bin/cp","-R",f"{d}/learn",f"{d}/app",f"{dest}/"])?
+    ok([tool(),"publish",f"{d}/network","attention","1.0.0",f"{dest}/registry"])?
+    ok([tool(),"resolve",f"{dest}/learn",f"{dest}/registry"])?
+    ok([tool(),"publish",f"{dest}/learn","learn","1.0.0",f"{dest}/registry"])?
+    ok([tool(),"resolve",f"{dest}/app",f"{dest}/registry"])
+}
+
+fn policy() -> Result[String,String] {
+    let source = contents(concat(home(),"/compiler/image.ty"))?
+    let pieces = source.split("\nfn image_be32(")
+    expect(pieces.len()==2,"Missing shared image hash implementation.")?
+    let functions = pieces.last().split("\nfn image_segment(")
+    expect(functions.len()==2,"Missing image segment boundary.")?
+    Ok(join_text(["fn image_be32(",functions.first(),"\n",contents(concat(base("training"),"/batch.ty"))?]))
+}
+
+fn rss(pid: Int) -> Result[Int,String] {
+    let path = f"/proc/{pid}/smaps_rollup"
+    let file = open_file(path)?
+    while true {
+        let row = read_line(file)?
+        if textlen(row)>4 and text_slice(row,0,4)=="Rss:" {
+            return limit(text_slice(row,4,textlen(row)).trim().split(" ").first(),1000000000)
+        }
+    }
+    Ok(0)
+}
+
+// Every gradient is checked before sending the acknowledgement. The
+// coordinator discards the entire packet if any worker dies or times out.
+fn gradients(bin: String,weights: String,workers: Int,drop: Bool,deadline: Int) -> Result[List[String],String] {
+    var children: List[Int] = []
+    for rank in 0 until workers {
+        let child = lane_spawn(rank+1,[bin,"--worker"])
+        expect(child>0,"Cannot start gradient worker.")?
+        children = children.push(child)
+        request(rank+1,f"1\n{weights}{rank}\n{workers}\n",deadline)?
+    }
+    if drop {
+        worker_cancel(workers)
+        return Err("Injected loss of the last worker.")
+    }
+    var parts: List[String] = []
+    var memory = 0
+    for i in 1 to workers {
+        parts = parts.push(receive(i,14,2049,deadline)?)
+        let measured = match rss(children.at(i-1)) { Ok(n) => n, Err(_) => 0 }
+        memory = memory+measured
+    }
+    for i in 1 to workers {
+        request(i,"7\n",deadline)?
+        expect(receive(i,0,2,deadline)?=="" and until_exit(i,deadline)==0,"Worker did not exit cleanly.")?
+    }
+    Ok([parts.join(""),text_int(memory)])
+}
+
+fn save(step: Int,weights: String,deadline: Int) -> Result[Int,String] {
+    request(7,f"save\n{step}\n{weights}",deadline)?
+    equal(receive(7,1,2049,deadline)?,"saved\n")
+}
+
+fn drive(bin: String,path: String,batch: String,id: String,workers: Int,target: Int,drop: Int) -> Result[Int,String] {
+    var weights = ""
+    var step = 0
+    var kill_step = drop
+    let deadline = monotonic_us()+15000000
+    if path_kind(path)==0 {
+        weights = model(bin,"0\n",12,deadline)?
+        save(step,weights,deadline)?
+    } else {
+        let current = restore(batch,path,id,deadline)?
+        step = limit(current.first(),99999)?
+        weights = current.last()
+    }
+    expect(step<=target,"Checkpoint is newer than requested step.")?
+    let initial = step
+    let started = monotonic_us()
+    var retries = 0
+    var peak = 0
+    while step<target {
+        let end = monotonic_us()+15000000
+        let result = gradients(bin,weights,workers,kill_step==step+1,end)
+        for i in 1 to workers { lane_close(i) }
+        cancel_all(workers)
+        if kill_step==step+1 { kill_step = 0 }
+        match result {
+            Err(reason) => {
+                if retries>0 { return Err(f"Retry budget exhausted. {reason}") }
+                retries = retries+1
+                let current = restore(batch,path,id,monotonic_us()+15000000)?
+                expect(current.first()==text_int(step),"Checkpoint changed during recovery.")?
+                weights = current.last()
+            }
+            Ok(batch_data) => {
+                let memory = limit(batch_data.last(),6000000000)?
+                if memory>peak { peak = memory }
+                request(7,join_text(["reduce\n",weights,batch_data.first()]),end)?
+                let update = receive(7,14+14*workers,2049,end)?
+                weights = model(bin,update,12,end)?
+                step = step+1
+                save(step,weights,end)?
+            }
+        }
+    }
+    let finish = monotonic_us()+15000000
+    request(7,"stop\n",finish)?
+    expect(until_exit(7,finish)==0,"Policy did not exit cleanly.")?
+    let elapsed = monotonic_us()-started
+    let memory = if peak==0 { "unavailable" } else { text_int(peak) }
+    let digits = text_int(10000+(elapsed%1000000)/100)
+    let fraction = text_slice(digits,1,5)
+    note(f"workers={workers} trained={step-initial} retries={retries} seconds={elapsed/1000000}.{fraction} worker_rss_kib={memory}")
+    emit(model(bin,concat("3\n",weights),10,finish)?,false)
+    Ok(0)
+}
+
+fn training_test(w: String) -> Result[Int,String] {
+    let metrics = f"{w}/metrics"
+    ok([tool(),concat(home(),"/tests-native/metrics.ty"),"--production","-o",metrics])?
+    package(f"{w}/kit")?
+    write_scratch(f"{w}/batch.ty",policy()?)?
+    ok(["/bin/mv",f"{w}/kit/registry",f"{w}/hidden"])?
+    let host = test_host(w)?
+    for mode in ["dev","production"] {
+        let run = f"{w}/{mode}"
+        directory(run)?
+        for name in ["v1","v2","v3","v4","split","lost","damaged"] { directory(f"{run}/{name}")? }
+        let bin = f"{run}/worker"
+        let app = f"{w}/kit/app"
+        ok([tool(),"test",app,f"--{mode}"])?
+        ok([tool(),"test",f"{w}/batch.ty",f"--{mode}"])?
+        ok([tool(),app,f"--{mode}","-o",bin])?
+        let start = [host,home(),"training","drive"]
+        let cmd = start.push(bin)
+        let before = record(w,cmd.push(f"{run}/v3").push("1").push("0"),"-",0)?
+        record(w,cmd.push(f"{run}/v1").push("1").push("12"),"-",0)?
+        let expected = record(w,cmd.push(f"{run}/v2").push("1").push("20"),"-",0)?
+        write_scratch(f"{run}/expected",expected)?
+        equal(record(w,cmd.push(f"{run}/split").push("2").push("20"),"-",0)?,expected)?
+        let first = f"{run}/v1/checkpoint"
+        let second = f"{run}/v2/checkpoint"
+        let lost = f"{run}/lost/checkpoint"
+        ok(["/bin/cp",first,lost])?
+        equal(record(w,cmd.push(f"{run}/lost").push("2").push("20").push("14"),"-",0)?,expected)?
+        let log = contents(f"{w}/err")?
+        expect(has(log,"trained=8 retries=1"),log)?
+        emit(log,false)
+        same(second,f"{run}/split/checkpoint")?
+        let saved = lines(second)?
+        let body = f"{run}/body"
+        write_scratch(body,concat(saved.slice(1,saved.len()).join("\n"),"\n"))?
+        equal(saved.first(),digest_of(w,body)?)?
+        same(second,lost)?
+        exec_input(w,[metrics],f"before\n{before.split("\n").first()}\n")?
+        expect(expected.split("\n").len()==11,"Expected ten validation values.")?
+        emit(exec_input(w,[metrics],concat("after\n",expected))?,false)
+        ok(["/bin/cp",second,f"{run}/v4/checkpoint"])?
+        let damaged = f"{run}/damaged"
+        let path = f"{damaged}/checkpoint"
+        let failure = cmd.push(damaged).push("1").push("13")
+        write_scratch(path,concat(contents(first)?,"corrupt\n"))?
+        reject(w,failure,"-")?
+        expect(has(contents(f"{w}/err")?,"Bad checkpoint digest"),"Missing digest check.")?
+        let prior = lines(first)?.update(2,"8000001")
+        let text = concat(prior.slice(1,prior.len()).join("\n"),"\n")
+        write_scratch(body,text)?
+        let corrupt = join_text([digest_of(w,body)?,"\n",text])
+        write_scratch(path,corrupt)?
+        reject(w,failure,"-")?
+        equal(contents(path)?,corrupt)?
+        remove_file(path)?
+        ok(["/bin/ln","-s",first,path])?
+        reject(w,failure,"-")?
+        remove_file(path)?
+        ok(["/bin/cp",first,path])?
+        let other = f"{run}/other"
+        ok(["/bin/cp",bin,other])?
+        expect(lane_append(other,"x")>=0,"Could not mutate worker fixture.")?
+        reject(w,start.push(other).push(damaged).push("1").push("13"),"-")?
+        expect(lane_lock(9,f"{damaged}/lock")==0,"Could not take test lock.")?
+        reject(w,failure,"-")?
+        lane_close(9)
+        expect(has(contents(f"{w}/err")?,"Trainer already active"),"Lock did not exclude a concurrent trainer.")?
+        same(path,first)?
+        let serving = record(w,[host,home(),"training","serve",bin,run,"--probe"],"-",0)?
+        for result in ["Accuracy gate rejected v3","Latency gate rejected v4","Latency exceeded. Restored v1","Upgrade, accuracy, latency and rollback probes passed."] {
+            expect(has(serving,result),serving)?
+            print(result)
+        }
+    }
+    same(f"{w}/dev/expected",f"{w}/production/expected")?
+    print("Local packages, checkpoint replay and CPU gradient synchronisation passed.")
+    Ok(0)
+}
+
+pub fn training(w: String,a: List[String]) -> Result[Int,String] {
+    if a.first()=="package" and a.len()==2 {
+        if a.last()=="--policy" { emit(policy()?,false); return Ok(0) }
+        return package(absolute(a.last())?)
+    }
+    if a.first()=="test" and a.len()==1 { return training_test(w) }
+    let serving = a.first()=="serve" and a.len()==4
+    if not serving and (a.first()!="drive" or (a.len()!=5 and a.len()!=6)) {
+        return Err("Use drive BINARY DIR WORKERS STEP [KILL_STEP] or serve BINARY DIR PORT|--probe.")
+    }
+    let bin = absolute(a.at(1))?
+    let dir = absolute(a.at(2))?
+    expect(path_kind(dir)==2 and path_kind(bin)==1 and run_process(["/bin/test","-x",bin])==0,"Check the executable and run directory.")?
+    let permissions = lane_directory(dir)
+    expect(permissions>=0 and band(permissions,18)==0,"Use an owner-controlled run directory without group or global write access.")?
+    let batch = f"{w}/batch"
+    write_scratch(f"{batch}.ty",policy()?)?
+    ok([tool(),f"{batch}.ty","--production","-o",batch])?
+    let id = digest_of(w,bin)?
+    if serving { return serve(bin,dir,batch,id,a.at(3)) }
+    let workers = limit(a.at(3),6)?
+    expect(workers>0,"Use 1 to 6 workers.")?
+    let target = limit(a.at(4),99999)?
+    let drop = limit(a.get_or(5,"0"),99999)?
+    let path = f"{dir}/checkpoint"
+    if lane_lock(9,f"{dir}/lock")!=0 { return Err("Trainer already active or lock path invalid.") }
+    if lane_spawn(7,[batch,"train",id,text_int(workers),path])<=0 { return Err("Could not start policy.") }
+    let result = drive(bin,path,batch,id,workers,target,drop)
+    lane_close(7)
+    cancel_all(7)
+    lane_close(9)
+    result
+}

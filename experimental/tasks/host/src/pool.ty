@@ -1,0 +1,372 @@
+module pool
+from wire import number
+from wire import yes
+from wire import check
+from wire import line
+from wire import put
+from wire import poll
+from wire import stop
+from wire import close
+from wire import build
+from wire import root
+from wire import header_line
+from wire import run
+from wire import directory
+
+// Slots 1..2 run ordinary work. Slots 3 and 4 are reserved for short
+// and blocking jobs. Each counter owns one slot in 5..20. Slot 21 owns
+// the coordinator. A slot stores pid, FIFO head and tail, active ticket,
+// last committed state, restart count, deadline and mailbox depth.
+fn slot(s: Int) -> Int { 512+16*s }
+pub fn pid(s: Int) -> Int { mem(slot(s)) }
+pub fn depth(s: Int) -> Int { mem(slot(s)+7) }
+pub fn crashes(s: Int) -> Int { mem(slot(s)+5) }
+pub fn pending() -> Int { mem(300) }
+
+// The table at 1024 holds 256 rows of eight words. Uncollected replies
+// retain their IDs even after the worker accepts its next request.
+fn lookup(id: Int) -> Int {
+    if id <= 0 { return 0 }
+    for p in 0 until 256 {
+        let row = 1024+8*p
+        if mem(row) == id { return row }
+    }
+    0
+}
+
+pub fn init(capacity: Int, retries: Int, timeout: Int) -> Int {
+    for i in 300 until 3072 { poke(i,0) }
+    poke(301,capacity)
+    poke(302,retries)
+    poke(303,timeout*1000)
+}
+
+fn kill_slot(s: Int) -> Int {
+    if pid(s) > 0 { stop(s) }
+    poke(slot(s),0)
+}
+
+pub fn finish() -> Int {
+    for s in 1 until 21 { kill_slot(s) }
+    0
+}
+
+fn drop_job(row: Int) -> Int {
+    poke(row,0)
+    poke(300,pending()-1)
+}
+
+pub fn cancel() -> Int {
+    let before = pending()
+    for s in 1 until 5 {
+        kill_slot(s)
+        for k in 1 until 8 { poke(slot(s)+k,0) }
+    }
+    for i in 0 until 256 {
+        let j = 1024+8*i
+        if mem(j) != 0 and mem(j+1) < 5 { drop_job(j) }
+    }
+    poke(305,0)
+    before-pending()
+}
+
+pub fn cancel_ticket(id: Int) -> Bool {
+    let j = lookup(id)
+    if j == 0 { return false }
+    let s = mem(j+1)
+    let q = slot(s)
+    if mem(j+5) == 0 {
+        var prev = 0
+        var current = mem(q+1)
+        while current != j and current != 0 { prev = current; current = mem(current+2) }
+        if current == 0 { return false }
+        if prev == 0 { poke(q+1,mem(j+2)) } else { poke(prev+2,mem(j+2)) }
+        if mem(q+2) == j { poke(q+2,prev) }
+        if mem(q+3) == j { kill_slot(s); poke(q+3,0) }
+        poke(q+7,depth(s)-1)
+    }
+    drop_job(j)
+    true
+}
+
+fn fault(s: Int, timed: Bool) -> Int {
+    let q = slot(s)
+    let j = mem(q+1)
+    if s < 5 {
+        poke(306,mem(j+3))
+        poke(307,mem(j+6))
+        cancel()
+        poke(305,if timed {2} else {1})
+        return 0
+    }
+    kill_slot(s)
+    poke(q+3,0)
+    poke(q+5,crashes(s)+1)
+    if crashes(s) > mem(302) {
+        var row = j
+        while row != 0 { poke(row+5,-1); row = mem(row+2) }
+        poke(q+1,0)
+        poke(q+2,0)
+        poke(q+7,0)
+    }
+    0
+}
+
+fn dispatch(w: String, s: Int) -> Int {
+    let q = slot(s)
+    let j = mem(q+1)
+    if j == 0 or mem(q+3) != 0 { return 0 }
+    let value = mem(j+3)
+    let state = mem(q+4)
+    if pid(s) == 0 {
+        let file = if s < 5 {"worker"} else {"counter"}
+        let child = lane_spawn(s,[f"{w}/{file}"])
+        if child <= 0 { return fault(s,false) }
+        poke(q,child)
+    }
+    poke(q+3,j)
+    poke(q+6,monotonic_us()+mem(303))
+    let message = if s < 5 {f"{value}\n"} else {f"{state}\n{value}\n"}
+    if not yes(put(s,message)) { return fault(s,false) }
+    1
+}
+
+fn tick(w: String, s: Int) -> Int {
+    let q = slot(s)
+    let j = mem(q+3)
+    if j == 0 { return dispatch(w,s) }
+    if monotonic_us() >= mem(q+6) { return fault(s,true) }
+    let ready = poll(s,21,0)
+    if ready < 0 { return fault(s,false) }
+    if ready == 0 { return 0 }
+    match line(s,21,0) {
+        Ok(data) => {
+            match number(data) {
+                Ok(value) => {
+                    poke(j+4,value)
+                    poke(j+5,1)
+                    if s >= 5 { poke(q+4,value) }
+                }
+                Err(_) => { return fault(s,false) }
+            }
+        }
+        Err(_) => { return fault(s,false) }
+    }
+    poke(q+1,mem(j+2))
+    if mem(q+1) == 0 { poke(q+2,0) }
+    poke(q+3,0)
+    poke(q+7,depth(s)-1)
+    dispatch(w,s)
+    1
+}
+
+pub fn pump(w: String) -> Int {
+    var changed = 0
+    for s in 1 until 21 {
+        if depth(s) > 0 { changed = changed+tick(w,s) }
+    }
+    changed
+}
+
+pub fn enqueue(w: String, lane: Int, value: Int, wait: Int, index: Int) -> Result[Int,String] {
+    if lane < 0 or lane > 20 or wait < 0 or wait > 60000 { return Err("Invalid actor or timeout.") }
+    if lane < 5 and mem(305) != 0 { return Err("Cancel the failed group first.") }
+    let s = if lane != 0 {lane} else if depth(1) <= depth(2) {1} else {2}
+    if s >= 5 {
+        let end = monotonic_us()+wait*1000
+        while depth(s) >= mem(301) {
+            if monotonic_us() >= end { return Err("Mailbox timed out.") }
+            if pump(w) == 0 { lane_ready(s,1) }
+        }
+        if crashes(s) > mem(302) { return Err("Actor exceeded its restart budget.") }
+    }
+    if pending() >= 256 or mem(304) == 2147483647 { return Err("Ticket capacity exhausted.") }
+    let id = mem(304)+1
+    poke(304,id)
+    var j = 1024
+    while mem(j) != 0 { j = j+8 }
+    poke(j,id)
+    poke(j+1,s)
+    poke(j+2,0)
+    poke(j+3,value)
+    poke(j+5,0)
+    poke(j+6,index)
+    let q = slot(s)
+    if depth(s) == 0 { poke(q+1,j) } else { poke(mem(q+2)+2,j) }
+    poke(q+2,j)
+    poke(q+7,depth(s)+1)
+    poke(300,pending()+1)
+    dispatch(w,s)
+    Ok(id)
+}
+
+pub fn collect(w: String, id: Int, actor: Bool) -> Result[Int,String] {
+    let j = lookup(id)
+    if j == 0 or (mem(j+1) >= 5) != actor { return Err("Unknown ticket or wrong mailbox.") }
+    let s = mem(j+1)
+    while mem(j+5) == 0 {
+        let changed = pump(w)
+        if not actor and mem(305) != 0 {
+            let index = mem(307)
+            let item = mem(306)
+            let why = if mem(305) == 2 {"deadline exceeded"} else {"worker failed"}
+            return Err(f"At index {index}, item {item}, {why}.")
+        }
+        if changed == 0 { lane_ready(s,1) }
+    }
+    drop_job(j)
+    if mem(j+5) == -1 { return Err("Actor exceeded its restart budget.") }
+    Ok(mem(j+4))
+}
+
+pub fn drained(injected: Int) -> Bool {
+    if pending() != 0 or depth(5) != 0 or crashes(5) != injected { return false }
+    poke(slot(5)+5,0)
+    if mem(304) == 2147483647 { poke(304,0) }
+    true
+}
+
+fn batch(w: String, values: List[Int]) -> Result[String,String] {
+    let n = values.len()
+    if n > 128 or pending()+n > 256 { return Err("Use at most 128 items and 256 outstanding tickets.") }
+    var ids: List[Int] = []
+    for i in 0 until n {
+        let id = enqueue(w,0,values.at(i),0,i)?
+        ids = ids.push(id)
+    }
+    var data: List[String] = [f"{n}\n"]
+    for id in ids {
+        let result = collect(w,id,false)?
+        data = data.push(f"{result}\n")
+    }
+    Ok(join_text(data))
+}
+
+fn command(w: String, request: String) -> Result[String,String] {
+    let parts = request.split(" ")
+    let op = parts.at(1)
+    if request == "@task cancel" { return Ok(concat(text_int(cancel()),"\n")) }
+    if parts.len() < 3 { return Err("Incomplete request.") }
+    let x = number(parts.at(2))?
+    var result = 0
+    if parts.len() == 5 and op == "send" {
+        if x < 0 or x >= 16 { return Err("Use actor 0 to 15.") }
+        result = enqueue(w,5+x,number(parts.at(3))?,number(parts.at(4))?,0)?
+    } else if parts.len() != 3 { return Err("Unknown task request.") }
+    else if op == "await" or op == "receive" { result = collect(w,x,op == "receive")? }
+    else if op == "spawn" or op == "short" or op == "io" {
+        result = enqueue(w,if op == "spawn" {0} else if op == "short" {3} else {4},x,0,0)?
+    } else if op == "map" {
+        if x < 0 or x > 128 { return Err("Use at most 128 inputs.") }
+        var data: List[Int] = []
+        for i in 0 until x {
+            let value = number(line(21,8192,5000)?)?
+            data = data.push(value)
+        }
+        return batch(w,data)
+    } else { return Err("Unknown task request.") }
+    Ok(concat(text_int(result),"\n"))
+}
+
+pub fn drive(w: String, project: String, worker: String, mode: String) -> Result[Int,String] {
+    let dir = root()
+    build(w,"main",project,mode)?
+    build(w,"worker",worker,mode)?
+    build(w,"counter",f"{dir}/experimental/tasks/counter.ty",mode)?
+    init(8,2,5000)
+    check(lane_spawn(21,[f"{w}/main","--task-coordinator"]) > 0,"Cannot launch coordinator.")?
+    while true {
+        pump(w)
+        let ready = poll(21,8192,1)
+        if ready == -1 { break }
+        if ready == 0 { continue }
+        if ready < 0 { return Err("Invalid or oversized coordinator output.") }
+        let text = line(21,8192,0)?
+        if textlen(text) < 6 or text_slice(text,0,6) != "@task " { print(text); continue }
+        match command(w,text) {
+            Ok(data) => { put(21,concat("ok\n",data))? }
+            Err(e) => { put(21,f"error\n{e}\n")? }
+        }
+    }
+    close(21)
+    check(worker_join(21) == 0 and pending() == 0 and mem(305) == 0,"Coordinator failed or left work outstanding.")
+}
+
+fn replay(w: String) -> Result[List[Int],String] {
+    init(8,2,2000)
+    var seed = 731
+    var seen: List[Int] = []
+    for round in 1 to 12 {
+        var tickets: List[Int] = []
+        for i in 0 until 8 {
+            seed = seed*48271%2147483647
+            let which = seed%3
+            let delta = 1+seed%7
+            let id = enqueue(w,5+which,delta,100,0)?
+            tickets = tickets.push(id)
+            poke(400+which,mem(400+which)+delta)
+            poke(410+i,mem(400+which))
+        }
+        if round == 3 or round == 10 { check(worker_cancel(5+seed%3) == -2,"Cannot inject a worker failure.")? }
+        for i in 0 until 8 {
+            let value = collect(w,tickets.at(i),true)?
+            check(value == mem(410+i),"Counter replay diverged.")?
+            seen = seen.push(value)
+        }
+    }
+    finish()
+    Ok(seen)
+}
+
+pub fn pool_checks(w: String) -> Result[Int,String] {
+    init(1,1,2000)
+    check(yes(number("-9223372036854775808")) and yes(number("9223372036854775807")),"Int bounds")?
+    for invalid in ["-9223372036854775809","9223372036854775808","","3.14","01","1\n","NaN","3 4"] {
+        check(not yes(number(invalid)),"Malformed integer")?
+    }
+    var items: List[Int] = []
+    check(batch(w,items)? == "0\n","Empty batch")?
+    var expected = "128\n"
+    for i in 0 until 128 {
+        items = items.push(128-i)
+        expected = concat(expected,concat(text_int((128-i)*(128-i)),"\n"))
+    }
+    check(batch(w,items)? == expected,"Batch order")?
+    match batch(w,items.push(1)) { Ok(_) => { return Err("Oversized batch.") }, Err(_) => 0 }
+    enqueue(w,0,-1,0,0)?
+    enqueue(w,0,-2,0,0)?
+    enqueue(w,4,0,0,0)?
+    let tiny = enqueue(w,3,7,0,0)?
+    check(collect(w,tiny,false)? == 49,"Short task")?
+    for s in 1 to 4 { check(worker_poll(s) == -3,"Expected four live workers.")? }
+    check(cancel() == 3,"Cancel siblings")?
+    for s in 1 to 4 { check(worker_poll(s) == -1,"Orphaned sibling")? }
+    match batch(w,[-1,99999999999,3]) {
+        Ok(_) => { return Err("Expected overflow.") }
+        Err(reason) => { check(reason == "At index 1, item 99999999999, worker failed.","Missing input or index")? }
+    }
+    check(pending() == 0 and worker_poll(1) == -1 and worker_poll(2) == -1,"Orphan after failure.")?
+    cancel()
+    poke(303,100000)
+    let slow = enqueue(w,0,-1,0,0)?
+    check(not yes(collect(w,slow,false)) and mem(305) == 2,"Missed deadline.")?
+    cancel()
+    poke(303,2000000)
+    let later = enqueue(w,5,0,0,0)?
+    check(not yes(enqueue(w,5,1,25,0)) and depth(5) == 1,"Mailbox backpressure.")?
+    let other = enqueue(w,6,9,10,0)?
+    check(collect(w,other,true)? == 9,"Healthy actor blocked.")?
+    check(cancel_ticket(later),"Cancel actor ticket.")?
+    let ticket = enqueue(w,5,3,0,0)?
+    worker_cancel(5)
+    check(collect(w,ticket,true)? == 3 and crashes(5) == 1,"Retry failed.")?
+    let broken = enqueue(w,5,-1,0,0)?
+    check(not yes(collect(w,broken,true)) and not yes(enqueue(w,5,1,0,0)),"Restart budget.")?
+    check(collect(w,enqueue(w,6,4,0,0)?,true)? == 13,"Other actor lost state.")?
+    finish()
+    check(worker_poll(5) == -1 and worker_poll(6) == -1,"Orphaned actor.")?
+    let a = replay(w)?
+    let b = replay(w)?
+    for i in 0 until 96 { check(a.at(i) == b.at(i),"Inconsistent replay.")? }
+    Ok(0)
+}

@@ -68,9 +68,9 @@ The allocator reuses small blocks and returns large allocations to the operating
 
 ## Measure performance
 
-Run `./tools/bench-workers` to compare one and four workers and to time a nested arithmetic loop. The [Vulcan measurements](vulcan.md) include the current limits and test workloads.
+Run `./bin/tachyon bench-workers` to compare one and four workers and to time a nested arithmetic loop. The [Vulcan measurements](vulcan.md) include the current limits and test workloads.
 
-Run `./tools/bench > timings.csv` on Apple Silicon or x86-64 Linux. Linux needs GNU time or zsh for this optional benchmark. Use the same host, power settings and background workload when comparing revisions.
+Run `./bin/tachyon bench > timings.csv` on Apple Silicon or x86-64 Linux. Use the same host, power settings and background workload when comparing revisions.
 
 Each row covers 30 timed launches. The median is the mean of samples 15 and 16 in sorted order. The 95th percentile is sample 29. Peak memory is the largest resident high-water mark the OS reports for any single run. A short, small process can fall below the timer's reporting precision. The benchmark marks that measurement separately.
 

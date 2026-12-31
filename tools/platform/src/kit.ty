@@ -1,0 +1,220 @@
+module kit
+from common import root
+from common import cli
+from common import require
+from common import checked
+from common import fresh
+from common import canonical
+from common import stream
+from common import read_rows
+from common import diagnostic
+from common import read_bytes
+from common import discard
+from common import compare
+from common import hash_file
+
+fn inventory(windows: Bool,compiler: Bool) -> List[String] {
+    let ext = if windows { ".exe" } else { "" }
+    var files = [f"bounds-dev{ext}",f"bounds-production{ext}","bounds.ty"]
+    if compiler { files = files.push("compiler.input") }
+    files = files.push("error").push("expected")
+    if compiler { files = files.push("sample.input").push(f"seed{ext}") }
+    for name in [f"smoke-dev{ext}",f"smoke-production{ext}","smoke.ty","stdin","target"] { files = files.push(name) }
+    if windows { files = files.push("verify-files.exe") }
+    files.push(f"verify-host{ext}")
+}
+
+fn windows_source(dir: String,source: String) -> Result[Int,String] {
+    let files = inventory(true,true)
+    var counts: List[String] = []
+    for file in files.pop() { counts = counts.push(text_int(read_bytes(f"{dir}/{file}",0)?)) }
+    let header = read_rows(concat(root(),"/compiler/image.ty"))?.join("\n").split("\nfn image_be32(")
+    require(header.len()==2,"Missing shared SHA implementation.")?
+    let functions = header.last().split("\nfn image_segment(")
+    require(functions.len()==2,"Unknown shared hash boundary.")?
+    let body = read_rows(concat(root(),"/tools/windows-stream.ty"))?.join("\n")
+    write_scratch(source,join_text(["fn image_be32(",functions.first(),"\nfn inventory() { [\"",files.join("\",\""),"\"] }\n",
+        "fn byte_counts() { [",counts.join(","),"] }\n",body,"\n"]))
+}
+
+fn prepare_seed(w: String,dir: String,letter: String,ext: String) -> Result[Int,String] {
+    let frames = f"{w}/frames"
+    let seed = f"{dir}/seed{ext}"
+    let compiler = concat(root(),"/compiler")
+    let assembler = concat(root(),"/tools/project.ty")
+    stream([cli(),"run",assembler,"--production","--","S",compiler,"",seed,w,cli()],"-",frames)?
+    setbyte(0,textbyte(letter,0))
+    let end = read_bytes(frames,1)?
+    write_block(f"{dir}/compiler.input",0,end)?
+    discard(frames)?
+    discard(f"{w}/modules")?
+    stream([concat(root(),"/build/tachyon")],f"{dir}/compiler.input",seed)?
+    checked(["/bin/chmod","700",seed])?
+    setbyte(0,textbyte(letter,0))
+    let total = read_bytes(f"{dir}/smoke.ty",1)?
+    write_block(f"{dir}/sample.input",0,total)
+}
+
+fn sums(w: String,dir: String,files: List[String]) -> Result[String,String] {
+    var rows: List[String] = []
+    for file in files {
+        let key = hash_file(w,f"{dir}/{file}")?
+        rows = rows.push(f"{key}  {file}\n")
+    }
+    Ok(rows.join(""))
+}
+
+fn kit(w: String,target: String,dir: String) -> Result[Int,String] {
+    let windows = target=="windows-x86_64"
+    let ext = if windows { ".exe" } else { "" }
+    let letter = if windows { "h" } else if target=="linux-x86_64" { "y" } else if target=="linux-arm64" { "m" } else { "" }
+    require(letter!="" or target=="linux-riscv64" or target=="android-arm64","Choose a Linux, Windows or Android kit target.")?
+    fresh(dir)?
+    write_file(f"{dir}/target",concat(target,"\n"))?
+    write_file(f"{dir}/smoke.ty",join_text(["fn main() {\n    let a = input[Int]()\n    let points = [1.25, 2.5, 3.75]\n",
+        "    print(points.at(1) * 2.0 == 5.0)\n    let values = [a, 1]\n    values.sum()\n}\n"]))?
+    write_file(f"{dir}/bounds.ty","fn main() { [1, 2].at(input[Int]()) }\n")?
+    write_file(f"{dir}/stdin","41\n")?
+    write_file(f"{dir}/expected","true\n42\n")?
+    write_file(f"{dir}/error",diagnostic("bounds")?)?
+    for mode in ["dev","production"] {
+        for sample in ["smoke","bounds"] {
+            let app = f"{dir}/{sample}-{mode}{ext}"
+            let build = [cli(),f"{dir}/{sample}.ty","--target",target,f"--{mode}","-o"]
+            checked(build.push(app))?
+            checked(build.push(f"{w}/repeat"))?
+            compare(app,f"{w}/repeat")?
+            discard(f"{w}/repeat")?
+        }
+    }
+    if letter!="" { prepare_seed(w,dir,letter,ext)? }
+    if windows {
+        checked([cli(),concat(root(),"/tools/verify-windows.ty"),"--target",target,"--production","-o",f"{dir}/verify-files.exe"])?
+        let src = f"{w}/windows.ty"
+        windows_source(dir,src)?
+        checked([cli(),src,"--target",target,"--production","-o",f"{dir}/verify-host.exe"])?
+    } else {
+        // Android uses the same static PIE and syscall ABI as Linux ARM64.
+        // The verifier requires process control, which is available on the
+        // Linux target. Both test programs still use the Android target.
+        let abi = if target=="android-arm64" { "linux-arm64" } else { target }
+        checked([cli(),concat(root(),"/tools/verify-linux.ty"),"--target",abi,"--production","-o",f"{dir}/verify-host"])?
+    }
+    write_file(f"{dir}/SHA256SUMS",sums(w,dir,inventory(windows,letter!=""))?)?
+    print(f"Prepared {target}. Check the transferred files against the trusted manifest before running the verifier.")
+    Ok(0)
+}
+
+fn verify_windows(w: String,dir: String) -> Result[Int,String] {
+    let src = concat(root(),"/tools/verify-windows.ty")
+    let checker = f"{w}/checker"
+    checked([cli(),src,"--target","windows-x86_64","--production","-o",f"{w}/checker.exe"])?
+    compare(f"{dir}/verify-files.exe",f"{w}/checker.exe")?
+    checked([cli(),src,"--production","-o",checker])?
+    let manifest = read_rows(f"{dir}/SHA256SUMS")?
+    var packet = manifest.push("windows-x86_64")
+    for row in manifest {
+        var hex = text_slice(row,0,64)
+        let lower = "abcdef"
+        let upper = "ABCDEF"
+        for i in 0 until 6 { hex = hex.split(text_slice(lower,i,i+1)).join(text_slice(upper,i,i+1)) }
+        packet = packet.push(concat(hex,"\r"))
+    }
+    let path = f"{w}/verify-input"
+    write_scratch(path,concat(packet.join("\n"),"\n"))?
+    stream([checker],path,"")?
+    // Missing and reordered fields, bad hex, incorrect platform and digest,
+    // incomplete input and trailing bytes must all be rejected.
+    for change in 0 until 9 {
+        var bad = packet
+        if change==0 or change==4 {
+            bad = []
+            let omit = if change==0 { 0 } else { 16 }
+            for i in 0 until packet.len() { if i!=omit { bad = bad.push(packet.at(i)) } }
+        }
+        if change==1 { bad = packet.update(0,concat("g",text_slice(packet.first(),1,textlen(packet.first())))) }
+        if change==2 { bad = packet.update(1,packet.at(1).split("bounds").join("other")) }
+        if change==3 { bad = packet.update(15,"linux-x86_64") }
+        if change==5 or change==6 {
+            let row = packet.at(16)
+            let digit = if change==5 { "Z" } else if textbyte(row,0)==48 { "1" } else { "0" }
+            bad = packet.update(16,concat(digit,text_slice(row,1,textlen(row))))
+        }
+        if change==7 { bad = packet.pop() }
+        if change==8 { bad = packet.push("extra") }
+        write_scratch(path,concat(bad.join("\n"),"\n"))?
+        require(run_files([checker],path,"-","")==1,"Malformed Windows kit passed verification.")?
+    }
+    let assembled = f"{w}/windows.ty"
+    windows_source(dir,assembled)?
+    checked([cli(),assembled,"--target","windows-x86_64","--production","-o",f"{w}/verify.exe"])?
+    compare(f"{dir}/verify-host.exe",f"{w}/verify.exe")?
+    checked([cli(),assembled,"--production","-o",checker])?
+    for results in [false,true] {
+        var total = 0
+        if results { total = read_bytes(f"{dir}/target",0)? }
+        total = read_bytes(f"{dir}/SHA256SUMS",total)?
+        let files = if results { ["expected","expected","error","error","seed.exe","seed.exe","smoke-production.exe"] }
+            else { inventory(true,true) }
+        var starts: List[Int] = []
+        for name in files {
+            starts = starts.push(total)
+            total = read_bytes(f"{dir}/{name}",total)?
+        }
+        write_scratch_block(path,0,total)?
+        stream([checker],path,"")?
+        for offset in starts {
+            let b = octet(offset)
+            setbyte(offset,bxor(b,1))
+            write_scratch_block(path,0,total)?
+            require(run_files([checker],path,"-","")==1,"Accepted a modified Windows binary or output.")?
+            setbyte(offset,b)
+        }
+        for n in [total-1,total+1] {
+            write_scratch_block(path,0,n)?
+            require(run_files([checker],path,"-","")==1,"Accepted an incomplete or extended Windows kit.")?
+        }
+    }
+    Ok(0)
+}
+
+fn hosts(w: String) -> Result[Int,String] {
+    checked([cli(),"compare-builds","--fixtures",f"{w}/matched"])?
+    for target in ["linux-x86_64","linux-arm64","windows-x86_64","linux-riscv64","android-arm64"] {
+        let dir = f"{w}/{target}"
+        kit(w,target,dir)?
+        let windows = target=="windows-x86_64"
+        let compiler = windows or target=="linux-arm64" or target=="linux-x86_64"
+        write_scratch(f"{w}/expected",sums(w,dir,inventory(windows,compiler))?)?
+        compare(f"{w}/expected",f"{dir}/SHA256SUMS")?
+        if windows { verify_windows(w,dir)? }
+        if compiler {
+            let seed = if windows { "seed.exe" } else { "seed" }
+            stream([concat(root(),"/build/tachyon")],f"{dir}/compiler.input",f"{w}/again")?
+            compare(f"{dir}/{seed}",f"{w}/again")?
+            discard(f"{w}/again")?
+        }
+        if target=="linux-x86_64" and target_id()==2 {
+            checked([f"{dir}/verify-host"])?
+            write_scratch(f"{dir}/expected","true\n42\ndamaged\n")?
+            require(run_files([f"{dir}/verify-host"],"-","-","-")==1,"Accepted damaged kit.")?
+        }
+    }
+    print("Cross-built kits and host seed reproducibility passed.")
+    Ok(0)
+}
+
+pub fn platform(w: String,command: String,a: List[String]) -> Result[Int,String] {
+    if command=="target-kit" and a.len()==2 { return kit(w,a.first(),canonical(a.last())?) }
+    if command=="hosts" and a.len()==0 { return hosts(w) }
+    if command=="verify-host" and a.len()==1 {
+        let dir = canonical(a.first())?
+        require(target_id()==2,"Run the standalone verifier on the matching Linux or Android host.")?
+        let files = inventory(false,true)
+        for file in files { require(path_kind(f"{dir}/{file}")==1,"Expected a regular kit file.")? }
+        write_scratch(f"{w}/manifest",sums(w,dir,files)?)?
+        compare(f"{w}/manifest",f"{dir}/SHA256SUMS")?
+        return checked([f"{dir}/verify-host"])
+    }
+    Err("Use target-kit TARGET NEW_DIRECTORY, verify-host TRUSTED_DIRECTORY or hosts.")
+}

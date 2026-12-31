@@ -1,0 +1,110 @@
+module backend
+from io import argument
+from io import block
+from io import command
+from io import compare
+from io import empty
+from io import ensure
+from io import exact
+from io import extend
+from io import find_text
+from io import invoke
+from io import lines
+from io import load
+from io import put
+from io import append_file
+from io import save
+
+fn reachability(compiler: List[String]) {
+    let plain = "fn main() { let a = \"same\"; print(a); a == \"same\" }\n"
+    save("plain.ty", plain)
+    save("dead.ty", concat(plain, "fn unused() { input() }\n"))
+    save("live.ty", "fn main() { let a = input(); print(a); a == \"same\" }\n")
+    for name in ["plain", "dead", "live"] {
+        invoke(extend(compiler, [f"{name}.ty", "--production", "-o", name]))
+    }
+    compare("plain", "dead")
+    save("input", "same\n")
+    command(["./live"], "input", "reply", "")
+    exact("reply", "same\ntrue\n")
+    command(extend(compiler, ["live.ty", "--production", "--stats", "--jobs", "4", "-o", "parallel"]), "-", "", "log")
+    var checked = 0
+    for line in lines("log") {
+        if line.split("Parsed and checked once for all workers").first() == "" { checked = checked + 1 }
+    }
+    ensure(checked == 1, "Expected exactly one parse for all four workers.")
+    find_text("log", "functions loaded, 0 lowered")
+    compare("live", "parallel")
+}
+
+fn worker_graph(root: String) {
+    let compiler = [f"{root}/build/tachyon"]
+    let mode = if target_id() == 0 { "P" } else { "Y" }
+    let start = put(0, f"\u0000F{mode}")
+    block("request", 0, append_file("live.ty", start))
+    command(compiler, "request", "graph", "graph-log")
+    let n = append_file("graph", 16) - 16
+    ensure(n > 1, "Missing checked graph.")
+    for length in [1, n-1, n+8] {
+        let digits = f"{length}"
+        let pad = text_slice("0000000000", 0, 10-textlen(digits))
+        put(0, f"\u0000W0104{pad}{digits}")
+        block("request", 0, n+16)
+        let err = f"invalid-{length}"
+        let out = f"partial-{length}"
+        let status = run_files(compiler, "request", out, err)
+        ensure(status != 0 and empty(out), f"Accepted an incorrect graph length of {length}.")
+        find_text(err, "Invalid incremental build data")
+    }
+    0
+}
+
+fn frames(compiler: List[String]) {
+    var code = ["fn main() {\n"]
+    for i in 0 until 1400 { code = code.push(f"    var v{i} = {i}\n") }
+    save("frame.ty", code.push("    v1399 + v511 + v1\n}\n").join(""))
+    save("depth.ty", "fn deep(n) { if n == 0 { 0 } else { deep(n - 1) + 1 } }\nfn main() { deep(20000) }\n")
+    for mode in ["dev", "production"] {
+        command(extend(compiler, ["run", "frame.ty", f"--{mode}"]), "-", f"frame-{mode}", "")
+        exact(f"frame-{mode}", "1911\n")
+        command(extend(compiler, ["run", "depth.ty", f"--{mode}"]), "-", f"depth-{mode}", "")
+        exact(f"depth-{mode}", "20000\n")
+    }
+    0
+}
+
+// Put the first literal beyond ADR reach. The optional trailing comment
+// raises token reservation above a GiB without inflating the code image.
+fn long_reference(compiler: List[String], stress: Bool) {
+    let count = if stress { 17825792 } else { 1179648 }
+    let at = put(0, "fn main() { print(\"stable\"); textlen(\"")
+    for i in 0 until count { setbyte(at + i, 97) }
+    var n = put(at + count, "\") } //")
+    if stress {
+        for i in 0 until count { setbyte(n + i, 98) }
+        n = n + count
+    }
+    block("long.ty", 0, put(n, "\n"))
+    invoke(extend(compiler, ["long.ty", "--production", "-o", "long"]))
+    command(["./long"], "-", "got", "")
+    exact("got", f"stable\n{count}\n")
+    ensure(load("long", 0, count+1) > count, "Incomplete literal in generated image.")
+    if stress {
+        command(extend(compiler, ["long.ty", "--stats", "--jobs", "4", "--production", "-o", "resumed"]), "-", "", "stats")
+        find_text("stats", "Built in one process")
+        compare("long", "resumed")
+    }
+    0
+}
+
+pub fn backend(root: String, dir: String) {
+    let flag = argument(3)
+    ensure(flag == "" or flag == "--stress", "The only backend option is --stress.")
+    let compiler = ["/usr/bin/env", f"HOME={dir}/home", f"{root}/bin/tachyon"]
+    reachability(compiler)
+    worker_graph(root)
+    frames(compiler)
+    long_reference(compiler, flag == "--stress")
+    print("Worker sharing, input reachability, stack frames and long references passed.")
+    0
+}

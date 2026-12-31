@@ -1,0 +1,145 @@
+module device
+
+// Reserve bytes 0..4095 for streaming the kernel counters, 4096..4607 for
+// one line, and words 576..591 for its 16 counters. No input-sized buffers.
+const ROW = 4096
+const COUNTERS = 576
+
+fn spaces(i: Int,end: Int) -> Int {
+    var p = i
+    while p<end and (octet(p)==32 or octet(p)==9) { p = p+1 }
+    p
+}
+
+// Return 0 for an unrelated row, -1 for invalid counters, 1 on success.
+fn parse(name: String,n: Int) -> Int {
+    let end = ROW+n
+    var pos = spaces(ROW,end)
+    if end-pos<=textlen(name) { return 0 }
+    for i in 0 until textlen(name) { if octet(pos+i)!=textbyte(name,i) { return 0 } }
+    pos = pos+textlen(name)
+    if octet(pos)!=58 { return 0 }
+    pos = pos+1
+    for field in 0 until 16 {
+        pos = spaces(pos,end)
+        let first = pos
+        var value = 0
+        while pos<end and octet(pos)!=32 and octet(pos)!=9 {
+            let digit = octet(pos)-48
+            if digit<0 or digit>9 or value>(9223372036854775807-digit)/10 { return -1 }
+            value = value*10+digit
+            pos = pos+1
+        }
+        if first==pos { return -1 }
+        poke(COUNTERS+field,value)
+    }
+    if spaces(pos,end)==end { 1 } else { -1 }
+}
+
+fn sample(name: String) -> Result[Int,String] {
+    // Each poll takes a fresh kernel snapshot. Its File closes on every
+    // return path. The packet parser needs no temporary strings.
+    let file = open_file("/proc/net/dev")?
+    var width = 0
+    for block in 0 until 128 {
+        let n = read_block(file,0,4096)
+        if n<0 { return Err("Device counter read failed.") }
+        if n==0 { return Err("Network interface not found.") }
+        for i in 0 until n {
+            let byte = octet(i)
+            if byte==10 {
+                let status = parse(name,width)
+                if status==1 { return Ok(0) }
+                if status<0 { return Err("Malformed or out-of-range device counters.") }
+                width = 0
+            } else {
+                if width>=512 { return Err("Device record exceeds 512 bytes.") }
+                setbyte(ROW+width,byte)
+                width = width+1
+            }
+        }
+    }
+    Err("Device table exceeds 512 KiB.")
+}
+
+fn decimal(text: String,maximum: Int) -> Result[Int,String] {
+    if textlen(text)==0 { return Err("Supply an integer.") }
+    var value = 0
+    for i in 0 until textlen(text) {
+        let digit = textbyte(text,i)-48
+        if digit<0 or digit>9 or value>(maximum-digit)/10 { return Err("Invalid or excessive device option.") }
+        value = value*10+digit
+    }
+    Ok(value)
+}
+
+// Bound every session and report actual elapsed time for every sample.
+// A missed budget withholds that sample, including from the aggregate.
+pub fn monitor(name: String,count: Int,period_ms: Int,budget_us: Int,testing: Bool) -> Result[Int,String] {
+    if textlen(name)==0 or textlen(name)>15 or count<2 or count>1000000 or period_ms<0 or period_ms>60000 or budget_us<1 or budget_us>1000000 {
+        return Err("Use an interface, 2 to 1000000 samples, 0 to 60000 ms spacing and a 1 to 1000000 us budget.")
+    }
+    if workspace_size()!=8192 { return Err("Reserve exactly 8192 workspace bytes.") }
+    var maximum = 0
+    var late = 0
+    var first_rx = 0
+    var first_tx = 0
+    var last_rx = 0
+    var last_tx = 0
+    var accepted = 0
+    let start = monotonic_us()
+    if start<0 { return Err("No monotonic clock.") }
+    for i in 0 until count {
+        if period_ms>0 and i>0 { lane_sleep(period_ms) }
+        let before = monotonic_us()
+        sample(name)?
+        let rx = mem(COUNTERS)
+        let tx = mem(COUNTERS+8)
+        let end = monotonic_us()
+        if before<start or end<before { return Err("Clock failed during polling.") }
+        let elapsed = end-before
+        if elapsed>maximum { maximum = elapsed }
+        if elapsed>budget_us {
+            late = late+1
+        } else {
+            if accepted==0 {
+                first_rx = rx
+                first_tx = tx
+            } else if rx<last_rx or tx<last_tx { return Err("Device counters reset. Start a fresh interval.") }
+            last_rx = rx
+            last_tx = tx
+            accepted = accepted+1
+        }
+    }
+    let total = monotonic_us()-start
+    if total<0 { return Err("Clock failed at the end of polling.") }
+    print(f"device={name} samples={count} accepted={accepted} total_us={total} max_poll_us={maximum} budget_us={budget_us} late={late} workspace_bytes={workspace_size()}")
+    if accepted<2 { return Err("Too few on-time samples to calculate traffic.") }
+    let rx = last_rx-first_rx
+    let tx = last_tx-first_tx
+    if testing and (rx==0 or tx==0) { return Err("No loopback activity was recorded.") }
+    print(f"received_bytes={rx} transmitted_bytes={tx}")
+    Ok(0)
+}
+
+pub fn options(name: String,n: String,period: String,budget: String) -> Result[Int,String] {
+    monitor(name,decimal(n,1000000)?,decimal(period,60000)?,decimal(budget,1000000)?,false)
+}
+
+fn fixture(line: String) {
+    for i in 0 until textlen(line) { setbyte(ROW+i,textbyte(line,i)) }
+    parse("lo",textlen(line))
+}
+
+test "fixed device fields, short records, overflow and interface identity" {
+    workspace(1024)
+    let rest = " 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15"
+    assert fixture(concat("   lo: 100",rest))==1
+    assert mem(COUNTERS)==100 and mem(COUNTERS+8)==8
+    assert fixture(concat("lo0: 100",rest))==0
+    assert fixture(concat("lo: -1",rest))== -1
+    assert fixture("lo: 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14")== -1
+    assert fixture(concat("lo: 100 101",rest))== -1
+    assert fixture(concat("lo: 9223372036854775807",rest))==1
+    assert fixture(concat("lo: 9223372036854775808",rest))== -1
+}

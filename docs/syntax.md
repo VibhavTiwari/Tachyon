@@ -8,6 +8,8 @@ See the [core language rules](language.md), [constants and text](#constants-and-
 
 Start with [projects and tests](#projects-and-tests), [the basics](#the-basics) and [standard input](#read-standard-input), or jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors), [tensor arithmetic](#tensor-arithmetic) or [building tools](#building-tools-in-tachyon).
 
+On a new checkout, run the [first build](../bootstrap/README.md#first-build) for your computer. This creates `bin/tachyon`. The compiler, command line, local tests and package tools are written in Tachyon.
+
 Each runnable example is a complete program. Save it as `demo.ty`. On an Apple Silicon Mac or x86-64 Linux, run these commands from the repository root.
 
 ```sh
@@ -2763,7 +2765,31 @@ fn main() { countdown(3) }
 Ready
 ```
 
-Here the last branch returns text. Tachyon can infer the recursive result even though the recursive call comes first. The rule handles simple direct recursive branches with a text or Boolean literal or a suitable local value. Use an explicit return type such as `-> String` when the result would otherwise be unclear.
+Here the last branch returns text. Tachyon can infer the recursive result even though the recursive call comes first.
+
+### Infer a nested result
+
+Tachyon can also read the shape of a simple base case containing nested tuples, lists and `Some`. The compiler still checks all the elements and both branches. An empty list on its own gives no evidence for this rule.
+
+```tachyon
+fn down(n, x) {
+    if n > 0 { down(n - 1, x) }
+    else { (Some([x, x]), [true, false]) }
+}
+
+fn main() {
+    let pair = down(3, 21)
+    match pair[0] { Some(xs) => xs.sum(), None => 0 }
+}
+```
+
+**Output**
+
+```text
+42
+```
+
+The first item of the pair holds two copies of 21. The second holds two Booleans. Use a result annotation such as `-> String` for recursive results that are still unclear.
 
 ### Infer a type from another input
 
@@ -2791,7 +2817,7 @@ Names
 
 The first call supplies a name, so `[]` holds strings. The second supplies a Boolean, so every item must be a Boolean. The label can change type independently. In `empty()`, the type of `names` tells the compiler what the empty list will hold. With no such clue use `empty[String]()`. Written alone, `empty().len()` fails. Counting the items tells us nothing about what type of item goes in the list.
 
-### Infer a recursive result
+### Infer a result across two functions
 
 ```tachyon
 fn even(n) {
@@ -3370,15 +3396,49 @@ The first command describes the plan. The second counts amounts of at least 1 pe
 ```sh
 d=experimental/distributed
 work=$(mktemp -d)
-"$d/generate" 4 >"$work/input.tycol"
+./bin/tachyon distributed generate 4 >"$work/input.tycol"
 ./bin/tachyon "$d/worker.ty" --production -o "$work/worker"
-"$d/aggregate" "$work/worker" "$d/keys.csv" "$work/input.tycol" 3
+./bin/tachyon distributed aggregate "$work/worker" "$d/keys.csv" "$work/input.tycol" 3
 ```
 
 Three workers join rows to a group by key and add the matching amounts. Each group prints once. The [column format and retry rules](distributed.md) explain what happens when a worker fails.
 
+### Trace a disagreement between two workers
+
+```text
+mkdir build/replicas
+./bin/tachyon run experimental/actors --production -- replicate build/replicas
+./bin/tachyon diagnose build/replicas/first.tyq build/replicas/conflict.tyq --production
+```
+
+Two counters end with the same value even though message 8 asked for different upgrades. The debugger replays both saved histories twice. It reports the actor, message, source line and the heap record each replay allocated. The numbers belong to the replay. They are not memory addresses. Identical, damaged or incompatible histories fail the check.
+
+### Give a worker a turn
+
+A worker can call `worker_quantum(4096)` to request a scheduling break after 4,096 function entries and loop checkpoints. This needs a coordinator that understands the [worker protocol](tasks.md). Ordinary binaries have no checkpoint calls. A blocking operating system call still needs a deadline.
+
+### Try a proof
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- catalogue
+./bin/tachyon run experimental/proofs/kernel --production -- statement mul-comm x y
+./bin/tachyon run experimental/proofs/kernel --production -- lemma mul-comm x y
+```
+
+The statement asks whether swapping the two natural numbers in a product gives the same result. The last command generates a script for the [proof checker](proofs.md). The catalogue covers a limited set of theorems.
+
+### Verify a local release
+
+```text
+./bin/tachyon package dist signing-key
+./bin/tachyon verify-package dist allowed-signers
+```
+
+The first command needs an existing private signing key. The second checks the archive and compiler manifest against trusted OpenSSH signers with the identity `tachyon-release`. Obtain the allowed signers independently. Keep the signing key outside the package. Use `./bin/tachyon package dist` for an unsigned local build.
+
 ### Try the other experiments
 
+- Try the [local TLS client and device monitor](files.md). The client checks the peer's name and certificate. The monitor can withhold samples that miss a deadline.
 - [Upgrade a counter](live.md) while it serves requests. Request IDs let a client retry an update safely within the documented history.
 - [Train a tiny transformer](training.md), resume from a checkpoint and try a versioned prediction endpoint.
 - [Check the CPU matrix and training results](accelerators.md). A device request fails unless you explicitly allow CPU fallback.

@@ -190,3 +190,24 @@ fn main() { 1 }
 fn left(x) -> Bool { right(x) }
 fn right(x) { left(x) }
 fn main() { 1 }
+
+// case recursive-nested-products pass 42\ntrue\n1.5\n
+fn down(n,x) { if n > 0 { down(n-1,x) } else { (Some([x,x]), [true,false]) } }
+fn decimal(n) { if n > 0 { decimal(n-1) } else { 1.5 } }
+fn main() {
+    let pair = down(5,21)
+    print(match pair[0] { Some(xs) => xs.sum(), None => 0 })
+    print(pair[1].first())
+    decimal(3)
+}
+
+// case recursive-conflicting-items reject
+fn down(n,x) { if n > 0 { down(n-1,x) } else { (Some([x,true]), [true,false]) } }
+fn main() { down(3,21)[1].len() }
+
+// case recursive-incomplete-result reject
+fn down(n) { if n > 0 { down(n-1) } else { (Some([1,2]), [true,
+
+// case recursive-conflict-with-result reject
+fn down(n) -> Int { if n > 0 { down(n-1) } else { 1.5 } }
+fn main() { down(0) }

@@ -1,0 +1,45 @@
+module model
+from io import fill
+from io import until_exit
+from io import expect
+from io import ascii
+from io import request
+from io import receive
+
+// A worker receives exactly one packet. Keep both a byte limit and a
+// monotonic deadline, including the wait for actual process termination.
+fn conversation(data: String,cap: Int,deadline: Int) -> Result[String,String] {
+    request(8,data,deadline)?
+    expect(lane_shutdown(8)==0,"Incomplete worker input.")?
+    let result = receive(8,0,cap,deadline)?
+    expect(until_exit(8,deadline)==0,"Worker rejected the packet.")?
+    Ok(result)
+}
+
+pub fn invoke(cmd: List[String],data: String,cap: Int,deadline: Int) -> Result[String,String] {
+    if lane_spawn(8,cmd)<=0 { return Err("Cannot start worker.") }
+    let result = conversation(data,cap,deadline)
+    lane_close(8)
+    if worker_poll(8)== -3 { worker_cancel(8) }
+    result
+}
+
+pub fn model(bin: String,data: String,rows: Int,deadline: Int) -> Result[String,String] {
+    let reply = invoke([bin,"--worker"],data,if rows==12 { 2049 } else { 1024 },deadline)?
+    let parts = reply.split("\n")
+    expect(parts.len()==rows+1 and parts.last()=="","Malformed worker reply.")?
+    Ok(reply)
+}
+
+pub fn restore(batch: String,path: String,id: String,deadline: Int) -> Result[List[String],String] {
+    let size = fill(path,0,1024)?
+    expect(size>0 and size<1024,"Invalid checkpoint length.")?
+    let raw = ascii(0,size)?
+    let output = match invoke([batch,"load",id,text_int(size)],raw,1024,deadline) {
+        Ok(text) => text
+        Err(_) => { return Err("Bad checkpoint digest or incompatible checkpoint.") }
+    }
+    let fields = output.split("\n")
+    expect(fields.len()==14 and fields.last()=="","Malformed checkpoint.")?
+    Ok([fields.first(),fields.slice(1,14).join("\n")])
+}
