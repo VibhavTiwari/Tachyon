@@ -25,6 +25,74 @@ pub fn vector(script: String) -> Result[String, String] {
     Ok("Verified Vec[Int, n] to Vec[Int, n] for every natural n. Recursive calls strictly decrease.")
 }
 
+// Build the result from an empty vector in each branch. Represent lengths
+// by coefficients of k and 1. Input n=0 in the base case and n=k+1 in
+// the step, where k ranges over all natural numbers.
+fn branch(element: String, factor: Int, offset: Int, base: Bool, program: String) -> Result[Int,String] {
+    if textlen(program) > 128 { return Err("Unresolved. Shorten this vector branch.") }
+    var slope = 0
+    var size = 0
+    for op in program.split(" ") {
+        if op == "empty" { continue }
+        if op == "true" or op == "zero" {
+            if (op == "zero") != (element == "Int") { return Err("Wrong element type.") }
+            size = size+1
+        } else if op == "drop" {
+            if size == 0 { return Err("Cannot remove an element at k=0.") }
+            size = size-1
+        } else if base { return Err("There is no smaller input or head in the empty case.") }
+        else if op == "head" { size = size+1 }
+        else if op == "tail" { slope = slope+1 }
+        else if op == "recur-tail" {
+            // Only the structural predecessor is available to recursion.
+            slope = slope+factor
+            size = size+offset
+        } else if op == "recur-self" { return Err("Recursion must strictly decrease.") }
+        else { return Err("Unresolved. Unknown vector constructor.") }
+    }
+    let expected = if base { offset } else { factor+offset }
+    if size != expected { return Err(f"Length mismatch at k=0. Expected {expected}, received {size}.") }
+    if not base and slope != factor { return Err("Length mismatch at k=1.") }
+    Ok(size)
+}
+
+pub fn family(signature: String, base: String, step: String) -> Result[String,String] {
+    let invalid = "Use an element type (Int or Bool) and two single digits, e.g. Int 2 1."
+    if textlen(signature) > 8 { return Err(invalid) }
+    let parts = signature.split(" ")
+    if parts.len() != 3 { return Err(invalid) }
+    let element = parts.at(0)
+    if element != "Int" and element != "Bool" { return Err(invalid) }
+    if textlen(parts.at(1)) != 1 or textlen(parts.at(2)) != 1 { return Err(invalid) }
+    let a = textbyte(parts.at(1),0)-48
+    let b = textbyte(parts.at(2),0)-48
+    if a < 0 or b < 0 or a > 9 or b > 9 { return Err(invalid) }
+    branch(element,a,b,true,base)?
+    branch(element,a,b,false,step)?
+    Ok(f"Verified Vec[{element}, n] to Vec[{element}, {a}*n+{b}] for every natural n. Structural recursion terminates.")
+}
+
+test "indexed result families check both branches, element sorts, length and strict descent" {
+    for triple in [["Bool 2 1","true","recur-tail head head"],["Int 1 0","empty","tail head"],
+        ["Int 1 1","zero","recur-tail head"],["Bool 0 0","empty","head drop"]] {
+        match family(triple.at(0),triple.at(1),triple.at(2)) {
+            Ok(_) => { assert true }
+            Err(problem) => { print(problem); assert false }
+        }
+    }
+    for triple in [["Int 1 0","head","tail head"],["Int 1 1","empty","recur-tail head"],
+        ["Int 1 0","empty","recur-self"],["Int 1 0","empty","head"],
+        ["Int 1 0","empty","tail drop head head"],["Int 1 0","empty","tail true"],
+        ["Bool 0 1","zero","head"],["Int 1 1","recur-tail","tail head head"],
+        ["Int 2 0","empty","recur-tail head"],["Int 1 0","empty","unknown"],
+        ["Foo 1 0","empty","tail head"],["Int x 0","empty","head"]] {
+        match family(triple.at(0),triple.at(1),triple.at(2)) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+}
+
 // A small executable interpreter. A resource bound on concrete examples is
 // separate from the symbolic termination argument. Execution only starts
 // after checking the complete program.

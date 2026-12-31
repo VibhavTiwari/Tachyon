@@ -1,0 +1,169 @@
+module tracing
+from actors import start
+from actors import spawn
+from actors import post
+from actors import connect
+from actors import state
+from actors import tick
+from behavior import counter
+
+// Record or check turns in a private copy of a quiescent actor pool.
+// Shared words 0 and 1 hold a format marker and the committed event count.
+// Each subsequent mailbox slot has one tag. Before forwarding, the source
+// request is identified by its original workspace word. A forward copies
+// the tag and a retry retains it. No external sends occur during replay.
+fn reserve(limit: Int) -> Result[Int, String] {
+    if workspace_size() < 72 or mem(0) <= 0 or mem(2) <= 0 { return Err("Start an actor pool first.") }
+    if limit < 1 or limit > 4096 or mem(0) > 65536 / mem(2) { return Err("Trace exceeds its budget.") }
+    let first = 2 + mem(0) * mem(2)
+    let words = first + 12 * limit
+    if shared_words(0) != 0 or shared_words(words) != words { return Err("Trace needs its own shared storage.") }
+    shared_store(0, 770001)
+    Ok(first)
+}
+
+fn field(offset: Int, value: Int, check: Bool) -> Bool {
+    if check { return shared_load(offset) == value }
+    shared_store(offset, value)
+    true
+}
+
+fn walk(first: Int, limit: Int, check: Bool) -> Bool {
+    for j in 2 until first { shared_store(j, 0) }
+    let depth = mem(2)
+    let stride = mem(1)
+    var n = 0
+    while mem(3) != 0 {
+        if n == limit { return false }
+        let p = mem(3)
+        let id = mem(p)
+        let head = mem(p + 8)
+        let cell = p + 13 + 2 * head
+        let tag = 2 + (p - 9) / stride * depth + head
+        let origin = if shared_load(tag) == 0 { cell } else { shared_load(tag) }
+        let target = mem(p + 10)
+        var occupancy = -1
+        var destination = 0
+        if target > 0 {
+            let index = (target - 1) % mem(0)
+            let q = 9 + index * stride
+            if mem(q) == target {
+                occupancy = mem(q + 9)
+                destination = 2 + index * depth + (mem(q + 8) + occupancy) % depth
+            }
+        }
+        let base = first + 12 * n
+        if not field(base, id, check) or not field(base + 1, cell, check) or
+            not field(base + 2, origin, check) or not field(base + 3, mem(cell), check) or
+            not field(base + 4, mem(cell + 1), check) or not field(base + 5, mem(p + 4), check) or
+            not field(base + 6, mem(p + 9), check) or not field(base + 7, target, check) or
+            not field(base + 8, occupancy, check) { return false }
+        if tick() != id { return false }
+        let status = mem(7)
+        if not field(base + 9, status, check) or not field(base + 10, mem(p + 5), check) or
+            not field(base + 11, mem(8), check) { return false }
+        if status == 1 and destination != 0 { shared_store(destination, origin) }
+        n = n + 1
+    }
+    if check { return shared_load(1) == n }
+    shared_store(1, n)
+    true
+}
+
+fn isolated_walk(first: Int, limit: Int, check: Bool) -> Result[Int, String] {
+    let pid = worker_fork(0)
+    if pid < 0 { return Err("Cannot launch a trace worker.") }
+    if pid == 0 { quit(if walk(first, limit, check) { 0 } else { 1 }) }
+    if worker_join(0) != 0 { return Err("Incomplete trace or replay mismatch.") }
+    Ok(shared_load(1))
+}
+
+pub fn record_turns(limit: Int) -> Result[Int, String] {
+    if not workers_supported() { return Err("A trace needs worker support.") }
+    let first = reserve(limit)?
+    isolated_walk(first, limit, false)
+}
+
+pub fn replay_turns() -> Result[Int, String] {
+    if shared_words(0) < 15 or shared_load(0) != 770001 or workspace_size() < 72 {
+        return Err("Record a trace first.")
+    }
+    let first = 2 + mem(0) * mem(2)
+    let count = shared_load(1)
+    if count < 1 or count > 4096 or first + count * 12 > shared_words(0) { return Err("Invalid trace length.") }
+    isolated_walk(first, count, true)
+}
+
+pub fn trace_check() -> Result[Int, String] {
+    start(3, 1)?
+    let sender = spawn(counter(), 0, 0)?
+    let sink = spawn(counter(), 0, 0)?
+    let failed = spawn(counter(), 9223372036854775807, 0)?
+    connect(sender, sink)?
+    post(sender, 7)?
+    post(sink, 4)?
+    post(failed, 1)?
+    match record_turns(4097) { Ok(_) => { return Err("Trace limit bypassed.") }, Err(_) => { 0 } }
+    if record_turns(6)? != 5 { return Err("Wrong event count.") }
+    let first = 5
+    let origin = shared_load(first + 2)
+    if shared_load(first) != sender or shared_load(first + 7) != sink or
+        shared_load(first + 8) != 1 or shared_load(first + 9) != 8 { return Err("Missing congestion.") }
+    let crash = first + 2 * 12
+    if shared_load(crash) != failed or shared_load(crash + 9) != 6 or shared_load(crash + 11) != 1 {
+        return Err("Missing overflow.")
+    }
+    let last = first + 4 * 12
+    if shared_load(last) != sink or shared_load(last + 2) != origin or shared_load(last + 10) != 11 {
+        return Err("Lost a forwarded message.")
+    }
+    for i in 1 to 2 {
+        if replay_turns()? != 5 { return Err("Replay lost a turn.") }
+    }
+    for offset in [1, first + 2, first + 4, first + 7, last + 10] {
+        let original = shared_load(offset)
+        shared_store(offset, original - 1)
+        match replay_turns() { Ok(_) => { return Err("Accepted a modified trace.") }, Err(_) => { 0 } }
+        shared_store(offset, original)
+    }
+    shared_store(1, 6)
+    match replay_turns() { Ok(_) => { return Err("Accepted a trailing turn.") }, Err(_) => { 0 } }
+    shared_store(1, 5)
+    if state(sink)? != 0 or state(sender)? != 0 or state(failed)? != 9223372036854775807 {
+        return Err("Replay changed live state.")
+    }
+    let request = shared_load(first + 4)
+    let blocked = shared_load(first + 7)
+    print(f"Message {request} at word {origin}, actor {sender} blocked by mailbox {blocked}. Actor {failed} overflowed. Five turns replayed twice.")
+    Ok(0)
+}
+
+fn measure(first: Int, traced: Bool) -> Result[Int, String] {
+    for i in 1 to 4096 { post(i, 1)? }
+    let begin = monotonic_us()
+    if traced {
+        if not walk(first, 4096, false) or shared_load(1) != 4096 { return Err("Missing trace.") }
+    } else {
+        for i in 1 to 4096 { if tick() != i { return Err("Missing turn.") } }
+    }
+    let end = monotonic_us()
+    if begin < 0 or end <= begin { return Err("Clock unavailable.") }
+    Ok(end - begin)
+}
+
+pub fn trace_bench() -> Result[Int, String] {
+    let allocated = start(4096, 1)?
+    for i in 1 to 4096 { spawn(counter(), 0, 0)? }
+    let first = reserve(4096)?
+    let bytes = shared_words(0) * 8
+    print(f"4096 actors, {allocated} actor bytes, {bytes} trace bytes. Baseline and traced microseconds.")
+    for i in 0 until 22 {
+        let a = measure(first, i % 2 == 1)?
+        let b = measure(first, i % 2 == 0)?
+        if i >= 2 {
+            if i % 2 == 0 { print(f"{a} {b}") } else { print(f"{b} {a}") }
+        }
+    }
+    for i in 1 to 4096 { if state(i)? != 44 { return Err("Bad benchmark state.") } }
+    Ok(0)
+}

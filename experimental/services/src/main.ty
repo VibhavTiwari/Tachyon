@@ -9,7 +9,7 @@ from scheduler import run_checks
 // boundary. The worker receives a private copy of a single turn.
 type Loop { seed: Int, steps: Int }
 type Snapshot { count: Int, words: List[Int] }
-enum Work { Compute(Loop), CountLines(String), WaitMicros(Int), RecordedLines(Snapshot) }
+enum Work { Compute(Loop), CountLines(String), WaitMicros(Int), RecordedLines(Snapshot), CountFrame(Int) }
 type Plan { workers: Int, quantum: Int, deadline: Int, retries: Int, managers: Int, trace: Int }
 type Faults { leaves: Int, managers: Int }
 type Task {
@@ -45,7 +45,14 @@ fn measure(reverse: Bool) -> Result[Int, String] {
                 if job.first > delay { delay = job.first }
             }
             if report.turns != 56 or report.tasks.first().failed { return Err("Lost a turn.") }
-            if limit > 0 { replay(jobs, options, report)? }
+            if limit > 0 {
+                replay(jobs, options, report)?
+                for turn in report.trace {
+                    if turn.actor != 0 and turn.ticket > jobs.len() {
+                        return Err("A short request waited beyond the first scheduling round.")
+                    }
+                }
+            }
             let rate = 4001600 * 1000000 / report.elapsed
             let elapsed = report.elapsed
             let steals = report.stolen
@@ -56,10 +63,35 @@ fn measure(reverse: Bool) -> Result[Int, String] {
     Ok(0)
 }
 
+// The stream owner must supply an unbuffered connected descriptor as
+// standard input. On a timeout the caller discards the entire connection.
+fn read_frame(cancel: Bool) -> Result[Int, String] {
+    let sibling = Compute(Loop(seed: 7, steps: 100))
+    let jobs = [CountFrame(4), sibling]
+    let options = Plan(..plan(2), deadline: 250000)
+    match execute(jobs, options) {
+        Ok(report) => {
+            if cancel { return Err("Expected a stalled stream.") }
+            if report.tasks.first().failed { return Err("Peer closed the frame early.") }
+            let total = report.tasks.first().value
+            print(total)
+        }
+        Err(reason) => {
+            if not cancel or reason != "Scope deadline expired." { return Err(reason) }
+            if worker_poll(0) != -1 or worker_poll(1) != -1 { return Err("Outstanding frame reader.") }
+            let next = execute([sibling, sibling], plan(2))?
+            if next.tasks.first().failed or next.tasks.last().failed { return Err("Worker slot leaked.") }
+            print("Frame cancelled. Both worker slots reused.")
+        }
+    }
+    Ok(0)
+}
+
 fn run() -> Result[Int, String] {
     match arg(0) {
         Ok(command) => {
             if command == "bench" or command == "bench-reverse" { return measure(command == "bench-reverse") }
+            if command == "frame" or command == "cancel-frame" { return read_frame(command == "cancel-frame") }
             if command == "record" {
                 let saved = capture(arg(1)?, 5000000)?
                 let jobs = [RecordedLines(saved), Compute(Loop(seed: 7, steps: 1000))]
@@ -82,7 +114,7 @@ fn run() -> Result[Int, String] {
                 print(rows.value)
                 return Ok(0)
             }
-            Err("Choose bench, read PATH or record PATH.")
+            Err("Choose bench, bench-reverse, read PATH, record PATH, frame or cancel-frame.")
         }
         Err(_) => run_checks()
     }

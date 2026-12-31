@@ -73,6 +73,43 @@ fn arithmetic(x: String, y: String, depth: Int) -> List[String] {
     []
 }
 
+// Look for a path through equations already proved in this context.
+// Keep a derivation at each visited term, including reversed edges.
+// Congruence of successor reduces the endpoints to a smaller pair.
+fn equations(goal: String, facts: List[String], paths: List[List[String]], fuel: Int) -> List[String] {
+    let lhs = first_part(goal)
+    let rhs = last_part(goal)
+    var terms = [lhs]
+    var traces = [[concat("refl ",show(lhs))]]
+    var index = 0
+    while index < terms.len() and index < 96 {
+        let value = terms.at(index)
+        for i in 0 until facts.len() {
+            let statement = facts.at(i)
+            if textbyte(statement,0) != 61 { continue }
+            let x = first_part(statement)
+            let y = last_part(statement)
+            if value != x and value != y { continue }
+            let next = if value == x { y } else { x }
+            if terms.contains(next) or terms.len() >= 96 { continue }
+            let edge = if value == x { paths.at(i) } else { paths.at(i).push("symm") }
+            let trace = if index == 0 { edge } else { then_do(traces.at(index),edge,"trans") }
+            if trace.len() == 0 or trace.len() > 512 { continue }
+            if next == rhs { return trace }
+            terms = terms.push(next)
+            traces = traces.push(trace)
+        }
+        index = index + 1
+    }
+    if fuel > 0 and textbyte(lhs,0) == 126 and textbyte(rhs,0) == 126 {
+        let a = text_slice(lhs,1,textlen(lhs))
+        let b = text_slice(rhs,1,textlen(rhs))
+        let smaller = equations(f"={a}{b}",facts,paths,fuel-1)
+        if smaller.len() > 0 and smaller.len() < 512 { return smaller.push("succ") }
+    }
+    []
+}
+
 // Facts are paired with complete derivations. Projecting a conjunction
 // preserves the assumptions even if its two components have the same type.
 fn close(goal: String, names: List[String]) -> List[String] {
@@ -108,6 +145,7 @@ fn close(goal: String, names: List[String]) -> List[String] {
         }
         at = at + 1
     }
+    if facts.len() > 0 and textbyte(goal,0) == 61 { return equations(goal,facts,proofs,12) }
     []
 }
 

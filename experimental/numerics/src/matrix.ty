@@ -1,0 +1,153 @@
+module matrix
+from sparse import sparse_mv
+from sparse import exact_dot
+from packed import pack_codes
+from packed import project
+from packed import columns
+
+// All vector and matrix values are bounded before multiplying. One row
+// uses at most 2^22 products of magnitude 10^12, within a signed word.
+const CELLS = 4194304
+
+fn valid_shape(rows, cols, size) -> Bool {
+    rows > 0 and cols > 0 and rows <= CELLS / cols and rows * cols == size
+}
+
+fn allowed(x: Int) -> Bool { x >= -1000000 and x <= 1000000 }
+
+pub fn dense_mv(rows: Int, cols: Int, a: List[Int], x: List[Int]) -> Result[List[Int], String] {
+    if not valid_shape(rows, cols, a.len()) or cols != x.len() { return Err("Check the matrix shape and vector length.") }
+    for v in x { if not allowed(v) { return Err("The vector is outside the exact range.") } }
+    var out = fill(0, [rows]).flatten()
+    for i in 0 until rows {
+        var total = 0
+        let start = i * cols
+        for j in 0 until cols {
+            let v = a.at(start + j)
+            if not allowed(v) { return Err("The matrix is outside the exact range.") }
+            total = total + v * x.at(j)
+        }
+        out = out.update(i, total)
+    }
+    Ok(out)
+}
+
+// Use sorted, unique column indices. Empty rows emit a repeated offset.
+pub fn compress_rows(rows: Int, cols: Int, a: List[Int]) -> Result[CSR, String] {
+    if not valid_shape(rows, cols, a.len()) { return Err("Check the dimensions before compression.") }
+    var starts = [0]
+    var indices: List[Int] = []
+    var values: List[Int] = []
+    for i in 0 until rows {
+        for j in 0 until cols {
+            let v = a.at(i * cols + j)
+            if not allowed(v) { return Err("The matrix is outside the exact range.") }
+            if v != 0 {
+                indices = indices.push(j)
+                values = values.push(v)
+            }
+        }
+        starts = starts.push(values.len())
+    }
+    Ok(CSR(columns: cols, starts: starts, indices: indices, values: values))
+}
+
+// Input may be a strided row. The packed kernel checks both layouts,
+// validates every scale, accumulates in Int and checks the Int32 output.
+// A pair of scales is within [1e-24, 1e24], so results fit Float64.
+pub fn mixed_mv(a: Packed, x: Packed, max_rows: Int) -> Result[List[Float64], String] {
+    if x.rows != 1 or x.bits != 8 or a.rows < 1 or a.rows > max_rows or a.rows > CELLS {
+        return Err("Use one INT8 vector and a positive output budget that fits every row.")
+    }
+    let values = project(a, x, [0], 16, 0, max_rows)?
+    let scale = x.scales.first()
+    var out: List[Float64] = []
+    for i in 0 until values.len() {
+        let row_scale = a.scales.at(if a.scales.len() == 1 { 0 } else { i })
+        out = out.push(Float64(values.at(i)) * row_scale * scale)
+    }
+    Ok(out)
+}
+
+// A deterministic rectangular case with a zero row, varied density,
+// negative values, nonzero zero points and an odd final nibble. All
+// scales are dyadic. Check the exact numerator before scaling.
+pub fn matrix_checks(report: Bool) -> Result[Int, String] {
+    let rows = 33
+    let cols = 65
+    var a: List[Int] = []
+    var x: List[Int] = []
+    var left: List[Int] = []
+    var right: List[Int] = []
+    var offsets: List[Int] = []
+    var scales: List[Float64] = []
+    for i in 0 until rows {
+        let zero = if i % 2 == 0 { 1 } else { -1 }
+        offsets = offsets.push(zero)
+        scales = scales.push(if i % 2 == 0 { 0.25 } else { 0.125 })
+        for j in 0 until cols {
+            let v = if i > 0 and (i * 17 + j * 7) % 5 == 0 { (i * 7 + j) % 13 - 6 } else { 0 }
+            a = a.push(v)
+            left = left.push(v + zero)
+        }
+    }
+    for j in 0 until cols {
+        let v = (j * 17 + 3) % 241 - 120
+        x = x.push(v)
+        right = right.push(v + 3)
+    }
+    let dense = dense_mv(rows, cols, a, x)?
+    let csr = compress_rows(rows, cols, a)?
+    let sparse = sparse_mv(csr, x)?
+    let vector = pack_codes(8, 1, cols, right, [0.0625], [3])?
+    for bits in [4, 8] {
+        let packed = pack_codes(bits, rows, cols, left, scales, offsets)?
+        let actual = mixed_mv(packed, vector, rows)?
+        for i in 0 until rows {
+            var row: List[Int] = []
+            for j in 0 until cols { row = row.push(a.at(i * cols + j)) }
+            let exact = exact_dot(row, x)?
+            if exact != text_int(dense.at(i)) or exact != text_int(sparse.at(i)) {
+                return Err(f"Row {i} disagrees with the exact signed dot product.")
+            }
+            let denominator = if i % 2 == 0 { 64.0 } else { 128.0 }
+            let delta = actual.at(i) - Float64(dense.at(i)) / denominator
+            let error = if delta < 0.0 { -delta } else { delta }
+            if not (error == 0.0) { return Err(f"Row {i} has a nonzero mixed-precision error.") }
+        }
+        match mixed_mv(packed, vector, rows - 1) {
+            Ok(_) => { return Err("A short output budget was accepted.") }
+            Err(_) => 0
+        }
+        let part = columns(packed, 0, 32, 2)?
+        match mixed_mv(part, vector, rows) {
+            Ok(_) => { return Err("Incompatible vector length.") }
+            Err(_) => 0
+        }
+        if report {
+            let matrix_bytes = packed.data.len() + packed.scales.len() * 16
+            let vector_bytes = vector.data.len() + vector.scales.len() * 16
+            print(f"INT{bits} by INT8, matrix bytes {matrix_bytes}, vector bytes {vector_bytes}, max absolute error 0")
+        }
+    }
+    if report {
+        let payload = (csr.starts.len() + csr.indices.len() + csr.values.len()) * 8
+        let dense_bytes = a.len() * 8
+        let common = x.len() * 8
+        let nonzero = csr.values.len()
+        print(f"{rows} by {cols}, {nonzero} nonzeros, dense bytes {dense_bytes}, CSR bytes {payload}, vector bytes {common}, integer error 0")
+    }
+    Ok(rows)
+}
+
+test "dense, compressed and mixed-precision products match the arbitrary-width reference" {
+    assert match matrix_checks(false) { Ok(n) => n == 33, Err(_) => false }
+    assert match dense_mv(1, 2, [1000000,-1000000], [1000000,-1000000]) {
+        Ok(v) => v.first() == 2000000000000, Err(_) => false
+    }
+    assert match dense_mv(1, 2, [1, -1], [1]) { Ok(_) => false, Err(_) => true }
+    assert match dense_mv(1, 1, [1000001], [1]) { Ok(_) => false, Err(_) => true }
+    assert match dense_mv(1, 1, [1], [-1000001]) { Ok(_) => false, Err(_) => true }
+    assert match compress_rows(9223372036854775807, 2, [1,2]) { Ok(_) => false, Err(_) => true }
+    assert match compress_rows(1, 1, [-1000001]) { Ok(_) => false, Err(_) => true }
+}

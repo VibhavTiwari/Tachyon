@@ -68,6 +68,10 @@ fn split_gradient(m: Model) -> Result[List[Int], String] {
     if shared_words(0) != 11 or shared_load(0) != 732001 { return Err("Shared storage is in use.") }
     if not start_worker(m, 0) { return Err("The first worker could not start.") }
     let second = start_worker(m, 1)
+    collect(m, second)
+}
+
+fn collect(m: Model, second: Bool) -> Result[List[Int], String] {
     let a = worker_join(0)
     if not second { return Err("The second worker could not start.") }
     let b = worker_join(1)
@@ -77,6 +81,27 @@ fn split_gradient(m: Model) -> Result[List[Int], String] {
     var g = [0, 0, 0, 0]
     for j in 0 until 4 { g = g.update(j, shared_load(j + 2) + shared_load(j + 7)) }
     Ok(g)
+}
+
+// Exercise the actual collection path with a child that exits after
+// writing a partial shard. Its first word must never count as a result.
+fn interrupt_shard(m: Model) -> Result[Bool, String] {
+    if not start_worker(m, 0) { return Err("The control worker could not start.") }
+    shared_store(6, 0)
+    shared_store(8, 0)
+    let child = worker_fork(1)
+    if child == 0 {
+        match gradient(m, 8, 16) {
+            Ok(g) => {
+                shared_store(7, g.at(0))
+                shared_store(8, 112233)
+                quit(29)
+            }
+            Err(_) => quit(1)
+        }
+    }
+    let failed = match collect(m, child > 0) { Ok(_) => false, Err(_) => true }
+    Ok(failed and child > 0 and shared_load(1) == m.steps + 1 and shared_load(6) == 0 and shared_load(8) == 112233)
 }
 
 fn step_model(m: Model, parallel: Bool) -> Result[Model, String] {
@@ -172,6 +197,19 @@ fn restore(path: String) -> Result[Model, String] {
 
 fn prediction(m: Model) { predict(input(m, 0.5, 0.75)) }
 
+// Sample midpoints between the training grid coordinates.
+fn validation_loss(m: Model) {
+    var sum = 0.0
+    for i in 0 until 8 {
+        for j in 0 until 8 {
+            let point = input(m, Float64(2 * i + 1) / 16.0, Float64(2 * j + 1) / 16.0)
+            let diff = predict(point) - point.at(6)
+            sum = sum + diff * diff
+        }
+    }
+    sum / 64.0
+}
+
 pub fn launch_training(mode: String) -> Result[Int, String] {
     let path = arg(1)?
     let parallel = workers_supported()
@@ -198,6 +236,10 @@ pub fn launch_training(mode: String) -> Result[Int, String] {
     let final = train_to(next, STEPS, parallel)?
     let baseline = train_to(control, STEPS, false)?
     if encode(final) != encode(baseline) { return Err("The final parameters differ from the serial reference.") }
+    let loss = validation_loss(final)
+    if loss != validation_loss(baseline) { return Err("Validation loss changed after resuming.") }
+    print("Mean squared error on 64 validation points")
+    print(loss)
     print("Matched steps 33 and 96. Prediction at (0.5, 0.75)")
     print(prediction(final))
     Ok(0)
@@ -207,7 +249,9 @@ pub fn checkpoint_checks() -> Result[Bool, String] {
     let state = train_to(initial(), 32, workers_supported())?
     let serial = train_to(initial(), 32, false)?
     if encode(state) != encode(serial) { return Ok(false) }
-    let resumed = decode(encode(state))?
+    let snapshot = encode(state)
+    if workers_supported() and not interrupt_shard(state)? { return Ok(false) }
+    let resumed = decode(snapshot)?
     if prediction(resumed) != prediction(state) { return Ok(false) }
     let a = train_to(resumed, 33, workers_supported())?
     let b = train_to(serial, 33, false)?
@@ -215,14 +259,15 @@ pub fn checkpoint_checks() -> Result[Bool, String] {
     let final = train_to(a, STEPS, workers_supported())?
     let control = train_to(b, STEPS, false)?
     let gap = prediction(final) - 4.25
-    Ok(encode(final) == encode(control) and gap > -0.001 and gap < 0.001)
+    let loss = validation_loss(final)
+    Ok(encode(final) == encode(control) and loss == validation_loss(control) and loss < 0.0001 and gap > -0.001 and gap < 0.001)
 }
 
 fn rejected(line: String) -> Bool {
     match decode(line) { Ok(_) => false, Err(_) => true }
 }
 
-test "serial and process-sharded updates agree after checkpoint restoration" {
+test "serial and process-sharded updates agree after interruption and checkpoint restoration" {
     assert match checkpoint_checks() { Ok(ok) => ok, Err(problem) => { print(problem); false } }
     assert rejected(concat(encode(initial()), "0"))
     assert rejected("tachyon-dense-q20-v1,0,43,0,1,1,1,1,0,0,0,0,7")

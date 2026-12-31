@@ -24,6 +24,7 @@ fn prepare(jobs: List[Work], options: Plan) -> Result[List[Task], String] {
     if options.trace < 0 or options.trace > 4096 { return Err("Capture at most 4096 turns.") }
     var tasks: List[Task] = []
     var recorded = 0
+    var has_reader = false
     for job in jobs {
         var initial = 0
         var count = 1
@@ -46,14 +47,21 @@ fn prepare(jobs: List[Work], options: Plan) -> Result[List[Task], String] {
             CountLines(path) => {
                 if textlen(path) == 0 { return Err("Choose a file.") }
             }
+            CountFrame(bytes) => {
+                if has_reader { return Err("Only one request can own the input stream.") }
+                if bytes < 1 or bytes > 65536 { return Err("A frame must contain 1 to 65536 bytes.") }
+                has_reader = true
+            }
         }
         tasks = tasks.push(Task(value: initial, left: count, wake: tasks.len() + 1, attempts: 0, first: -1, finished: -1, failed: false))
     }
     Ok(tasks)
 }
 
-// FIFO order within a worker's queue. An idle worker steals the oldest
-// item among the other queues. Returning actors join the back of the queue.
+// FIFO within each home queue. Steal the oldest remote task if our own
+// queue is empty, or if another local turn would bypass a first launch.
+// After startup a lead of one worker round also triggers a steal. This
+// bounds overtaking even when one home worker is stuck in a file read.
 fn pick(read tasks: List[Task], slot: Int, width: Int) -> Int {
     var local = -1
     var other = -1
@@ -69,7 +77,12 @@ fn pick(read tasks: List[Task], slot: Int, width: Int) -> Int {
             other = i
         }
     }
-    if local >= 0 { local } else { other }
+    if local < 0 { return other }
+    if other >= 0 and waiting < oldest {
+        if waiting <= tasks.len() and oldest > tasks.len() { return other }
+        if oldest - waiting >= width { return other }
+    }
+    local
 }
 
 fn step(seed: Int, steps: Int) -> Int {
@@ -105,6 +118,34 @@ fn count_lines(path: String) -> Result[Int, String] {
     Ok(rows)
 }
 
+// The caller passes an already connected peer as standard input and
+// declares a frame length. Never read ahead into another request. Only
+// one worker consumes the stream. Abort on EOF or a partial frame.
+fn count_frame(bytes: Int) -> Result[Int, String] {
+    if workspace_size() == 0 { workspace(512) }
+    if workspace_size() < 4096 { return Err("Need 4096 private bytes.") }
+    var left = bytes
+    var lines = 0
+    var column = 0
+    while left > 0 {
+        let size = readin(0, if left > 4096 { 4096 } else { left })
+        if size <= 0 { return Err("Peer disconnected before the frame was complete.") }
+        left = left - size
+        for i in 0 until size {
+            if lines == 4096 { return Err("Too many lines in a frame.") }
+            if octet(i) == 10 {
+                lines = lines + 1
+                column = 0
+            } else {
+                column = column + 1
+                if column > 4096 { return Err("Frame line too long.") }
+            }
+        }
+    }
+    if column != 0 { lines = lines + 1 }
+    Ok(lines)
+}
+
 fn slice_size(task: Task, quantum: Int) -> Int {
     if task.left > quantum { quantum } else { task.left }
 }
@@ -113,6 +154,7 @@ fn perform(work: Work, task: Task, quantum: Int) -> Result[Int, String] {
     match work {
         Compute(loop) => Ok(step(task.value, slice_size(task, quantum)))
         CountLines(path) => count_lines(path)
+        CountFrame(bytes) => count_frame(bytes)
         RecordedLines(sample) => lines(sample)
         WaitMicros(us) => {
             let start = monotonic_us()
@@ -230,7 +272,10 @@ fn schedule(jobs: List[Work], options: Plan, faults: Faults) -> Result[Report, S
                     terminal = updated.left == 0
                 } else {
                     var decision = 17
-                    if code != 17 {
+                    // A failed read can already have consumed a prefix. Reissuing
+                    // that turn would splice two different frames together.
+                    let repeatable = match jobs.at(previous) { CountFrame(_) => false, _ => true }
+                    if code != 17 and repeatable {
                         while true {
                             decision = decide(slot, old.attempts, options.retries, deadline, manager_faults > 0)
                             if manager_faults > 0 { manager_faults = manager_faults - 1 }
@@ -316,6 +361,7 @@ pub fn replay(jobs: List[Work], options: Plan, report: Report) -> Result[Int, St
     for work in jobs {
         match work {
             CountLines(path) => { return Err("Use a recorded input for deterministic replay.") }
+            CountFrame(_) => { return Err("A consumed stream cannot be replayed.") }
             RecordedLines(data) => {
                 if captured >= report.inputs.len() or not equal(report.inputs.at(captured), data) { return Err("Recorded file differs.") }
                 captured = captured + 1
@@ -385,6 +431,7 @@ pub fn replay(jobs: List[Work], options: Plan, report: Report) -> Result[Int, St
                 }
                 RecordedLines(data) => { task = Task(..old, value: lines(data)?, left: 0) }
                 CountLines(path) => { return Err("Unrecorded file.") }
+                CountFrame(_) => { return Err("Unrecorded stream.") }
             }
         } else if row.status == 17 {
             match jobs.at(row.actor) {
@@ -451,6 +498,13 @@ pub fn run_checks() -> Result[Int, String] {
     if pick(busy, 1, 2) != 0 { return Err("Idle worker did not steal.") }
     let next = busy.update(0, Task(..busy.first(), wake: 4))
     if pick(next, 1, 2) != 2 { return Err("Thief skipped an older turn.") }
+    // A running remote worker must not leave a first request stuck behind
+    // the local CPU loop. An older retried request eventually wins too.
+    let blocked = ready.update(0, Task(..ready.first(), wake: 0))
+    let yielding = blocked.update(1, Task(..ready.at(1), wake: 4))
+    if pick(yielding, 1, 2) != 2 { return Err("A requeued actor bypassed a first launch.") }
+    let aged = yielding.update(1, Task(..ready.at(1), wake: 7)).update(2, Task(..ready.at(2), wake: 5))
+    if pick(aged, 1, 2) != 2 { return Err("An old request starved behind a busy local queue.") }
     let recovered = schedule(jobs, options, Faults(leaves: 1, managers: 1))?
     if recovered.restarts != 1 or recovered.escalated != 1 or recovered.tasks.first().value != step(3, 50000) {
         return Err("Manager did not recover.")
@@ -498,6 +552,19 @@ pub fn run_checks() -> Result[Int, String] {
     if not is_error(replay(jobs, options, Report(..healthy, trace: rows.update(0, wrong)))) { return Err("Corruption not detected.") }
     let bounded = execute(jobs, Plan(..options, trace: 1))?
     if bounded.trace.len() != 1 or not is_error(replay(jobs, options, bounded)) { return Err("Trace exceeded capacity.") }
+    // Simulate a reader failure before the first byte. A retry here
+    // could block on the real stdin or corrupt the next frame.
+    let frame = [CountFrame(4)]
+    let interrupted = schedule(frame, one, Faults(leaves: 1, managers: 0))?
+    if interrupted.restarts != 0 or not interrupted.tasks.first().failed or not is_error(replay(frame, one, interrupted)) {
+        return Err("A consumed stream can neither restart nor replay.")
+    }
+    for invalid_frames in [[CountFrame(0)], [CountFrame(65537)], [CountFrame(4), CountFrame(3)]] {
+        match prepare(invalid_frames, one) {
+            Ok(_) => { return Err("Invalid stream ownership or length.") }
+            Err(_) => { 0 }
+        }
+    }
     let stalled = [WaitMicros(500000), WaitMicros(500000)]
     match execute(stalled, Plan(..options, deadline: 30000)) {
         Ok(_) => { return Err("Ignored scope deadline.") }

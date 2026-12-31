@@ -1,0 +1,65 @@
+module paper
+
+// Read a bounded snapshot before allocating any strings. A long line
+// without a newline must not allocate in proportion to the file size.
+fn decode(count: Int, maximum: Int, width: Int) -> Result[List[String],String] {
+    let alphabet = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    var lines: List[String] = []
+    var row: List[String] = []
+    for i in 0 until count {
+        let c = octet(i)
+        if c == 13 and i + 1 < count and octet(i+1) == 10 { continue }
+        if c == 10 {
+            if lines.len() == maximum { return Err("Too many proof lines.") }
+            lines = lines.push(row.join(""))
+            row = []
+        } else {
+            if c < 32 or c > 126 { return Err("Use printable ASCII proof steps.") }
+            if row.len() == width { return Err("Proof line too long.") }
+            row = row.push(text_slice(alphabet,c-32,c-31))
+        }
+    }
+    if row.len() > 0 {
+        if lines.len() == maximum { return Err("Too many proof lines.") }
+        lines = lines.push(row.join(""))
+    }
+    Ok(lines)
+}
+
+pub fn snapshot(path: String, maximum: Int, width: Int) -> Result[List[String],String] {
+    if path_kind(path) != 1 { return Err("Choose a regular file.") }
+    let file = open_file(path)?
+    if workspace_size() == 0 { workspace(1025) }
+    var n = 0
+    while n <= 8192 {
+        let k = read_block(file,n,8193-n)
+        if k < 0 { return Err("Could not read proof text.") }
+        if k == 0 { return decode(n,maximum,width) }
+        n = n+k
+    }
+    Err("Limit proof text to 8192 bytes.")
+}
+
+test "bounded line decoder accepts one final delimiter and rejects controls" {
+    if workspace_size() == 0 { workspace(1025) }
+    for c in 32 to 126 { setbyte(c-32,c) }
+    setbyte(95,13)
+    setbyte(96,10)
+    match decode(97,1,95) {
+        Ok(lines) => {
+            assert lines.len() == 1
+            for i in 0 until 95 { assert textbyte(lines.first(),i) == i + 32 }
+        }
+        Err(_) => { assert false }
+    }
+    for n in [95,96] {
+        match decode(n,1,94) { Ok(_) => { assert false }, Err(_) => { assert true } }
+    }
+    for c in [0,1,9,13,127,255] {
+        setbyte(3,c)
+        match decode(95,1,95) { Ok(_) => { assert false }, Err(_) => { assert true } }
+    }
+    setbyte(0,10)
+    setbyte(1,10)
+    match decode(2,1,95) { Ok(_) => { assert false }, Err(_) => { assert true } }
+}

@@ -1,17 +1,19 @@
-// A bounded byte protocol for independent processes. One request per
-// invocation. The input is private and no borrowed addresses cross the pipe.
+// A bounded byte protocol for independent processes. TYB1 is a single
+// request. TYB2 carries one private buffer across calls in a session.
+// Each process owns a copy. No borrowed address crosses the pipe.
 const LIMIT = 1048576
 
 fn little(at: Int) {
     octet(at)+256*(octet(at+1)+256*(octet(at+2)+256*octet(at+3)))
 }
 
-fn payload_size() {
-    // TYB1, element width, operation, two reserved bytes, count, request ID.
-    if octet(0) != 84 or octet(1) != 89 or octet(2) != 66 or octet(3) != 49 { return -1 }
+fn payload_size(version: Int) {
+    // TYB1 or TYB2, element width, operation, two reserved bytes, count, request ID.
+    if octet(0) != 84 or octet(1) != 89 or octet(2) != 66 or octet(3) != version { return -1 }
     let width = octet(4)
     if width != 1 and width != 2 and width != 4 and width != 8 { return -1 }
-    if octet(5) > 1 or octet(6) != 0 or octet(7) != 0 or little(12) == 0 { return -1 }
+    let last_op = if version == 49 { 1 } else { 3 }
+    if octet(5) > last_op or octet(6) != 0 or octet(7) != 0 or little(12) == 0 { return -1 }
     let items = little(8)
     if items > LIMIT/width { return -1 }
     items*width
@@ -21,7 +23,7 @@ fn receive(start: Int, end: Int) -> Bool {
     var cursor = start
     while cursor < end {
         let size = readin(cursor,end-cursor)
-        if size == 0 { return false }
+        if size <= 0 { return false }
         cursor = cursor+size
     }
     true
@@ -42,13 +44,75 @@ fn reverse_elements(bytes: Int, width: Int) {
     0
 }
 
+// A session never communicates an address. Its only active payload starts
+// at byte 16. Wipe it before acknowledging release or leaving on error.
+fn wipe(size: Int) {
+    let words = size / 8
+    for i in 0 until words { poke(2 + i, 0) }
+    for i in words * 8 until size { setbyte(16 + i, 0) }
+    0
+}
+
+fn respond(op: Int, size: Int) {
+    setbyte(5, 128 + op)
+    send(0, 16 + size) == 0
+}
+
+fn session() -> Int {
+    var last = 0
+    var active = false
+    var size = 0
+    var width = 0
+    while true {
+        let length = payload_size(50)
+        if length < 0 { break }
+        let op = octet(5)
+        let id = little(12)
+        if op == 0 {
+            if active or id <= last { break }
+            last = id
+            size = length
+            width = octet(4)
+            active = true
+            if not receive(16, 16 + size) or not respond(op, 0) { break }
+        } else {
+            if not active or id != last or size != length or width != octet(4) { break }
+            if op == 3 {
+                wipe(size)
+                size = 0
+                active = false
+                if not respond(op, 0) { break }
+            } else {
+                if op == 2 { reverse_elements(size, width) }
+                if not respond(op, size) { break }
+                if op == 2 { reverse_elements(size, width) }
+            }
+        }
+        let next = readin(0, 16)
+        if next == 0 and not active { return 0 }
+        if next <= 0 or not receive(next, 16) { break }
+    }
+    wipe(size)
+    2
+}
+
 fn main() {
-    workspace((LIMIT+24)/8)
+    if workspace((LIMIT+24)/8) != LIMIT + 24 { quit(2) }
     if not receive(0,16) { quit(2) }
-    let size = payload_size()
+    if octet(3) == 50 { quit(session()) }
+    let size = payload_size(49)
     if size < 0 or not receive(16,16+size) or readin(16+size,1) != 0 { quit(2) }
     if octet(5) == 1 { reverse_elements(size,octet(4)) }
-    setbyte(5,128+octet(5))
-    send(0,16+size)
+    if not respond(octet(5),size) { quit(2) }
     quit(0)
+}
+
+test "release wipes only the declared payload including any partial word" {
+    workspace((LIMIT+24)/8)
+    for n in [0, 1, 7, 8, 9, 14, 17, LIMIT] {
+        for i in 15 until 17 + n { setbyte(i, 173) }
+        wipe(n)
+        assert octet(15) == 173 and octet(n + 16) == 173
+        for i in 0 until n { assert octet(i + 16) == 0 }
+    }
 }

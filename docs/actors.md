@@ -116,6 +116,7 @@ A change outside the state range retires just that actor. Each turn may scan the
 ## Reproduce the scale checks
 
 ```text
+./bin/tachyon run experimental/actors --production -- idle
 ./bin/tachyon run experimental/actors --production -- million
 ./bin/tachyon run experimental/actors --production -- stream
 ./bin/tachyon run experimental/actors --production -- fanin
@@ -126,6 +127,7 @@ A change outside the state range retires just that actor. Each turn may scan the
 
 | Run | Workspace bytes | What gets checked |
 | --- | ---: | --- |
+| `idle` | 120,000,072 | Check all one million ordinary actors before submitting anything. Then fill three inboxes, reject overflow and test recycled handles. |
 | `million` | 120,000,072 | A million actors receive one message each. Check turn order and every final state. |
 | `stream` | 536 | Submit a million increments in groups of eight. Check the sum of a million forwarded totals. |
 | `fanin` | 120,000,192 | A million senders share one subscriber with one inbox slot. Check FIFO admission, then retire the subscriber during a second batch and check that its replacement receives no stale updates. |
@@ -135,6 +137,25 @@ A change outside the state range retires just that actor. Each turn may scan the
 Each run terminates after the checks. The byte counts exclude input and output lists, executable code, stacks and the rest of each process.
 
 On one shared Linux x86-64 host the production executable took a median of 1.207 seconds with one worker and 0.401 seconds with four. This included launch and result checks. The comparison used one warm-up pair and seven timed pairs in alternating order. It measures this Tachyon workload only.
+
+The idle test used 117,248 KiB peak resident memory under a 192 MiB address-space limit on x86-64 Linux. Both modes completed in under 0.6 seconds in one run each on 31 December 2026. The queue accepts scalar copies. [The compile gate](../tests-native/actor_isolation.ty) checks that mutating the original list cannot change queued items and that direct list, shared borrow and exclusive borrow sends fail. Privileged code with direct workspace access still has to be trusted.
+
+### Nested supervision and deterministic replay
+
+```text
+./bin/tachyon run experimental/actors --production -- trace
+./bin/tachyon run experimental/actors --production -- trace-bench
+```
+
+[Supervision](../experimental/actors/src/supervision.ty) uses a parent-first list of up to 256 nodes. Start it with `manager(-1, one_for_one(), 2)`. A node can manage another branch or own a counter via `watch_counter(parent_index, id, initial)`. Report a failure with `restart(nodes, index, generation)?` and retain the returned nodes. Use one coordinator and report a retired counter immediately, before any other slot changes.
+
+- `one_for_one()` replaces the failed child. `one_for_all()` replaces all direct children. `rest_for_one()` replaces that child and its later siblings. Selecting a branch includes all its descendants.
+- Exhaustion promotes the failed branch to its parent. Budgets do not refill. Stale generations fail before any live state changes. Replacements are fresh version-one counters with new handles and no subscriptions. Pending messages in stopped live actors count towards `dropped`. A terminal turn reports its own losses via `discarded()`. Durable applications must recover those requests separately.
+- The upgrade check keeps a six-command backlog through 4,096 cycles of switching, rejecting an incompatible version, rolling back and applying updates. All 24,576 turns use already compiled handlers.
+
+[Tracing](../experimental/actors/src/tracing.ty) takes a private copy of a populated pool in a worker. Call `record_turns(limit)?` once, then `replay_turns()?` before changing the original pool. Use an exclusive shared mapping and worker slot zero. The limit is 4,096 turns and 65,536 mailbox slots. Each forward carries the original request's slot tag. This is a diagnostic of a single deterministic drain. Payloads and state appear in the trace. Avoid sensitive input.
+
+The test locates actor 1 blocked by mailbox 2 on message 7 at workspace word 22, followed by actor 3 overflowing. Two replays check all five turns. Truncated, extended and altered traces fail. Each event uses 96 bytes plus 8 bytes per mailbox slot and a 16-byte header for the whole recording. For 4,096 depth-one actors this totals 426,000 extra bytes. With two warm-ups and 20 alternating production pairs on x86-64 Linux, median drain time rose from 195 to 491 microseconds with recording. This excludes setup, worker launch and verification. The regular dispatch path performs no trace writes.
 
 ### One billion live compact counters
 
@@ -176,9 +197,9 @@ An empty batch, full inbox or reservation returns an error before admitting any 
 ./bin/tachyon run experimental/services --production -- bench
 ```
 
-- `execute(jobs, plan(4))` takes 4 to 256 requests for four workers. Choose 1 to 32 workers, up to the job count. Each request has one logical actor. A central scheduler keeps FIFO order by home queue. An idle worker takes the oldest ready item from another queue. Each computational turn consumes at most the configured quantum and then yields. The limit is 256 slices per request. This policy applies to the fixed compute handler. It does not preempt arbitrary user functions.
+- `execute(jobs, plan(4))` takes 4 to 256 requests for four workers. Choose 1 to 32 workers, up to the job count. Each request has one logical actor. A central scheduler keeps FIFO order by home queue. A worker takes the oldest item from another queue when idle, when a local repeat would bypass a first launch, or when its own oldest ready stamp is newer by at least one worker round. Each computational turn consumes at most the configured quantum and then yields. The limit is 256 slices per request. This policy applies to the fixed compute handler. It does not preempt arbitrary user functions.
 - A child publishes its result with a fresh turn number. The parent checks both the exit code and the number. It discards incomplete writes. On a crash, an isolated branch supervisor can restart that actor from its last completed slice. The root owns separate budgets for leaf retries per actor and supervisor replacements per scope. Exhaustion fails the affected request and preserves siblings. Ordinary application errors finish without a retry. The root itself is a single process.
-- A scope has a monotonic deadline of up to one minute. Expiry stops all outstanding workers and waits for them before returning an error. File reads use a private 4 KiB buffer with at most 4,096 lines and 4,096 bytes per line before LF. A final unterminated line counts. A Linux named pipe with a missing writer was cancelled and reaped in 250.8 ms with a 250 ms deadline. Process cancellation requires the default child signal disposition. An uninterruptible kernel operation can delay cleanup. The API does not yet include sockets or a remote cancellation protocol.
+- A scope has a monotonic deadline of up to one minute. Expiry stops all outstanding workers and waits for them before returning an error. File reads use a private 4 KiB buffer with at most 4,096 lines and 4,096 bytes per line before LF. A final unterminated line counts. A Linux named pipe with a missing writer was cancelled and reaped in 250.8 ms with a 250 ms deadline. Process cancellation requires the default child signal disposition. An uninterruptible kernel operation can delay cleanup. A caller can supply an already connected socket. Creating listeners, connecting to a host and remote cancellation still require external support.
 - The report retains the queue high-water mark, first start and end times, final state, retries, steals and failures. Tracing stores at most 4,096 completed turns. Each has eleven 64-bit fields, at most 352 KiB of field data plus allocation and container overhead. `replay(jobs, options, report)` reconstructs the ready queues from the launch and completion order. It checks tickets, slot occupancy, FIFO and stealing choices, arithmetic, first and last timestamps, retry decisions and supervisor budgets. It refuses incomplete histories and ordinary file reads. A replay uses a fresh time budget, checked between turns. The trace helps diagnose errors. It does not authenticate a report. The scheduler polls rather than sleeping. A process per turn makes short CPU jobs expensive.
 
 ### Record a bounded file input
@@ -187,17 +208,25 @@ An empty batch, full inbox or reservation returns an error before admitting any 
 
 Use regular files in a directory you control. A path check cannot prevent concurrent replacement. The worker limits each recording to 65,536 bytes, normalises padding and transfers owned bytes after a successful exit. This mode reserves 8,258 shared words instead of 65. Snapshots across one scope cannot exceed 1 MiB of payload. Traced reports retain the recorded bytes in memory. Do not record secrets. The caller and the linked workers share trust and inherited permissions. A worker process provides crash containment, not a sandbox.
 
+### Cancel a stalled peer
+
+Give a service a connected socket or pipe as unbuffered standard input. `CountFrame(n)` reads exactly 1 to 65,536 bytes and counts the lines, including an unterminated last line. It reads at most 4 KiB at a time, allows 4,096 lines of at most 4,096 bytes each and leaves the next frame untouched. Only one task per scope may read the stream. The parent must not consume it concurrently, including through another scope or a buffered input operation. A crash or partial read ends the request without retry. After failure, discard the connection. Worker exit closes its inherited handles and the launcher still owns its original descriptor.
+
+Build the service with `./bin/tachyon experimental/services --production -o ./build/services`. Launch that binary with `frame` and send four bytes. For example, sending `a`, LF, `b`, LF gives 2. For `cancel-frame`, send just two bytes and leave the socket open. The 250 ms scope deadline must cancel the reader, collect it and leave both worker slots reusable.
+
+On 31 December 2026, both Linux x86-64 builds passed fragmented frames, preserving trailing bytes, and rejected early EOF over connected Unix socket pairs. Three stalled runs per mode produced median end-to-end times of 258.08 ms in development and 256.14 ms in production. We observed the blocked child holding the socket, its process disappearing and the peer receiving EOF after the service exited. The ordinary suite checks the reader and frame limits, crash policy and cancellation without requiring a socket provider.
+
 ### Fairness and tracing measurements
 
-In an earlier nine-field trace benchmark, one production actor ran 4,000,000 recurrence steps in 40 turns while 16 small actors each ran 100 steps. Each row used two warm-ups and 20 measured pairs alternating `bench` and `bench-reverse` on shared x86-64 Linux. The clock includes process launch and collection. It excludes later trace replay. Start delay is the median of each run's longest delay among the small requests.
+On 31 December 2026, one production actor ran 4,000,000 recurrence steps in 40 turns while 16 small actors each ran 100 steps. Each row used two warm-ups and 10 measured pairs alternating `bench` and `bench-reverse` on shared x86-64 Linux. The clock includes process launch and collection. It excludes later trace replay. Start delay is the median of each run's longest delay among the small requests.
 
 | Workers | Untraced median | Traced median | Untraced steps/s | Small request start delay |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 52.63 ms | 53.16 ms | 76.0 million | 2.37 ms |
-| 2 | 52.01 ms | 52.06 ms | 76.9 million | 1.25 ms |
-| 4 | 52.65 ms | 52.35 ms | 76.0 million | 1.18 ms |
+| 1 | 136.38 ms | 159.53 ms | 29.63 million | 8.66 ms |
+| 2 | 149.69 ms | 148.23 ms | 26.74 million | 1.94 ms |
+| 4 | 166.31 ms | 142.12 ms | 24.06 million | 2.77 ms |
 
-Every request completed. The one long dependency chain limits throughput. Recording 56 events changed the medians by about −0.6% to +1.0%. These small differences can include host noise.
+Every request completed. In every traced run the 16 short requests all started within the first 17 launches. Extra workers reduced the median worst untraced start delay but lowered overall measured throughput. A single long dependency chain, worker creation and host load affect these results.
 
 ## Replicated counter and crash recovery
 
@@ -211,9 +240,9 @@ The [replica module](../experimental/actors/src/replica.ty) uses one writer per 
 
 The [file replication worker](../experimental/actors/src/sync.ty) accepts only a contiguous, verified extension of the local committed history. `catch_up(local_path, writer_path, budget_us)?` reads both files in a child, checks a shared checkpoint, compares all retained overlapping decisions and replays the missing suffix. A lagging peer outside the retained window needs a separately trusted checkpoint. An uncommitted writer inbox stays private. Rows are capped at 160 bytes before assembly, with at most 772 rows. A failed acknowledgement is ambiguous. Reload and retry the same generation.
 
-The test withholds delivery from one follower and upgrades the other. Two child processes catch up from a single writer file. One exits after publishing but before acknowledgement. A retry leaves the result unchanged. Both reach sequence 9 and total 1,018. A stale snapshot, a conflicting command with the same total, a different channel and an oversized line are rejected. The input and output files must belong to a trusted private directory with a single writer for each path. A checkpoint authenticates neither the writer nor the discarded history. These local processes use files for transport. Network partitions, consensus, leader election and multi-host failover remain open.
+The test withholds delivery from one follower and upgrades the other. Two child processes catch up from a single writer file. One exits after publishing but before acknowledgement. A retry leaves the result unchanged. A third follower uses `deliver_committed(local_path, writer_path, sequence_numbers, budget_us)?` to request up to 512 retained positions per batch. It persists gaps across worker exits and verifies old buffered messages before accepting more. The test delivers duplicates and reordered commands, rejects an uncommitted position and recovers all three followers to sequence 9 and total 1,018. Two failed catch-ups against the same divergent history reproduce the conflict. `explain_conflict(local, upstream)?` finds actor 13, message 8 at journal row 11 and retained slot 7 on both sides. Slots identify logical records. Native heap allocation and source-code tracing remain open. A stale snapshot, a conflicting command with the same total, a different channel and an oversized line are rejected. The input and output files must belong to a trusted private directory with a single writer for each path. A checkpoint authenticates neither the writer nor the discarded history. These local processes use files for transport. Network partitions, consensus, leader election and multi-host failover remain open.
 
-The [journal](../experimental/actors/src/journal.ty) stores a checkpoint, up to 512 later decisions, the resulting state and the pending inbox. `accept_saved(path, journal, packet)?` returns after publication. Only then can the writer acknowledge the packet. `step_saved(path, journal)?` verifies and saves the next transition. Keep the returned journal for the next operation. A failed save does not grant permission to publish the in-memory candidate. After an uncertain response, reload and retry with the same sequence number. `restore(path)?` checks the format and checksum, replays committed transitions, validates the resulting state and reconstructs pending messages. Automatic compaction drops the old decisions after 512. A peer behind that checkpoint needs a fresh snapshot.
+The [journal](../experimental/actors/src/journal.ty) stores a checkpoint, up to 512 later decisions, the resulting state and the pending inbox. Create a fresh file with `save(path, empty_journal)?`. This low-level operation replaces an existing file unconditionally. Subsequent `accept_saved(path, journal, packet)?`, `accept_many_saved(path, journal, packets)?` and `step_saved(path, journal)?` check the entire previous publication for stale snapshots before writing. This requires one writer. A batch accepts 1 to the inbox capacity of packets and publishes once after every admission succeeds. Each call returns after publication. Only then can the writer acknowledge the packet. `step_saved(path, journal)?` verifies and saves the next transition. Keep the returned journal for the next operation. A failed save does not grant permission to publish the in-memory candidate. After an uncertain response, reload and retry with the same sequence number. `restore(path)?` borrows and restores up to 4 KiB of workspace for bounded reads. If no workspace exists it reserves 4 KiB, so start the actor pool first when sharing a process. It checks the final newline, format and checksum, replays committed transitions, validates the resulting state and reconstructs pending messages. Automatic compaction drops the old decisions after 512. A peer behind that checkpoint needs a fresh snapshot.
 
 Run the crash test with a new empty directory you control. It writes `counter.tyq` there. An interrupted writer may leave a separate temporary file. Run from a private directory with a single writer and trusted files. The checksum detects accidental damage and provides no authentication.
 
@@ -221,4 +250,4 @@ Run the crash test with a new empty directory you control. It writes `counter.ty
 ./bin/tachyon run experimental/actors --production -- recover PATH_TO_EMPTY_DIRECTORY
 ```
 
-Both Linux builds killed an active writer after 2 commits, restored 254 pending updates, reached sequence 256 and verified 32,896. The exact interruption point varies. The test reserves the last command for recovery, requires a signal exit (−2) and fails if the writer reaches its five-second deadline. Each published file replaces the prior generation after a file sync. Directory syncing and hardware power-loss tests remain open. The delivery contract covers this deterministic counter state only. It cannot make arbitrary external side effects exactly once.
+Three runs per Linux build killed an active writer after one or two commits, restored 254 or 255 pending updates, reached sequence 256 and verified 32,896. The exact interruption point varies. The test reserves the last command for recovery, requires a signal exit (−2) and fails if the writer reaches its five-second deadline. Each published file replaces the prior generation after a file sync. Directory syncing and hardware power-loss tests remain open. The delivery contract covers this deterministic counter state only. It cannot make arbitrary external side effects exactly once.

@@ -29,8 +29,25 @@ The result has one group, 10, with a total of 12.
 The [reader](../experimental/data/src/table.ty) supports two narrow formats.
 
 - CSV starts with `key,amount`. Each field contains a signed integer or is empty. Double quotes around a field are optional. JSON Lines requires exactly `key` and `amount` in either order. Each value must be an integer or `null`. Extra keys, repeated keys, escaped names and nested objects fail.
-- A number has magnitude at most 1,000,000,000. Each input line has at most 1,024 bytes before LF. The stream uses a 64 KiB read buffer and batches of 128 rows. The file can end without a newline. Invalid input stops the job before any partial totals print.
-- Use a trusted, small lookup file with a `key,group` header. Keys are unique. IDs are nonnegative and an empty group means missing. The limit is 4,096 data rows of 64 bytes each. The lookup file reader checks the length after reading a complete line, so an oversized lookup line can briefly take additional memory.
+- A number has magnitude at most 1,000,000,000. Each input line has at most 1,024 bytes before LF. The stream uses a 64 KiB read buffer and batches of 128 rows. The file can end without a newline.
+- Use a lookup file with a `key,group` header. Keys are unique. IDs are nonnegative and an empty group means missing. The parser reads fixed blocks, rejects a 65th byte before copying it into the line buffer and accepts at most 4,096 data rows.
+
+## Choose and inspect a query plan
+
+```sh
+./bin/tachyon run experimental/data -- explain csv count 1 joined experimental/data/countries.csv
+./bin/tachyon run experimental/data -- query csv count 1 joined experimental/data/countries.csv <experimental/data/transactions.csv
+printf 'key,amount\n1,4\n1,-3\n2,7\n' | ./bin/tachyon run experimental/data -- query csv min -3 ordered
+```
+
+The first command shows the plan without opening the lookup file or reading the stream. The second counts two purchases in group 10 and one in group 20. The third finds a minimum of −3 for key 1 and 7 for key 2.
+
+Use `query FORMAT OP MINIMUM LAYOUT [LOOKUP]`. Choose `csv` or `json` and one of `sum`, `count`, `min` or `max`. Both plans skip rows with missing fields or an amount below the inclusive minimum. The minimum has the same range as an amount.
+
+- `joined` needs a lookup path. The program assigns each group a compact slot, filters before probing the key map and reports only matching groups in first-match order. It reads the whole input before printing totals. The original `group` and `group-json` commands use this plan with `sum` and a minimum of 1.
+- `ordered` groups directly by key. Non-null keys must never decrease, even on rows the amount filter drops. The program holds one active group and prints each completed group as it goes. A late error can follow valid output. Check the exit status and discard the entire output on failure.
+
+Both plans scan the input once without temporary files. Their fixed workspaces occupy 134,208 bytes for joined queries and 68,672 bytes for ordered queries. These figures exclude the executable, runtime, stack, bounded lookup maps and group order list. Neither plan sorts an unordered file or joins two unbounded tables.
 
 ## Train a small model
 
@@ -90,4 +107,6 @@ A new export directory contains the tested project, seed package, exact lock, of
 
 `./experimental/data/test --physical` sizes a separate Linux production run from `MemTotal`. A Tachyon producer pipes a repeating 15-record fixture into the native program. JSON indentation pads each record to 1 KiB including its newline. This checks bounded streaming with three join keys. It does not measure high-cardinality joins or realistic throughput. The scanner skips aligned blocks of spaces while counting every byte against the line limit.
 
-The run processed 10,350,000 records (10,598,400,000 bytes) on a machine with 10,451,402,752 bytes of reported RAM. The native process had an 8 MiB address-space limit. The two group totals matched the independent calculation of 20,700,000 and 10,350,000.
+The [query tests](../experimental/data/queries.ty) compile both modes and check all four reductions, nullable fields, negative amounts, batch boundaries and ordering errors. Run them with `./bin/tachyon run experimental/data/queries.ty --production -- "$PWD/build/query-tests"` using a fresh directory name under an existing `build` directory.
+
+On x86-64 Linux the explicit `query json sum 1 joined` plan processed 10,350,000 records (10,598,400,000 bytes) in each mode with an 8 MiB address-space limit. The machine reported 10,451,398,656 bytes of RAM. Each 15-row cycle contributes 30 to group 10 and 15 to group 20. Both runs matched the independent totals of 20,700,000 and 10,350,000. Separate checks under the same limit matched 200,000 ordered keys and 4,096 distinct joined groups. Both modes rejected a 4,097th lookup row and an oversized 13 MB lookup line.

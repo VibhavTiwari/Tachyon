@@ -1,0 +1,156 @@
+// The compiler consumes counted frames, one for each regular source file.
+// Buffer one module at a time. Use its actual byte count and never reopen
+// it between reading the header length and emitting its contents.
+const LIMIT = 33554432
+
+fn name(s: String) -> Bool {
+    if textlen(s) == 0 or textlen(s) > 255 { return false }
+    for i in 0 until textlen(s) {
+        let c = textbyte(s,i)
+        if not (c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+            or (i > 0 and c >= 48 and c <= 57)) { return false }
+    }
+    true
+}
+
+fn bytes(start: Int, s: String) -> Int {
+    if textlen(s) > workspace_size()-start { quit(1) }
+    for i in 0 until textlen(s) { setbyte(start+i,textbyte(s,i)) }
+    start+textlen(s)
+}
+
+fn check(path: String, out: String) -> Result[Int,String] {
+    if path_kind(path) != 1 { return Err(f"Expected a regular file at {path}.") }
+    if out != "" {
+        let test = if target_id() == 0 { "/bin/test" } else { "/usr/bin/test" }
+        let status = run_process([test,path,"-ef",out])
+        if status != 1 { return Err(f"Choose another output. This could overwrite {path}.") }
+    }
+    Ok(0)
+}
+
+fn frame(path: String, out: String, single: Bool) -> Result[Int,String] {
+    check(path,out)?
+    let leaf = path.split("/").last()
+    let n = textlen(leaf)
+    if n < 4 or text_slice(leaf,n-3,n) != ".ty" { return Err("Expected a .ty source file.") }
+    let id = text_slice(leaf,0,n-3)
+    if not single and not name(id) { return Err(f"Invalid module name in {path}.") }
+    if id.split("\n").len() != 1 { return Err("Invalid line break in source name.") }
+    let start = bytes(10,concat(id,"\n"))
+    let source = open_file(path)?
+    var size = 0
+    while size <= LIMIT {
+        let count = read_block(source,start+size,LIMIT+1-size)
+        if count < 0 { return Err(f"Failed to read {path}.") }
+        if count == 0 { break }
+        size = size+count
+    }
+    if size > LIMIT { return Err(f"{path} exceeds the 32 MiB module budget.") }
+    let end = start+size
+    for i in 0 until 10 {
+        setbyte(9-i,48+size%10)
+        size = size/10
+    }
+    setbyte(end,0)
+    setbyte(end+1,0)
+    if send(0,end+2) != 0 { return Err(f"Could not send {path} to the compiler.") }
+    Ok(0)
+}
+
+fn entry(path: String, out: String) -> Result[String,String] {
+    check(path,out)?
+    let manifest = open_file(path)?
+    let invalid = f"Set the entry once in {path}, for example entry = \"main\"."
+    var result = ""
+    while true {
+        match read_line(manifest) {
+            Ok(line) => {
+                let s = line.trim()
+                if s == "" or textbyte(s,0) == 35 { continue }
+                let p = s.split("=")
+                if result != "" or p.len() != 2 or p.first().trim() != "entry" { return Err(invalid) }
+                let value = p.last().trim()
+                let n = textlen(value)
+                if n < 3 or textbyte(value,0) != 34 or textbyte(value,n-1) != 34 { return Err(invalid) }
+                result = text_slice(value,1,n-1)
+                if not name(result) { return Err(invalid) }
+            }
+            Err(reason) => { if reason != "eof" { return Err(reason) }; break }
+        }
+    }
+    if result == "" { return Err(invalid) }
+    Ok(result)
+}
+
+fn emit_files(list: String, src: String, first: String, out: String) -> Result[Int,String] {
+    let file = open_file(list)?
+    while true {
+        match read_line(file) {
+            Ok(line) => {
+                if src == "" { frame(line,out,false)? }
+                else {
+                    let n = textlen(line)
+                    if n > 3 and text_slice(line,n-3,n) == ".ty" and line != first {
+                        frame(f"{src}/{line}",out,false)?
+                    }
+                }
+            }
+            Err(reason) => { if reason != "eof" { return Err(reason) }; break }
+        }
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let mode = arg(0)?
+    let project = arg(1)?
+    let filter = arg(2)?
+    let target = arg(3)?
+    let tmp = arg(4)?
+    let resolver = arg(5)?
+    if not ["P","T","U","S"].contains(mode) or filter.split("\n").len() != 1 { return Err("Invalid test mode or filter.") }
+    let out = if path_kind(target) == 0 { "" } else { target }
+    setbyte(0,0)
+    let header = bytes(1,f"{mode}{filter}\n")
+    if send(0,header) != 0 { return Err("Could not send the project header to the compiler.") }
+    if mode == "U" { return frame(project,out,true) }
+    let compiler = mode == "S"
+    let src = if compiler { project } else { f"{project}/src" }
+    if path_kind(src) != 2 { return Err("Expected a regular source directory.") }
+    var first = ""
+    if not compiler {
+        let id = entry(f"{project}/Tachyon.toml",out)?
+        first = f"{id}.ty"
+        frame(f"{src}/{first}",out,false)?
+    }
+    let list = f"{tmp}/modules"
+    if run_files(["/bin/ls","-1q",src],"-",list,"") != 0 { return Err("Cannot list sources.") }
+    emit_files(list,src,first,out)?
+    if compiler { return Ok(0) }
+    var resolve = false
+    for file in ["dependencies.txt","Tachyon.lock","Tachyon.publishers"] {
+        let path = f"{project}/{file}"
+        if path_kind(path) != 0 {
+            check(path,out)?
+            if file != "Tachyon.publishers" { resolve = true }
+        }
+    }
+    if resolve {
+        let deps = f"{tmp}/packages"
+        let snapshot = f"{tmp}/snapshot"
+        if run_files([resolver,"package-files",project,snapshot,out],"-",deps,"") != 0 {
+            return Err("Could not verify the locked dependencies.")
+        }
+        emit_files(deps,"","",out)?
+    }
+    Ok(0)
+}
+
+fn main() {
+    workspace(4194368)
+    match run() {
+        Ok(code) => quit(code)
+        Err(problem) => { let n = bytes(0,concat(problem,"\n")); warn(0,n); quit(1) }
+    }
+}

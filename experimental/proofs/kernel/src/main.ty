@@ -1,11 +1,18 @@
 module main
 from library import library
 from vector import vector
+from vector import family
 from vector import run_vector
 from protocol import explore
+from schedules import schedules
+from schedules import trace
 from search import search
 from search import benchmark
+from challenge import challenge
+from challenge import evaluate
 from logic import replay
+from paper import snapshot
+from affine import check_loop
 from contract import certificate
 from contract import translate
 from notation import canonical
@@ -24,36 +31,32 @@ fn verify() -> Result[String, String] {
     if cmd == "quiet-search" { search(arg(1)?)?; return Ok("") }
     if cmd == "library" { return library() }
     if cmd == "vector" { return vector(arg(1)?) }
+    if cmd == "family" { return family(arg(1)?,arg(2)?,arg(3)?) }
     if cmd == "example" {
         let values = run_vector(arg(1)?, [3, 5, 8])?
         for x in values { print(x) }
         return Ok("")
     }
-    if cmd == "model" { return explore(arg(1)?) }
+    if cmd == "model" {
+        let mode = arg(1)?
+        if ["mailbox","replica","race","deadlock","reorder"].contains(mode) { return explore(mode) }
+        return schedules(mode)
+    }
+    if cmd == "trace" { return trace(arg(1)?,arg(2)?) }
     if cmd == "search" { return search(arg(1)?) }
     if cmd == "bench" { return benchmark() }
+    if cmd == "loop" { return check_loop(arg(1)?) }
+    if cmd == "challenge" { return challenge() }
+    if cmd == "evaluate" { return evaluate(arg(1)?) }
     if cmd == "prove" or cmd == "check" { return certificate(cmd, arg(1)?, arg(2)?, arg(3)?, arg(4)?) }
     if cmd == "translate" { return translate(arg(1)?, arg(2)?, arg(3)?, arg(4)?, arg(5)?, arg(6)?) }
     if cmd != "theorem" and cmd != "quiet-replay" { return Err("Expecting a theorem or contract.") }
     let goal = arg(1)?
     let expression = canonical(goal)
     if expression == "" { return Err("Check the statement syntax.") }
-    var total = 0
-    let source = open_file(arg(2)?)?
+    let source = snapshot(arg(2)?,512,530)?
     var lines: List[String] = []
-    while true {
-        match read_line(source) {
-            Ok(line) => {
-                total = total + textlen(line) + 1
-                if total > 8193 or lines.len() == 512 or textlen(line) > 530 { return Err("This proof is too large.") }
-                lines = lines.push(instruction(line))
-            }
-            Err(problem) => {
-                if problem == "eof" { break }
-                return Err(problem)
-            }
-        }
-    }
+    for line in source { lines = lines.push(instruction(line)) }
     let n = replay(expression, lines)
     if n == -1 { return Err("Check the statement's syntax.") }
     if n > lines.len() { return Err("Expected one proof of the requested statement with no open assumptions.") }
@@ -69,7 +72,7 @@ fn main() {
         Err(message) => {
             if quiet { quit(1) }
             let s = concat(message, "\n")
-            workspace(1024)
+            if workspace_size() == 0 { workspace(1024) }
             for i in 0 until textlen(s) {
                 setbyte(i % 8192, textbyte(s, i))
                 if i % 8192 == 8191 { warn(0, 8192) }

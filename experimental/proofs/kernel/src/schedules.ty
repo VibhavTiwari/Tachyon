@@ -1,0 +1,244 @@
+module schedules
+
+// A trace stores the actual digit sequence of committed IDs. Merely
+// recording a count would hide a skipped or repeated write.
+fn count(prefix: Int) -> Int {
+    if prefix == 0 { 0 } else if prefix == 1 { 1 } else if prefix == 12 { 2 }
+    else if prefix == 123 { 3 } else if prefix == 1234 { 4 } else { -1 }
+}
+
+fn initial() -> Flow { Flow(sent: 0, prefix: 0, a: 0, b: 0, phase: 0) }
+
+fn actions(remote: Bool) -> List[String] {
+    if remote {
+        ["write", "cut", "restore", "upgrade", "get1", "get2", "get3", "get4", "commit", "duplicate", "stale"]
+    } else { ["send", "claimA", "claimB", "finish", "crash", "restart"] }
+}
+
+fn fault(mode: String) -> Result[Bool,String] {
+    if mode == "queue" or mode == "overlap" or mode == "stalled" or mode == "unfair" { return Ok(false) }
+    if mode == "journal" or mode == "out-of-order" or mode == "twice" or mode == "obsolete" { return Ok(true) }
+    Err("Unknown schedule model.")
+}
+
+// Queue includes the item being processed. One receiver may crash. The
+// retry must go to the original receiver after recovery. The low bits
+// record a claim on the current turn by worker A or B respectively.
+fn queue(s: Flow, op: Int, mode: String) -> Flow {
+    let n = count(s.prefix)
+    if op == 0 and s.sent < 4 and s.sent - n < 2 {
+        return Flow(sent: s.sent+1, prefix: s.prefix, a: s.a, b: s.b, phase: s.phase)
+    }
+    if s.phase == 1 {
+        if op == 5 and mode != "stalled" {
+            return Flow(sent: s.sent, prefix: s.prefix, a: 0, b: 0, phase: 2)
+        }
+        return s
+    }
+    if s.sent == n { return s }
+    if s.a+s.b == 0 or mode == "overlap" {
+        if op == 1 and (n%2 == 0 or mode == "unfair") {
+            return Flow(sent: s.sent, prefix: s.prefix, a: 1, b: s.b, phase: s.phase)
+        }
+        if op == 2 and (n%2 == 1 or (mode == "overlap" and s.a == 1)) {
+            return Flow(sent: s.sent, prefix: s.prefix, a: s.a, b: 1, phase: s.phase)
+        }
+    }
+    if op == 3 and s.a+s.b == 1 {
+        return Flow(sent: s.sent, prefix: s.prefix*10+n+1, a: 0, b: 0, phase: s.phase)
+    }
+    if op == 4 and s.a+s.b == 1 and s.phase == 0 {
+        return Flow(sent: s.sent, prefix: s.prefix, a: 0, b: 0, phase: 1)
+    }
+    s
+}
+
+// Immutable primary, four indexed writes, two partitions and a version
+// change in between. a is the set of buffered, unapplied sequence numbers.
+// b records a duplicate and an obsolete sender attempt per connected epoch.
+// Their successful rejection is observable even though the prefix is unchanged.
+fn journal(s: Flow, op: Int, mode: String) -> Flow {
+    let n = count(s.prefix)
+    let phase = s.phase
+    if op == 0 and s.sent < 4 {
+        return Flow(sent: s.sent+1, prefix: s.prefix, a: s.a, b: s.b, phase: phase)
+    }
+    if op == 1 and (phase == 0 or phase == 3) {
+        return Flow(sent: s.sent, prefix: s.prefix, a: s.a, b: s.b, phase: phase+1)
+    }
+    if phase == 1 or phase == 4 {
+        if op == 2 { return Flow(sent: s.sent, prefix: s.prefix, a: 0, b: 0, phase: phase+1) }
+        return s
+    }
+    if op == 3 and phase == 2 and n == s.sent {
+        return Flow(sent: s.sent, prefix: s.prefix, a: 0, b: 0, phase: 3)
+    }
+    if op >= 4 and op <= 7 and op-3 <= s.sent and op-3 > n {
+        let pending = bor(s.a,shl(1,op-4))
+        return Flow(sent: s.sent, prefix: s.prefix, a: pending, b: s.b, phase: phase)
+    }
+    if op == 8 and s.a != 0 {
+        var index = n
+        if mode == "out-of-order" and phase == 5 and band(s.a,shl(1,index)) == 0 {
+            while index < s.sent and band(s.a,shl(1,index)) == 0 { index = index+1 }
+        }
+        let bit = shl(1,index)
+        if band(s.a,bit) != 0 {
+            return Flow(sent: s.sent, prefix: s.prefix*10+index+1, a: s.a-bit, b: s.b, phase: phase)
+        }
+    }
+    if op == 9 and n > 0 and band(s.b,1) == 0 {
+        let after = if mode == "twice" and phase == 2 { s.prefix*10+n } else { s.prefix }
+        return Flow(sent: s.sent, prefix: after, a: s.a, b: s.b+1, phase: phase)
+    }
+    if op == 10 and phase >= 3 and band(s.b,2) == 0 {
+        let prefix = if mode == "obsolete" { s.prefix*10+n+1 } else { s.prefix }
+        return Flow(sent: s.sent, prefix: prefix, a: s.a, b: s.b+2, phase: phase)
+    }
+    s
+}
+
+fn identical(x: Flow, y: Flow) -> Bool {
+    x.sent == y.sent and x.prefix == y.prefix and x.phase == y.phase and x.a == y.a and x.b == y.b
+}
+
+fn rank(s: Flow) -> Int {
+    (((s.phase*5+s.sent)*5+count(s.prefix))*4+s.b)*16+s.a
+}
+
+fn issue(x: Flow, y: Flow, op: Int, remote: Bool) -> String {
+    if remote and op == 10 and y.prefix != x.prefix { return "Stale sender changed the journal" }
+    if remote and op == 9 and y.prefix != x.prefix { return "Duplicate write was applied twice" }
+    let n = count(y.prefix)
+    if n < 0 { return "Out-of-order commit" }
+    if n < count(x.prefix) or n > y.sent or y.sent > 4 { return "Broken durable prefix" }
+    if remote {
+        if op != 8 and y.prefix != x.prefix { return "Changed committed history" }
+        if op == 3 and n != y.sent { return "Upgrade before catch-up" }
+        if op == 2 and y.a != 0 { return "Recovery kept volatile data" }
+        if band(y.a,shl(1,n)-1) != 0 or y.a >= shl(1,y.sent) { return "Incorrect replay buffer" }
+    } else {
+        if y.a+y.b > 1 { return "Two simultaneous owners" }
+        if y.sent-n > 2 or y.a+y.b > y.sent-n { return "Invalid queue size" }
+        if (y.a == 1 and n%2 != 0) or (y.b == 1 and n%2 != 1) { return "Turn assigned out of order" }
+    }
+    if rank(y) <= rank(x) or rank(y) >= 9600 { return "Invalid state rank" }
+    ""
+}
+
+fn final(s: Flow, remote: Bool) -> Bool {
+    s.prefix == 1234 and s.a == 0 and (if remote { s.phase == 5 } else { s.b == 0 and s.phase != 1 })
+}
+
+fn step(s: Flow, op: Int, remote: Bool, mode: String) -> Flow {
+    if remote { journal(s,op,mode) } else { queue(s,op,mode) }
+}
+
+// Replay only enabled actions. Missing steps, suffixes after a violation
+// and arbitrary claims of deadlock must never count as a counterexample.
+pub fn trace(mode: String, path: String) -> Result[String,String] {
+    let remote = fault(mode)?
+    if textlen(path) > 1024 { return Err("Trace is too long.") }
+    let parts = path.split(" ")
+    let choices = actions(remote)
+    var current = initial()
+    for i in 0 until parts.len() {
+        let action = parts.at(i)
+        var j = 0
+        while j < choices.len() and choices.at(j) != action { j = j+1 }
+        if j == choices.len() { return Err("Unknown trace action.") }
+        let next = step(current,j,remote,mode)
+        if identical(current,next) { return Err("Trace contains a disabled action.") }
+        let error = issue(current,next,j,remote)
+        if error != "" {
+            if i+1 != parts.len() { return Err("Trace continued after failure.") }
+            return Ok(error)
+        }
+        current = next
+    }
+    if final(current,remote) { return Err("Completed without a failure.") }
+    for op in 0 until choices.len() {
+        if not identical(current,step(current,op,remote,mode)) { return Err("The trace is incomplete.") }
+    }
+    Ok("Deadlock")
+}
+
+fn witness(mode: String, path: String, problem: String) -> Result[String,String] {
+    let replayed = trace(mode,path)?
+    if replayed != problem { return Err("Counterexample did not replay.") }
+    Err(f"{problem}. Trace {path}")
+}
+
+pub fn schedules(mode: String) -> Result[String,String] {
+    let remote = fault(mode)?
+    let choices = actions(remote)
+    var states = [initial()]
+    var paths = [""]
+    var seen = set([0])
+    var index = 0
+    var edges = 0
+    var terminals = 0
+    while index < states.len() {
+        let state = states.at(index)
+        let prior = paths.at(index)
+        let start = edges
+        for op in 0 until choices.len() {
+            let next = step(state,op,remote,mode)
+            if identical(state,next) { continue }
+            let error = issue(state,next,op,remote)
+            let id = rank(next)
+            edges = edges+1
+            if error != "" or not seen.contains(id) {
+                let path = if prior == "" { choices.at(op) } else { f"{prior} {choices.at(op)}" }
+                if error != "" { return witness(mode,path,error) }
+                states = states.push(next)
+                paths = paths.push(path)
+                seen = seen.insert(id)
+            }
+        }
+        if start == edges {
+            if not final(state,remote) { return witness(mode,prior,"Deadlock") }
+            terminals = terminals+1
+        }
+        index = index+1
+    }
+    if terminals == 0 { return Err("No terminal state.") }
+    Ok(f"{mode} verified. {index} states, {edges} transitions, {terminals} complete states.")
+}
+
+test "all finite queue and journal schedules have the expected reachable graph" {
+    match schedules("queue") {
+        Ok(summary) => { assert summary == "queue verified. 44 states, 64 transitions, 2 complete states." }
+        Err(_) => { assert false }
+    }
+    match schedules("journal") {
+        Ok(summary) => { assert summary == "journal verified. 747 states, 1954 transitions, 1 complete states." }
+        Err(_) => { assert false }
+    }
+}
+
+test "failure reports replay exactly and cannot be used against the corrected model" {
+    let modes = ["overlap","stalled","unfair","out-of-order","twice","obsolete"]
+    let problems = ["Two simultaneous owners","Deadlock","Turn assigned out of order",
+        "Out-of-order commit","Duplicate write was applied twice","Stale sender changed the journal"]
+    let paths = ["send claimA claimB","send send claimA crash","send send claimA finish claimA",
+        "cut restore upgrade write write cut restore get2 commit",
+        "write cut restore get1 commit duplicate","cut restore upgrade stale"]
+    for i in 0 until modes.len() {
+        let path = paths.at(i)
+        let mode = modes.at(i)
+        match schedules(mode) {
+            Err(message) => { assert message == f"{problems.at(i)}. Trace {path}" }
+            Ok(_) => { assert false }
+        }
+        match trace(mode,path) {
+            Ok(problem) => { assert problem == problems.at(i) }
+            Err(_) => { assert false }
+        }
+        let correct = if i < 3 { "queue" } else { "journal" }
+        match trace(correct,path) { Ok(_) => { assert false }, Err(_) => { assert true } }
+    }
+    for path in ["","send","send claimA","send claimA claimB finish","send send send","skip"] {
+        match trace("overlap",path) { Ok(_) => { assert false }, Err(_) => { assert true } }
+    }
+}

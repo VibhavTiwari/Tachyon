@@ -186,7 +186,11 @@ if [ -n "$policy" ] && [ -n "$jobs" ]; then
 fi
 printf '%s%s' "$policy" "$mode" >"$tmp/input"
 if [ -n "$format" ]; then
-    "$root/tools/project" "$format" "$source_file" "$filter" "$output" >>"$tmp/input"
+    loader="$root/build/project"
+    if [ ! -x "$loader" ] || [ "$compiler" -nt "$loader" ] || [ "$root/tools/project.ty" -nt "$loader" ]; then
+        "$root/bin/tachyon" "$root/tools/project.ty" --production -o "$loader"
+    fi
+    "$loader" "$format" "$source_file" "$filter" "$output" "$tmp" "$root/tools/dev" >>"$tmp/input"
 else
     cat <"$source_file" >>"$tmp/input"
 fi

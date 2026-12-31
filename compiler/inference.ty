@@ -117,6 +117,40 @@ fn after_group(p,left,right) {
     cursor
 }
 
+// A single literal or local can determine the item type of a singleton
+// list or Some. Leave the full parse to check ownership and all tokens.
+fn base_item(at) {
+    let k = mem(at)
+    var t = -1
+    if k == 271 { t = 1 }
+    if k == 310 or k == 311 { t = 2 }
+    if k == 273 { t = 3 }
+    if k == 270 {
+        let entry = binding(mem(at+1))
+        if entry != 0 and mem(entry+5) == 0 { t = mem(entry+2) }
+    }
+    t
+}
+
+// A chain consisting only of forwarding calls carries no information
+// about its result type. Follow already resolved bodies without revisiting
+// their arguments. A declaration breaks the cycle with an explicit type.
+fn forwarding_cycle(f,body) -> Bool {
+    var part = body
+    var cycle = false
+    while part != 0 and mem(part) == 4 {
+        var n = mem(part+1)
+        if n == 0 or mem(n+5) != 0 { break }
+        if mem(n) == 23 { n = mem(n+1) }
+        if mem(n) != 12 { break }
+        let callee = mem(n+1)
+        if callee == f { cycle = true; break }
+        if mem(callee+49) != -1 or mem(callee+6) != 2 { break }
+        part = mem(callee+1)
+    }
+    cycle
+}
+
 fn recursive_arm_context() {
     let p = mem(3)
     var t = -1
@@ -127,16 +161,18 @@ fn recursive_arm_context() {
             if mem(at) == 91 { at = after_group(at,91,93) }
             if mem(at) == 40 {
                 let q = after_group(at,40,41)
-                if mem(q) == 125 and mem(q+4) == 304 and mem(q+8) == 123 and mem(q+12) != 0 and mem(q+16) == 125 {
-                    let k = mem(q+12)
-                    if k == 310 or k == 311 { t = 2 }
-                    if k == 273 { t = 3 }
-                    if k == 270 {
-                        let entry = binding(mem(q+13))
-                        if entry != 0 and mem(entry+5) == 0 {
-                            let actual = mem(entry+2)
-                            if not numeric(actual) and kind(actual) != 27 { t = actual }
-                        }
+                if mem(q) == 125 and mem(q+4) == 304 and mem(q+8) == 123 {
+                    let at_base = q+12
+                    let k = mem(at_base)
+                    if k != 0 and mem(at_base+4) == 125 {
+                        let actual = base_item(at_base)
+                        if actual > 0 and not numeric(actual) and kind(actual) != 27 { t = actual }
+                    } else if k == 91 and mem(at_base+4) != 0 and mem(at_base+8) == 93 and mem(at_base+12) == 125 {
+                        let item = base_item(at_base+4)
+                        if item > 0 { t = type2(20,item,0) }
+                    } else if k == 270 and isname(mem(at_base+1),"Some") and mem(at_base+4) == 40 and mem(at_base+8) != 0 and mem(at_base+12) == 41 and mem(at_base+16) == 125 {
+                        let item = base_item(at_base+8)
+                        if item > 0 { t = type2(28,item,0) }
                     }
                 }
             }

@@ -48,7 +48,12 @@ Each line puts one fact onto a stack, except that `assume` opens a new scope. A 
 
 Specialization and induction require the variable to be absent from every open assumption. The [kernel](../experimental/proofs/kernel/src/logic.ty) checks the structure and sorts of every result, including those produced from [readable notation](../experimental/proofs/kernel/src/notation.ty). There is no instruction for admitting an unproved claim. The file limit is 8,192 bytes. A proof permits 512 instructions, 530 ASCII bytes per line, 48 levels of nested parsing and 256 symbols per internal expression.
 
-The trusted rules cover constructive propositional logic, equality and the stated natural-number operations. The implementation depends on its parser, compiler and runtime. Tactics propose steps outside these rules. A separate checker handles length-indexed vectors. There is no general dependent type system or facility for user-defined inductive types. Success establishes the statement in this fragment. It gives no general guarantee about a compiled program.
+### What the theorem checker trusts
+
+- The table above lists the logical rules. Variables range over arbitrary propositions or natural numbers. The checker assumes the usual zero and successor interpretation, the four recursion equations for arithmetic, equality with substitution, natural-number induction and constructive logic with contradiction elimination. Assumptions may be reused or left unused. A scope cannot consume an older fact. Only its single conclusion wrapped in an implication escapes.
+- Proofs have no declarations, imports, forward references or facility for adding axioms. An active hypothesis must match exactly. A proof of `A -> A` does not establish `A`. Tactics and model output supply ordinary steps and cannot bypass replay.
+- The implementation trusts the input snapshot, notation parser, sort and substitution checks, inference functions, compiler, runtime, operating system and machine running them. Supply a stable regular file in printable ASCII with LF or CRLF endings. The [reader](../experimental/proofs/kernel/src/paper.ty) reads at most 8,193 bytes to detect overflow before decoding a line.
+- The vector, contract, compiler, enumeration and protocol checkers below use separate arguments. They cannot introduce new facts into the theorem kernel. There is no general dependent type system or facility for user-defined inductive types. A theorem alone gives no guarantee about a compiled program.
 
 ## Slice contracts
 
@@ -101,6 +106,17 @@ Let L be the input length, M the largest signed 64-bit integer and d either 0 fo
 
 The slice proof depends on the restricted parser, vertex checker, launcher, digest utility, compiler, runtime and host. Applying the result also depends on the translator. The certificate covers the source-level slice property and one identity rewrite. It does not certify the complete executable or other Vulcan optimizations.
 
+## Prove a loop invariant
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- loop experimental/proofs/affine.ty
+./bin/tachyon run experimental/proofs/affine.ty --production
+```
+
+The [example](../experimental/proofs/affine.ty) starts at 4 and adds 3 each turn. Entering 5 prints 19. The [checker](../experimental/proofs/kernel/src/affine.ty) proves the invariant `total == 3 * i + 4` at entry, after each addition and at exit for every permitted input. The remaining work `n - i` decreases by one. For a positive step it checks the bound against `(Int.max - initial) / step` before any multiplication could overflow.
+
+Only the exact 11-line template with nonnegative signed 64-bit decimal constants is supported. Its comments carry the invariant and postcondition for this checker. The ordinary compiler ignores these comments. The proof assumes the documented semantics of the input guard, exclusive upper bound, checked addition and return. It covers the source, excludes resource exhaustion and never executes the proposed loop. Changing the increment to 4 refutes the invariant at `n = 1`. A different loop body is unresolved. Both outcomes return a nonzero status.
+
 ## Check Vulcan against its own source
 
 Tachyon can prove specific properties of its own compiler. For example, when the optimizer sees two integer literals, it must leave an overflowing addition in the program so the program still reports the error. The checker considers every possible pair of signed 64-bit operands, including the smallest and largest values.
@@ -140,7 +156,15 @@ This proof assumes well-formed compiler sources with unique declarations, correc
 
 The [search procedure](../experimental/proofs/kernel/src/search.ty) tries assumptions, implication, conjunction, disjunction, arithmetic simplification and induction. It prints ordinary proof steps only after the original parser and kernel accept them. Save those lines in a new file to use them with `tachyon theorem`. Failure means the tactic found no proof within its budget. A valid statement can still fail.
 
-Search proved all 30 statements in the fixed development set. The kernel replayed every result. These goals exercise the supported rules. They do not estimate performance on unseen mathematics. Search accepts up to 128 internal symbols, 12 recursive levels and 96 processed facts per local context.
+Search can also follow equality chains in both directions and lift them through up to 12 matching successors. Try `search 'x = y and z = y -> succ(x) = succ(z)'`. The search visits at most 96 distinct terms in a chain.
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- challenge
+```
+
+The [fixed extension](../experimental/proofs/kernel/src/challenge.ty) adds 30 development goals and eight negative controls. The command fails if at most 95% of the positives are solved, any proof fails replay or any negative succeeds. It lists unresolved cases. Rejection of a negative control only shows that search did not prove it.
+
+Search proved all 30 statements in the original set and all 30 in the extension. The kernel replayed every result. These goals exercise the supported rules. They do not estimate performance on unseen mathematics. Search accepts up to 128 internal symbols, 12 recursive levels and 96 processed facts per local context.
 
 For addition, the tactic recognises either direction of `(x + y) + z = x + (y + z)`. It proves the equality by induction on a fresh variable, then substitutes the actual last term. All three terms may be expressions. Try `search 'a * t + (succ(b) + z) = (a * t + succ(b)) + z'` and compare the generated steps with the [handwritten proof](../experimental/proofs/associative.proof). The tactic needs two unused lowercase letters. If it runs out of names, it leaves the goal open.
 
@@ -150,7 +174,7 @@ Nested induction also proves `x + y = y + x` and `x * (y + z) = x * y + x * z`. 
 ./bin/tachyon run experimental/proofs/kernel --production -- search 'x * (y + z) = x * y + x * z'
 ```
 
-The [mathematics examples](../experimental/proofs/kernel/src/library.ty) replay seven general proofs for natural numbers. These cover two zero identities, a successor on each side of addition, associativity, commutativity and multiplication over a sum. Three other checks exhaust finite domains directly in Tachyon. Interior is idempotent for all subsets of all 29 labelled three-point topologies. Inclusion and exclusion agree for all 256 pairs of events with four outcome weights 1, 2, 3 and 4. Manhattan distance satisfies the triangle inequality on all 15,625 triples of a five-by-five grid. Finite enumeration trusts its own definitions and checker. These checks do not prove analogues for arbitrary spaces.
+The [mathematics examples](../experimental/proofs/kernel/src/library.ty) replay seven general proofs for natural numbers. These cover two zero identities, a successor on each side of addition, associativity, commutativity and multiplication over a sum. Four other checks exhaust finite domains directly in Tachyon. The formal derivative satisfies the product rule on all 729 pairs of quadratic-or-lower polynomials with coefficients in −1, 0 and 1. Interior preserves binary intersections and is idempotent for all subsets of all 29 labelled three-point topologies. Inclusion and exclusion agree for all 256 pairs of events with four outcome weights 1, 2, 3 and 4. Manhattan distance satisfies the triangle inequality on all 15,625 triples of a five-by-five grid. Finite enumeration trusts its own definitions and checker. These checks do not prove analogues for arbitrary spaces.
 
 ### Check an outside suggestion
 
@@ -160,6 +184,14 @@ The [mathematics examples](../experimental/proofs/kernel/src/library.ty) replay 
 ```
 
 Supply a trusted checker executable first. The last file contains plain text steps produced by a person or model. The checker never executes the steps as a program or treats a supplied premise as true. `hyp A` without an active assumption fails. The [comparison](../experimental/proofs/compare.ty) alternates seven runs per accepted path and reports median CPU microseconds, including process launch. It stops on a failed replay. No model service is required. This experiment measures proof checking and local search. It excludes suggestion generation and gives no estimate of a particular model's success rate.
+
+For a fixed comparison, run the following command in both modes.
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- evaluate experimental/proofs/candidates.txt
+```
+
+The [12 offline proposals](../experimental/proofs/candidates.txt) were written by Codex with the [claims](../experimental/proofs/kernel/src/challenge.ty) visible. A row holds one script, with steps separated by semicolons. Claims come from the checker. It rejects any failed submission and five deliberately invalid controls. Each path warms up once. Nine trials alternate the order and report the median elapsed microseconds per batch. File access, process launch and proposal generation are excluded. The supplied scripts passed 12 of 12 claims. Local search solved 10 of 12. The last two scripts supply explicit substitution steps. This measures replay on a known fixture and cannot estimate how often a model will solve a new problem.
 
 ### Verify recursion and length
 
@@ -177,6 +209,14 @@ The [vector checker](../experimental/proofs/kernel/src/vector.ty) handles a smal
 
 The example reverses 3, 5, 8 and prints 8, 5, 3. The proof establishes length, element type and termination. It does not establish that elements appear in reverse order. The concrete interpreter permits one recursive call site and at most 64 items. Try `recur` for a rejection or `tail same` to see the failing length for a one-element input.
 
+A second checker allows affine output lengths. This example turns a Boolean vector of length `n` into one of length `2*n+1`.
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- family 'Bool 2 1' true 'recur-tail head head'
+```
+
+The signature gives `Int` or `Bool`, then a single-digit multiplier and offset. Both branches start with an empty output. The empty-input branch appends one Boolean. The nonempty branch appends the recursively transformed tail and two copies of the original head. Only `recur-tail` may recurse. Other operations append the original tail (`tail`), append a typed literal (`true` or `zero`), remove a provably present item (`drop`) or leave the output unchanged (`empty`). The checker compares the constant and linear coefficients at each branch exit. The symbolic proof works for every length.
+
 ## Explore all schedules of a bounded protocol
 
 ```text
@@ -192,6 +232,20 @@ The [model checker](../experimental/proofs/kernel/src/protocol.ty) explores ever
 | replica | 44 | 71 | Two writes can arrive in either order. The follower preserves a prefix through partition, volatile buffer loss, replay and one upgrade. |
 
 Use `model deadlock`, `model race` or `model reorder` to get a shortest failing trace and nonzero status. The last variation commits write 2 before write 1 after recovery. These are proofs of small transition systems. No correspondence with general actor machine code or a consensus implementation is assumed.
+
+The [extended models](../experimental/proofs/kernel/src/schedules.ty) track the exact order of all four committed IDs.
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- model queue
+./bin/tachyon run experimental/proofs/kernel --production -- model journal
+./bin/tachyon run experimental/proofs/kernel --production -- model out-of-order
+./bin/tachyon run experimental/proofs/kernel --production -- trace out-of-order 'cut restore upgrade write write cut restore get2 commit'
+```
+
+- `queue` checks 44 states and 64 transitions. Two workers alternate claims in a two-slot queue. A crash may interrupt one turn and the same worker must retry. Use `overlap`, `stalled` or `unfair` to inject double ownership, a missing restart or an incorrect assignment.
+- `journal` checks 747 states and 1,954 transitions. The primary can keep writing across two partitions. Recovery drops volatile data and retains the committed prefix. One upgrade requires catch-up. The model permits reordered deliveries, a duplicate per connected phase and a stale sender attempt per connected phase after upgrade. Use `out-of-order`, `twice` or `obsolete` to violate the ordering, duplicate or stale sender check.
+- Faulty models return a nonzero status after replaying a shortest failure. The final command independently requests replay of that trace and succeeds only if it demonstrates a failure. The same trace is invalid on the corrected journal.
+- The finite rank must increase on every enabled transition. Progress assumes an enabled transition eventually runs, supervision restarts the worker, connectivity returns and missing messages are redelivered. Arbitrary repeated failures, permanent partition and indefinitely idle schedules are outside these models.
 
 ## Check a source transformation against ARM64 or x86-64 instructions
 

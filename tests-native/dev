@@ -29,8 +29,16 @@ fn main() {
 END
 "$ty" run "$app" >before
 reject fmt --check "$app"
+cp "$app/src/main.ty" raw
 "$ty" fmt "$app"
 cp "$app/src/main.ty" formatted
+for mode in --dev --production; do
+    "$ty" "$root/tools/dev-tools.ty" "$mode" -o formatter
+    ./formatter fmt raw >once
+    ./formatter fmt once >twice
+    cmp once twice
+    cmp once formatted
+done
 "$ty" fmt "$app"
 cmp "$app/src/main.ty" formatted
 "$ty" fmt --check "$app"

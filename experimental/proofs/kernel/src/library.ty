@@ -39,6 +39,44 @@ pub fn distance(a: Int, b: Int) -> Int {
     (if x < 0 { -x } else { x }) + (if y < 0 { -y } else { y })
 }
 
+// Coefficients run from constant to highest degree. Retain a single
+// zero for a constant's derivative. Keep formal leading zeroes elsewhere.
+pub fn derivative(p: List[Int]) -> List[Int] {
+    var coefficients: List[Int] = []
+    for i in 1 until p.len() { coefficients = coefficients.push(i*p.at(i)) }
+    if coefficients.len() == 0 { return [0] }
+    coefficients
+}
+
+pub fn product(p: List[Int], q: List[Int]) -> List[Int] {
+    var out: List[Int] = []
+    for degree in 0 until p.len()+q.len()-1 {
+        var coefficient = 0
+        for i in 0 until p.len() {
+            if degree >= i and degree-i < q.len() {
+                coefficient = coefficient+p.at(i)*q.at(degree-i)
+            }
+        }
+        out = out.push(coefficient)
+    }
+    out
+}
+
+fn polynomial(n: Int) -> List[Int] {
+    [n%3-1, (n/3)%3-1, n/9-1]
+}
+
+fn leibniz(p: List[Int], q: List[Int]) -> Bool {
+    let lhs = derivative(product(p,q))
+    let left = product(derivative(p),q)
+    let right = product(p,derivative(q))
+    if lhs.len() != left.len() or lhs.len() != right.len() { return false }
+    for i in 0 until lhs.len() {
+        if lhs.at(i) != left.at(i)+right.at(i) { return false }
+    }
+    true
+}
+
 fn theorem(goal: String) -> Bool {
     match search(goal) {
         Ok(steps) => checked(goal, steps.split("\n"))
@@ -60,12 +98,22 @@ pub fn library() -> Result[String, String] {
         count = count + 1
         for s in 0 until 8 {
             let open = interior(family, s)
+            for t in 0 until 8 {
+                if interior(family,band(s,t)) != band(open,interior(family,t)) {
+                    return Err("Interior failed to preserve a binary intersection.")
+                }
+            }
             if not has(family, open) or band(open, s) != open or interior(family, open) != open {
                 return Err(f"Interior failed at family {family}, subset {s}.")
             }
         }
     }
     if count != 29 { return Err("Expected all 29 labelled three-point topologies.") }
+    for i in 0 until 27 {
+        for j in 0 until 27 {
+            if not leibniz(polynomial(i),polynomial(j)) { return Err(f"Product rule failed at {i}, {j}.") }
+        }
+    }
     let weights = [1, 2, 3, 4]
     for a in 0 until 16 {
         for b in 0 until 16 {
@@ -81,7 +129,7 @@ pub fn library() -> Result[String, String] {
             }
         }
     }
-    Ok("Replayed 7 natural-number proofs. Checked 29 topologies, 256 event pairs and 15625 point triples.")
+    Ok("Replayed 7 natural-number proofs. Checked 729 polynomial pairs, 29 topologies, 256 event pairs and 15625 point triples.")
 }
 
 test "the theorem library declares exact finite domains" {
@@ -89,6 +137,11 @@ test "the theorem library declares exact finite domains" {
         Ok(_) => { assert true }
         Err(_) => { assert false }
     }
+    assert derivative([5]).first() == 0
+    let d = derivative([1,-1,1,-1])
+    assert d.len() == 3 and d.at(0) == -1 and d.at(1) == 2 and d.at(2) == -3
+    let p = product([1,1],[1,-1])
+    assert p.len() == 3 and p.at(0) == 1 and p.at(1) == 0 and p.at(2) == -1
     assert weight(5, [1, 2, 3, 4]) == 4
     assert distance(0, 24) == 8
     assert interior(129, 5) == 0

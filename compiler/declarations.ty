@@ -166,6 +166,10 @@ fn resolve(f) -> Int {
         }
         let body = parseblock(mem(f+4))
         let answer = typ(body)
+        if mem(f+49) == -1 and mem(f+4) == 1 and forwarding_cycle(f,body) {
+            poke(3,mem(body+7))
+            fail("These calls only return each other. Add a base case or give one function a result type like '-> Int'.")
+        }
         // Parsing already advanced past the closing brace, possibly into
         // the next module. Point failures back at this function's result.
         if mem(f+4) != -1 and answer != mem(f+4) {

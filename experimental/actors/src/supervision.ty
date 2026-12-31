@@ -1,0 +1,183 @@
+module supervision
+from actors import start
+from actors import spawn
+from actors import stop
+from actors import state
+from actors import actor_kind
+from actors import pending
+from actors import post
+from actors import try_post
+from actors import tick
+from actors import event
+from actors import upgrade
+from actors import rollback
+from actors import version
+from behavior import counter
+
+// A tree is declared in parent-before-child order. Branches have logical
+// generations. Leaves have physical actor handles. A failed worker can be
+// reported while its committed state is still live, or just after a
+// terminal tick retires its handle. One coordinator owns all replacements.
+pub fn one_for_one() -> Int { 1 }
+pub fn one_for_all() -> Int { 2 }
+pub fn rest_for_one() -> Int { 3 }
+
+pub fn manager(parent: Int, policy: Int, budget: Int) -> Watch {
+    Watch(parent: parent, policy: policy, budget: budget, generation: 1, initial: 0)
+}
+
+pub fn watch_counter(parent: Int, id: Int, initial: Int) -> Watch {
+    Watch(parent: parent, policy: 0, budget: 0, generation: id, initial: initial)
+}
+
+fn selected(read nodes: List[Watch], owner: Int, failed: Int, index: Int) -> Bool {
+    var branch = index
+    while branch > owner {
+        let parent = nodes.at(branch).parent
+        if parent == owner {
+            let policy = nodes.at(owner).policy
+            if policy == one_for_all() { return true }
+            if policy == rest_for_one() { return branch >= failed }
+            return branch == failed
+        }
+        branch = parent
+    }
+    false
+}
+
+// Validate the complete tree before touching a live actor. In particular,
+// stale reports cannot stop the actor now using a recycled slot.
+fn verify(read nodes: List[Watch], failed: Int, generation: Int) -> Result[Int, String] {
+    if failed <= 0 or failed >= nodes.len() or nodes.len() > 256 { return Err("Invalid failure scope.") }
+    if workspace_size() < 72 or mem(0) <= 0 { return Err("Start an actor pool first.") }
+    if nodes.at(failed).generation != generation { return Err("Stale failure.") }
+    var retired = -1
+    for i in 0 until nodes.len() {
+        let node = nodes.at(i)
+        if i == 0 {
+            if node.parent != -1 or node.policy == 0 { return Err("Missing supervisor root.") }
+        } else {
+            if node.parent < 0 or node.parent >= i or nodes.at(node.parent).policy == 0 {
+                return Err("A parent must be an earlier supervisor.")
+            }
+        }
+        if node.generation <= 0 or node.budget < 0 or node.policy < 0 or node.policy > 3 {
+            return Err("Invalid supervision policy.")
+        }
+        if node.policy == 0 {
+            let id = node.generation
+            for j in 0 until i {
+                if nodes.at(j).policy == 0 and nodes.at(j).generation == id {
+                    return Err("An actor has more than one supervisor.")
+                }
+            }
+            let p = 9 + (id - 1) % mem(0) * mem(1)
+            if i == failed and mem(p) == -id and mem(5) == p {
+                retired = i
+            } else if actor_kind(id)? != counter() { return Err("Expected a counter.") }
+        }
+    }
+    Ok(retired)
+}
+
+pub fn restart(nodes: List[Watch], failed: Int, generation: Int) -> Result[Restart, String] {
+    let retired = verify(nodes, failed, generation)?
+    var focus = failed
+    var owner = nodes.at(failed).parent
+    while nodes.at(owner).budget == 0 {
+        if owner == 0 { return Err("The root restart budget is exhausted.") }
+        focus = owner
+        owner = nodes.at(owner).parent
+    }
+    var group: List[Int] = []
+    for i in 1 until nodes.len() {
+        if selected(nodes, owner, focus, i) {
+            let node = nodes.at(i)
+            let stride = if node.policy == 0 { mem(0) } else { 1 }
+            if node.generation > 9223372036854775807 - stride { return Err("Generation exhausted.") }
+            group = group.push(i)
+        }
+    }
+    let authority = nodes.at(owner)
+    var next = nodes.update(owner, Watch(..authority, budget: authority.budget - 1))
+    var discarded = 0
+    var count = 0
+    for i in group {
+        let node = nodes.at(i)
+        var fresh = node.generation + 1
+        if node.policy == 0 {
+            if i != retired { discarded = discarded + stop(node.generation)? }
+            fresh = spawn(counter(), node.initial, 0)?
+            count = count + 1
+        }
+        next = next.update(i, Watch(..node, generation: fresh))
+    }
+    Ok(Restart(nodes: next, owner: owner, restarted: count, dropped: discarded))
+}
+
+fn refused(result: Result[Restart, String]) -> Bool {
+    match result { Ok(_) => false, Err(_) => true }
+}
+
+// Keep six or more queued commands while switching versions. Check every
+// rejected upgrade and every accepted update across mailbox wraparound.
+fn upgrade_load() -> Result[Int, String] {
+    let id = spawn(counter(), 0, 0)?
+    for batch in 0 to 4096 {
+        if batch < 4096 {
+            post(id, 1)?
+            upgrade(id, 2)?
+            post(id, 2)?
+            upgrade(id, 99)?
+            rollback(id)?
+            post(id, -1)?
+        }
+        if batch == 0 { continue }
+        if batch < 4096 and pending(id)? != 12 { return Err("Lost upgrade backlog.") }
+        for i in 0 until 6 {
+            let expected = if i == 1 or i == 4 { "switched" } else if i == 3 { "rejected" } else { "applied" }
+            if tick() != id or event() != expected { return Err("Upgrade lost FIFO order.") }
+            if version(id)? != (if i >= 1 and i <= 3 { 2 } else { 1 }) { return Err("Wrong active handler.") }
+        }
+        if state(id)? != batch * 2 { return Err("Upgrade changed committed data.") }
+    }
+    if tick() != 0 or state(id)? != 8192 { return Err("Lost an accepted update.") }
+    Ok(0)
+}
+
+pub fn supervision_check() -> Result[Int, String] {
+    start(5, 12)?
+    let a = spawn(counter(), 0, 0)?
+    let b = spawn(counter(), 9223372036854775807, 0)?
+    let c = spawn(counter(), 0, 0)?
+    let d = spawn(counter(), 0, 0)?
+    let e = spawn(counter(), 0, 0)?
+    let tree = [manager(-1, one_for_one(), 2), manager(0, rest_for_one(), 1),
+        watch_counter(1,a,10), watch_counter(1,b,20), watch_counter(1,c,30),
+        manager(0, one_for_all(), 1), watch_counter(5,d,40), watch_counter(5,e,50)]
+    if not refused(restart(tree.update(1, manager(5, 1, 2)), 2, a)) or
+        not refused(restart(tree.update(4, watch_counter(1,a,0)), 2, a)) { return Err("Invalid tree.") }
+    post(b, 1)?
+    post(c, 3)?
+    post(a, 4)?
+    post(d, 5)?
+    if tick() != b or event() != "stopped" { return Err("Expected a failed leaf.") }
+    let first = restart(tree, 3, b)?
+    if first.restarted != 2 or first.dropped != 1 or first.owner != 1 or
+        try_post(b, 9) or try_post(c, 9) or not refused(restart(first.nodes, 3, b)) or
+        not refused(restart(tree, 3, b)) { return Err("Rest-for-one failed.") }
+    if state(first.nodes.at(3).generation)? != 20 or state(first.nodes.at(4).generation)? != 30 or
+        tick() != a or state(a)? != 4 or tick() != d or state(d)? != 5 { return Err("Sibling isolation failed.") }
+    // Exhausting the local budget restarts the branch as a unit. Spending
+    // the root's last token on the other branch cannot revive this one.
+    let second = restart(first.nodes, 3, first.nodes.at(3).generation)?
+    if second.owner != 0 or second.restarted != 3 or try_post(a, 9) or state(d)? != 5 or
+        not refused(restart(second.nodes, 1, 1)) { return Err("Failed escalation.") }
+    let third = restart(second.nodes, 6, d)?
+    if third.owner != 5 or third.restarted != 2 or try_post(e, 9) { return Err("One-for-all failed.") }
+    let fourth = restart(third.nodes, 5, 1)?
+    if fourth.owner != 0 or fourth.restarted != 2 or not refused(restart(fourth.nodes, 1, 2)) or
+        state(fourth.nodes.at(2).generation)? != 10 { return Err("Root budget failed.") }
+    for node in fourth.nodes { if node.policy == 0 { stop(node.generation)? } }
+    upgrade_load()
+}

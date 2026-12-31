@@ -19,6 +19,25 @@ Checks cover all 272 codes, strides, odd sizes, six output tile sizes and the bo
 
 [Compressed sparse rows](../experimental/numerics/src/sparse.ty) require sorted unique column indices and nonzero integer values. A row can be empty. The example checks a 3 × 64 matrix against an independent dense dot product with multi-limb signed accumulation. Absolute error was zero. The sparse numerical payload uses 112 bytes including offsets, against 1,536 dense bytes, excluding object headers and the common input vector. The reference can return a decimal result larger than a machine word, including 2¹²⁸.
 
+## Compare dense, sparse and mixed-precision matrix products
+
+Run `./bin/tachyon run experimental/numerics --production -- matrix`. The [matrix module](../experimental/numerics/src/matrix.ty) provides three operations.
+
+- `dense_mv(rows, cols, a, x)` multiplies a row-major matrix by one vector. The dense matrix can hold up to 4,194,304 cells. Every input must be an integer between −1,000,000 and 1,000,000, keeping even the largest possible dot product within a signed 64-bit word.
+- `compress_rows(rows, cols, a)` converts the same matrix to canonical sparse rows for `sparse_mv`. It preserves empty rows.
+- `mixed_mv(a, x, max_rows)` uses packed INT4 or INT8 weights, an INT8 input row, integer accumulation and Float64 rescaling. Each operand has a zero point and a scale. Weight calibration can vary per row. It rejects incompatible shapes, insufficient output budgets and products outside the checked accumulator range.
+
+A 33 × 65 matrix with 384 nonzero entries has an empty first row and an odd final packed nibble. The test checks every row against independent multi-limb integer arithmetic. For the packed cases the signed dot product is divided by exactly 64 or 128. Both x86-64 Linux modes produced the following results.
+
+| Representation | Matrix bytes | Vector bytes | Maximum absolute error |
+| --- | ---: | ---: | ---: |
+| Dense integer | 17,160 | 520 | 0 |
+| Compressed sparse rows | 6,416 | 520 | 0 |
+| Packed INT4 × INT8 | 1,601 | 81 | 0 |
+| Packed INT8 × INT8 | 2,673 | 81 | 0 |
+
+These counts include index arrays and calibration parameters. They exclude object and allocator overhead, output and scratch space. The chosen scales are exactly representable in binary. Other scales can introduce rounding, and quantising real-valued inputs can further change the result.
+
 ## Differentiate and resume training
 
 [backward](../experimental/numerics/src/reverse.ty) differentiates the last scalar output with respect to the inputs. The tape accepts addition, subtraction, multiplication, ReLU and simulated INT8 clipping. Reused operands accumulate multiple contributions. ReLU uses derivative zero at zero. The INT8 surrogate passes gradients only inside its clip interval. At most 65,536 scalar slots are allowed. Inputs, results and accumulated gradients must stay within ±10¹².
@@ -34,7 +53,7 @@ Choose a fresh path in a private directory.
 
 [Training](../experimental/numerics/src/training.ty) fits 2x + 3y + 1 using a four-parameter network. Two local processes split each 16-example batch when supported. Each example contributes integer gradients in units of 2⁻²⁰. Only the parent updates momentum and weights after both workers finish. Unsupported hosts use serial computation. The file contains the parameters, momentum, random state, cursor, step and a checksum for accidental corruption. Use trusted files. The checksum does not authenticate a model.
 
-After a separate restart, updates 33 and 96 matched serial training exactly, including optimiser state. The prediction at (0.5, 0.75) was 4.2495618841 against 4.25. Arbitrary tensor differentiation, cross-device training, activation recomputation and speech accuracy remain untested.
+In the checkpoint test on Linux, a real child exits after writing only part of its gradient shard for update 33. The collector rejects the step. Restoring the serialised state and rerunning the batch gives the same result as the serial control. A separate `train` and `resume` run in both modes matched serial updates 33 and 96 exactly, including optimiser state. Final mean squared error on 64 held-out midpoints was 8.07466445 × 10⁻⁷ in both modes. The prediction at (0.5, 0.75) was 4.2495618841 against 4.25. Arbitrary tensor differentiation, cross-device training, activation recomputation and speech accuracy remain untested.
 
 ## Fixed binary frame service
 
@@ -46,7 +65,16 @@ Each 16-byte frame holds signed INT8 values. The [service](../experimental/numer
 
 The fixed projection sizes are 16 → 8 → 8 → 4. The 144-byte workspace holds 112 bytes of packed weights and two 16-byte activation slots. The kernel reuses a slot only after its last read. It makes no per-frame heap allocations. The workspace excludes the executable, stack, process and I/O buffers.
 
-A Linux x86-64 production run processed 100,000 synthetic frames in 113,155 μs. The largest measured single kernel interval was 189 μs. The total includes frame generation, clock reads and score checks. External I/O was excluded. These measurements provide no hard latency guarantee. No GPU, matched Rust, recognition accuracy or M5 benchmark was run.
+Use `timed-frames 1000` instead of `frames cpu` to require completion of each CPU projection within 1,000 μs. Supply an integer from 1 to 1,000,000 μs. The timer starts after the full frame arrives. If the monotonic clock fails or the projection takes too long, the service exits with status 3 before writing the late result. Earlier complete scores remain valid. The timer excludes input and output waits. It detects a miss after computation and cannot guarantee a hard deadline.
+
+For a contention test on x86-64 Linux, the executable and a busy process shared one CPU. Three benchmark runs per mode each encoded 100,000 synthetic frames with an 8 MiB address-space limit per encoder. The benchmark records the maximum observed projection time and counts projections over 1 ms.
+
+| Mode | Largest observed interval | Over 1 ms out of 300,000 |
+| --- | ---: | ---: |
+| Development | 26,460 μs | 137 |
+| Production | 8,747 μs | 106 |
+
+Both modes produced 100,000 matching scores for zero input frames under a 100,000 μs budget and stopped before publishing the first result under a 1 μs budget in this run. The benchmark measures CPU projections. Physical-device transport, hard real-time scheduling and M5 hardware remain untested.
 
 ## Bounded PCM stream and synthetic controls
 

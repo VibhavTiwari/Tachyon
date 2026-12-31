@@ -44,7 +44,8 @@ for mode in dev production; do
 done
 if [ -n "$code" ]; then
     printf '%s' "$code" >"$dir/compiler.input"
-    ./tools/project S compiler '' "$dir/seed$suffix" >>"$dir/compiler.input"
+    ./bin/tachyon run tools/project.ty --production -- S compiler '' "$dir/seed$suffix" "$dir" "$PWD/tools/dev" >>"$dir/compiler.input"
+    rm "$dir/modules"
     ./build/tachyon <"$dir/compiler.input" >"$dir/seed$suffix"
     chmod 700 "$dir/seed$suffix"
     printf '%s' "$code" >"$dir/sample.input"

@@ -77,6 +77,87 @@ fn digest(text: String) -> Bool {
     true
 }
 
+// Pin exactly one Ed25519 public key to a package. The project's reviewed
+// policy is supplied locally, never by the registry. No wildcard, CA,
+// shell expansion or publisher-controlled verification options are used.
+fn public_key(value: String) -> Bool {
+    if textlen(value) != 68 { return false }
+    for i in 0 until 68 {
+        let c = textbyte(value,i)
+        if not ((letter(c) and c != 95) or digit(c) or c == 43 or c == 47) { return false }
+    }
+    true
+}
+
+fn publisher(path: String, id: String) -> Result[String,String] {
+    if path_kind(path) != 1 { return Err("Expected a regular Tachyon.publishers file.") }
+    let file = open_file(path)?
+    var seen: Set[String] = set()
+    var key = ""
+    while true {
+        match read_line(file) {
+            Err(reason) => { if reason != "eof" { return Err(reason) }; break }
+            Ok(line) => {
+                if line.trim() == "" or starts(line.trim(),0,"#") { continue }
+                let parts = fields(line)
+                if parts.len() != 3 or not identifier(parts.first()) or parts.at(1) != "ssh-ed25519" or
+                    not public_key(parts.last()) or seen.contains(parts.first()) {
+                    return Err("Use one line per publisher with package, ssh-ed25519 and the public key.")
+                }
+                seen = seen.insert(parts.first())
+                if parts.first() == id { key = parts.last() }
+            }
+        }
+    }
+    if key == "" { return Err(f"No trusted publisher for {id}.") }
+    Ok(key)
+}
+
+fn attest(action: String, folder: String) -> Result[Int,String] {
+    let id = arg(2)?
+    let version = arg(3)?
+    let hash = arg(4)?
+    let policy = arg(5)?
+    let work = arg(6)?
+    if not identifier(id) or not pinned(version) or not digest(hash) { return Err("Invalid package identity.") }
+    let sig = f"{folder}/Publisher.sig"
+    let tool = "/usr/bin/ssh-keygen"
+    let domain = "tachyon-package-v1"
+    let record = f"{work}/attestation"
+    write_scratch(record,f"{domain} {id} {version} {hash}\n")?
+    if action == "seal" {
+        if path_kind(policy) != 1 or path_kind(sig) != 0 { return Err("Check the signing key and package directory.") }
+        let exported = f"{work}/public"
+        if run_files([tool,"-y","-f",policy],"-",exported,"-") != 0 {
+            return Err("Supply a readable Ed25519 private key.")
+        }
+        let identity = fields(read_line(open_file(exported)?)?)
+        if identity.len() < 2 or identity.first() != "ssh-ed25519" or not public_key(identity.at(1)) {
+            return Err("Use an Ed25519 signing key. The version was not published.")
+        }
+        if run_files([tool,"-q","-Y","sign","-f",policy,"-n",domain],record,sig,"") != 0 {
+            return Err("Package signing failed. The version was not published.")
+        }
+        verify_signature(id,identity.at(1),work,domain,record,sig)?
+    } else {
+        let key = publisher(policy,id)?
+        verify_signature(id,key,work,domain,record,sig)?
+        print(key)
+    }
+    Ok(0)
+}
+
+fn verify_signature(id: String, key: String, work: String, domain: String, record: String, sig: String) -> Result[Int,String] {
+    let tool = "/usr/bin/ssh-keygen"
+    let allowed = f"{work}/allowed"
+    write_scratch(allowed,f"{id} ssh-ed25519 {key}\n")?
+    if path_kind(sig) != 1 or run_files([tool,"-q","-Y","verify","-I",id,"-f",allowed,
+        "-n",domain,"-s",sig],record,"-","-") != 0 {
+        return Err(f"Cannot verify the publisher of {id}.")
+    }
+    Ok(0)
+}
+
 // The caller consumes this normalized file only after all rows pass.
 fn dependencies(file: File, path: String, locked: Bool) -> Result[Int, String] {
     var names: Set[String] = set()
@@ -91,10 +172,10 @@ fn dependencies(file: File, path: String, locked: Bool) -> Result[Int, String] {
                 number = number + 1
                 if not locked and (line.trim() == "" or starts(line.trim(), 0, "#")) { continue }
                 let parts = fields(line)
-                let count = if locked { 3 } else { 2 }
+                let count = if locked { if parts.len() == 4 {4} else {3} } else { 2 }
                 let invalid = parts.len() != count or not identifier(parts.at(0)) or not pinned(parts.at(1)) or names.contains(parts.at(0))
                 if locked {
-                    if invalid or not digest(parts.at(2)) { return Err("Invalid Tachyon.lock. Run resolve again.") }
+                    if invalid or not digest(parts.at(2)) or (count == 4 and not public_key(parts.at(3))) { return Err("Invalid Tachyon.lock. Run resolve again.") }
                 } else {
                     if invalid { return Err(f"Use one exact version per dependency. Check line {number} of {path}.") }
                 }
@@ -559,6 +640,7 @@ fn run() -> Result[Int, String] {
     let command = arg(0)?
     if command == "instrument" { return instrument() }
     let path = arg(1)?
+    if command == "seal" or command == "attest" { return attest(command,path) }
     if command == "version" {
         if not pinned(path) { quit(1) }
         return Ok(0)

@@ -1,5 +1,7 @@
 # Tachyon syntax guide
 
+The [L2 review](l2.md) separates the features tested in both compiler modes from work that still needs implementation or hardware tests.
+
 See [type inference](#type-inference), [parallel work and data](#parallel-work-and-data) and [experimental contracts and services](#experimental-contracts-and-services) for the new examples.
 
 See the [core language rules](language.md), [constants and text](#constants-and-text), [sorting and taking items](#sorting-and-taking-items), [generics and borrows](#generics-borrows-and-closures) and [developer commands](development.md).
@@ -771,6 +773,26 @@ fn main() { total([8, 12, 5]) }
 ```text
 25
 ```
+
+### When does a recursive function need an arrow?
+
+The arrow in `fn square(x: Int) -> Int` promises a whole number as the result. Leave it out when the result is clear. Here the last branch tells the compiler what the first branch will eventually return. A singleton list or `Some(value)` also works when the element is a simple local or literal.
+
+```tachyon
+fn collect(n, word) {
+    if n > 0 { collect(n - 1, word) } else { [word] }
+}
+
+fn main() { collect(3, "ready").first() }
+```
+
+**Output**
+
+```text
+ready
+```
+
+In `fn spin(n) { spin(n) }`, no call supplies an answer. Tachyon now rejects this direct cycle and unannotated chains that only call each other. Give the function a stopping case. If it should keep running, declare the result type explicitly. A type declaration does not prove the function stops.
 
 ### A function that prints
 
@@ -1837,7 +1859,7 @@ Declined
 
 ### Use a default case
 
-Check for zero first. The underscore accepts any remaining value.
+Check for zero first. The underscore accepts any remaining value. If a match on a Boolean, option, result or enum misses a case, the compiler names a missing case. For example, if a result only handles `Ok(value)`, add `Err(reason) => ...` with an expression that explains or propagates the failure.
 
 ```tachyon
 fn main() {
@@ -3183,11 +3205,25 @@ This prints `110`. The compiler rejects file, argument, worker and process opera
 
 On Linux x86-64 the program prints `110`. Before starting, the binary installs a system call filter. It allows up to 256 MiB of address space, 10 CPU seconds and 15 seconds of elapsed time, including waits for input. Standard output and errors share 8 MiB per run. A write that exceeds the remaining budget fails before writing. Setup failure stops the program. Other targets reject this option. See the [security guide](security.md) for the limits of this protection.
 
+### Check a package publisher
+
+For a signed library, pin a trusted Ed25519 public key in the consuming project's `Tachyon.publishers`. Each line contains the package name, `ssh-ed25519` and the full public key without its comment. Include indirect dependencies too. Keep private keys outside the project.
+
+```text
+./bin/tachyon publish library prices 1.2.3 registry /private/path/to/signing_key
+./bin/tachyon resolve shop registry
+./bin/tachyon run shop --production
+```
+
+The first command is for the publisher. The next two are for the consumer. The [package guide](development.md#pin-the-publisher) explains trust, offline builds and changing keys. An unsigned project without a policy still relies on a trusted registry.
+
 ### Keep a worker from blocking the parent
 
 `worker_poll(2)` checks slot 2 without waiting. A result of −3 means the child is still running. Measure elapsed time with `monotonic_us()`. If the deadline passes, `worker_cancel(2)` asks the operating system to kill that child and collects its status. A signal gives −2. A completed child can still return its own exit code. Check for −1 before reusing the slot.
 
 `run_files(["/bin/cat"], "in.bin", "out.bin", "errors.txt")` copies the input bytes to a new output file. Each output name must be new. `read_block` and `write_block` handle raw data in a checked workspace. See [binary files and directories](files.md#binary-files-and-directories) for the exact arguments and failure behaviour.
+
+In the [service example](actors.md#cancel-a-stalled-peer), `CountFrame(4)` reads exactly four bytes from an inherited stream. An incomplete frame fails. A stalled reader is cancelled at the scope deadline. Only one reader can own that stream in a scope.
 
 ### Select only authorised invoices
 
@@ -3196,6 +3232,10 @@ On Linux x86-64 the program prints `110`. Before starting, the binary installs a
 ### Exchange binary data with another program
 
 The [buffer example](development.md#variable-length-buffers) accepts one array of 1, 2, 4 or 8 byte values over standard input. It can copy them or reverse their order. Each process owns its own copy. It rejects requests with extra bytes, missing data or an unsupported layout.
+
+The [session protocol](buffers.md) keeps one copied buffer for several requests. Open it with a fresh identifier, use that identifier for reads or reversals, then release it. Reusing a released identifier fails.
+
+The [Base64 example](../experimental/encoding.ty) converts at most 65,536 bytes to text. Its decoder checks padding and rejects extra bits. This encoding does not encrypt the data.
 
 ### Read a JSON field
 
@@ -3219,9 +3259,15 @@ The coordinator calls `spawn(9)?` to start a job. It can send two messages to a 
 
 Run `./bin/tachyon run experimental/services --production -- record docs/actors.md` to record bounded file data and check the scheduling decisions during replay. Run `./bin/tachyon run experimental/actors --production -- replicate DIRECTORY` with an empty directory to test two local worker processes. The [actor guide](actors.md) explains what happens when a reply disappears after the replica has committed.
 
+Run `./bin/tachyon run experimental/actors --production -- trace` to replay the same failure in two separate workers. Each recorded step includes the message tag, queue position and actor state. A modified trace fails verification.
+
 ### Recover after a worker stops
 
 In an empty directory, run `./bin/tachyon run experimental/actors --production -- recover DIRECTORY`. The test interrupts a writer, reads the saved work and finishes the remaining messages. The [actor guide](actors.md) explains which failures the log can handle.
+
+### Multiply dense, sparse or packed matrices
+
+Run `./bin/tachyon run experimental/numerics --production -- matrix` to compare all three forms with an independent arithmetic model. See the [input ranges and storage costs](numerics.md#compare-dense-sparse-and-mixed-precision-matrix-products). For live input, `timed-frames 1000` rejects a projection that took over 1,000 microseconds. Input and output waits are separate.
 
 ### Check a training step
 
@@ -3255,6 +3301,17 @@ Run `./bin/tachyon run experimental/actors --production`. The example sends valu
 ```
 
 The first proof covers every natural number by induction. The second says that if A implies B and B implies C, then A implies C. Here the arrow inside a logical statement means “implies”. The [checker](proofs.md) rejects missing steps and unclosed assumptions. This arithmetic is about natural numbers. Machine integers have bounds.
+
+### Verify a counting loop
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- loop experimental/proofs/affine.ty
+./bin/tachyon run experimental/proofs/kernel --production -- evaluate experimental/proofs/candidates.txt
+```
+
+The [first example](../experimental/proofs/affine.ty) starts at 4 and adds 3 per turn. Its invariant says `total == 3 * i + 4` after `i` turns. The checker verifies that the invariant survives a turn, arithmetic stays in range and the loop finishes for every permitted input. It reads a restricted source layout, including two specification comments. The general compiler treats the comments as ordinary comments. See the [exact limits](proofs.md#prove-a-loop-invariant).
+
+The second command compares saved proof suggestions against automatic search. Only the kernel can accept a proof. No online model is called.
 
 ### Check the compiler's own integer rules
 
@@ -3290,6 +3347,23 @@ work=$(mktemp -d)
 ```
 
 The binary prints the length `2`, then `11` and `22` on separate lines. A failed precondition points to the call. A failed postcondition points to the result. See [proofs](proofs.md) for a false claim, timeouts and the exact grammar.
+
+### Replay a generated test
+
+```text
+./bin/tachyon run tools/replay.ty --production -- "$PWD/build/replay-42" 42
+```
+
+Use a fresh directory each time. The seed selects the same operations in each build. The [test](development.md#replay-a-seed) checks results, output order, rejected programs and the first failing operation. It also plants a wrong result and a slow implementation to check that the testing tools notice both.
+
+### Inspect a streaming query
+
+```text
+./bin/tachyon run experimental/data -- explain csv count 1 joined experimental/data/countries.csv
+./bin/tachyon run experimental/data -- query csv count 1 joined experimental/data/countries.csv <experimental/data/transactions.csv
+```
+
+The first command describes the plan. The second counts amounts of at least 1 per matching group. [Ordered input](data.md#choose-and-inspect-a-query-plan) needs only the current group. Joined input needs a bounded lookup table.
 
 ### Run a parallel join
 

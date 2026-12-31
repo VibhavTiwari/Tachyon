@@ -1,0 +1,135 @@
+module affine
+from paper import snapshot
+
+fn max_int() { 9223372036854775807 }
+
+fn literal(s: String) -> Result[Int,String] {
+    let problem = "Unresolved. Use a nonnegative Int literal without leading zeroes."
+    if textlen(s) < 1 or textlen(s) > 19 or (textlen(s) > 1 and textbyte(s,0) == 48) { return Err(problem) }
+    var n = 0
+    for i in 0 until textlen(s) {
+        let c = textbyte(s,i)
+        if c < 48 or c > 57 { return Err(problem) }
+        let d = c-48
+        if n > (max_int()-d)/10 { return Err(problem) }
+        n = 10*n+d
+    }
+    Ok(n)
+}
+
+// The checker proves the induction invariant at every reachable loop
+// head, including the exit where i=n. The constant step is nonnegative.
+// Check headroom by division so the checker itself never overflows.
+fn verify(bound: Int, initial: Int, step: Int, scale: Int, offset: Int, factor: Int, base: Int) -> Result[String,String] {
+    if initial != offset { return Err("Refuted. The invariant fails at entry for n=0.") }
+    if step != 0 {
+        let safe = (max_int()-initial)/step
+        if bound > safe { return Err(f"Refuted. Adding the step overflows at n={safe+1}.") }
+    }
+    if bound > 0 and scale != step { return Err("Refuted. The invariant fails after one iteration for n=1.") }
+    if base != initial { return Err("Refuted. The postcondition fails at n=0.") }
+    if bound > 0 and factor != step { return Err("Refuted. The postcondition fails at n=1.") }
+    Ok(f"Verified every n from 0 to {bound}. Invariant preserved, Int arithmetic safe, result correct, n-i decreases.")
+}
+
+// Only the exact grammar in affine.ty is trusted. Reconstruct each row
+// completely after reading literals. Never skip or execute unknown code.
+fn parse(lines: List[String]) -> Result[String,String] {
+    let unknown = "Unresolved. Expected the guarded counting loop in experimental/proofs/affine.ty."
+    if lines.len() != 11 { return Err(unknown) }
+    var src: List[String] = []
+    for line in lines { src = src.push(line.trim()) }
+    if src.at(0) != "fn accumulated(n: Int) -> Int {" or
+        src.at(5) != "for i in 0 until n {" or src.at(7) != "}" or
+        src.at(8) != "total" or src.at(9) != "}" or
+        src.at(10) != "fn main() { accumulated(input[Int]()) }" { return Err(unknown) }
+    let guard = src.at(1).split(" ")
+    let post = src.at(2).split(" ")
+    let start = src.at(3).split(" ")
+    let inv = src.at(4).split(" ")
+    let body = src.at(6).split(" ")
+    if guard.len() != 11 or post.len() != 9 or start.len() != 4 or inv.len() != 9 or body.len() != 5 {
+        return Err(unknown)
+    }
+    let bound = literal(guard.at(7))?
+    let factor = literal(post.at(4))?
+    let base = literal(post.at(8))?
+    let initial = literal(start.at(3))?
+    let scale = literal(inv.at(4))?
+    let offset = literal(inv.at(8))?
+    let step = literal(body.at(4))?
+    if src.at(1) != f"if n < 0 or n > {bound} {{ quit(2) }}" or
+        src.at(2) != f"// ensures result == {factor} * n + {base}" or
+        src.at(3) != f"var total = {initial}" or
+        src.at(4) != f"// invariant total == {scale} * i + {offset}" or
+        src.at(6) != f"total = total + {step}" { return Err(unknown) }
+    verify(bound,initial,step,scale,offset,factor,base)
+}
+
+pub fn check_loop(path: String) -> Result[String,String] {
+    let lines = snapshot(path,11,128)?
+    parse(lines)
+}
+
+test "loop induction checks entry, update, exit, machine overflow and unsupported bodies" {
+    let valid = [
+        "fn accumulated(n: Int) -> Int {", "if n < 0 or n > 1000000 { quit(2) }",
+        "// ensures result == 3 * n + 4","var total = 4","// invariant total == 3 * i + 4",
+        "for i in 0 until n {","total = total + 3","}","total","}","fn main() { accumulated(input[Int]()) }"
+    ]
+    match parse(valid) { Ok(_) => { assert true }, Err(problem) => { print(problem); assert false } }
+    let problems = [
+        valid.update(4,"// invariant total == 3 * i + 5"),
+        valid.update(6,"total = total + 4"),
+        valid.update(2,"// ensures result == 4 * n + 4"),
+        valid.update(1,"if n < 0 or n > 9223372036854775807 { quit(2) }"),
+        valid.update(6,"total = total + 3; quit(1)"),
+        valid.update(5,"for i in 0 to n {"),
+        valid.update(1,"if n < 0 or n > 01 { quit(2) }"),
+        valid.update(9,"} fn extra() { 1 }")
+    ]
+    for i in 0 until problems.len() {
+        match parse(problems.at(i)) {
+            Ok(_) => { assert false }
+            Err(reason) => {
+                if i < 4 { assert text_slice(reason,0,7) == "Refuted" }
+                else { assert text_slice(reason,0,10) == "Unresolved" }
+            }
+        }
+    }
+    match verify(max_int(),0,1,1,0,1,0) { Ok(_) => { assert true }, Err(_) => { assert false } }
+    match verify(max_int(),max_int(),0,0,max_int(),0,max_int()) { Ok(_) => { assert true }, Err(_) => { assert false } }
+    match verify(1,max_int(),1,1,max_int(),1,max_int()) {
+        Ok(_) => { assert false }
+        Err(reason) => { assert reason == "Refuted. Adding the step overflows at n=1." }
+    }
+}
+
+test "finite loops agree with direct execution" {
+    var count = 0
+    for bound in 0 to 4 {
+        for initial in 0 to 3 {
+            for step in 0 to 3 {
+                for scale in 0 to 3 {
+                    for factor in 0 to 3 {
+                        var holds = true
+                        for n in 0 to bound {
+                            var total = initial
+                            for i in 0 until n {
+                                if total != scale*i+initial { holds = false }
+                                total = total+step
+                            }
+                            if total != scale*n+initial or total != factor*n+initial { holds = false }
+                        }
+                        match verify(bound,initial,step,scale,initial,factor,initial) {
+                            Ok(_) => { assert holds }
+                            Err(_) => { assert not holds }
+                        }
+                        count = count+1
+                    }
+                }
+            }
+        }
+    }
+    assert count == 1280
+}

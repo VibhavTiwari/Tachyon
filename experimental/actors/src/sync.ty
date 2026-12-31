@@ -23,12 +23,11 @@ fn prefix(log: Journal, through: Int) -> Result[Journal, String] {
     Ok(head)
 }
 
-// Both supplied histories have already been checked by the journal reader.
-// Require a common committed state and identical decisions across every
-// overlapping position. Replaying only the tail preserves the local window.
-fn extend(local: Journal, upstream: Journal) -> Result[Journal, String] {
+// Return the first conflicting sequence, or zero for compatible histories.
+// A checkpoint mismatch is different. There may be no longer any evidence
+// of which command caused the divergence in that case.
+fn conflict(local: Journal, upstream: Journal) -> Result[Int, String] {
     if local.live.channel != upstream.live.channel { return Err("Wrong replica channel.") }
-    if local.inbox.len() != 0 { return Err("Do not replace a writer with a replica.") }
     if upstream.live.seq < local.live.seq { return Err("Stale replica generation.") }
     let anchor = if local.base.seq > upstream.base.seq { local.base.seq } else { upstream.base.seq }
     let a = prefix(local, anchor)?
@@ -40,9 +39,33 @@ fn extend(local: Journal, upstream: Journal) -> Result[Journal, String] {
         let saved = local.records.at(seq - local.base.seq)
         let other = upstream.records.at(seq - at)
         if describe(saved.packet)? != describe(other.packet)? or saved.outcome != other.outcome {
-            return Err("Divergent command history.")
+            return Ok(seq + 1)
         }
     }
+    Ok(0)
+}
+
+// Source rows are one-based. Record slots are zero-based in each retained
+// log. Compaction can move the same request to different slots at peers.
+pub fn explain_conflict(local: String, upstream: String) -> Result[String, String] {
+    let a = restore(local)?
+    let b = restore(upstream)?
+    let seq = conflict(a, b)?
+    if seq == 0 { return Err("No conflicting command.") }
+    let actor = a.live.channel
+    let left = seq - a.base.seq - 1
+    let right = seq - b.base.seq - 1
+    let local_row = left + 4
+    let remote_row = right + 4
+    Ok(f"Actor {actor} message {seq} differs at {local} row {local_row} slot {left} and {upstream} row {remote_row} slot {right}.")
+}
+
+// Both supplied histories have already been checked by the journal reader.
+// Replaying only the tail preserves the local window.
+fn extend(local: Journal, upstream: Journal) -> Result[Journal, String] {
+    if local.inbox.len() != 0 { return Err("Do not replace a writer with a replica.") }
+    if conflict(local, upstream)? != 0 { return Err("Divergent command history.") }
+    let at = upstream.base.seq
     var next = local
     for i in local.live.seq - at until upstream.records.len() {
         let row = upstream.records.at(i)
@@ -99,6 +122,54 @@ pub fn catch_up(local: String, upstream: String, budget_us: Int) -> Result[Int, 
     Err("No acknowledgement. Reload and retry the original generation.")
 }
 
+fn retained(source: Journal, seq: Int) -> Result[Record, String] {
+    if seq <= source.base.seq or seq > source.live.seq { return Err("Command not retained.") }
+    Ok(source.records.at(seq - source.base.seq - 1))
+}
+
+// Deliver only the selected committed sequence numbers. Persist gaps as
+// pending, including across worker restarts. Validate every older buffered
+// command against this writer before filling a gap or publishing anything.
+fn deliver(local: String, upstream: String, order: List[Int]) -> Result[Int, String] {
+    let source = read_replica_file(upstream)?
+    var next = read_replica_file(local)?
+    if conflict(next, source)? != 0 { return Err("Divergent command history.") }
+    for packet in next.inbox {
+        let row = retained(source, packet.seq)?
+        if describe(row.packet)? != describe(packet)? { return Err("Conflicting buffered command.") }
+    }
+    for seq in order {
+        let row = retained(source, seq)?
+        next = admit(next, row.packet)?
+        while next.inbox.len() > 0 and next.inbox.first().seq - next.live.seq == 1 {
+            next = advance(next)?
+            let expected = retained(source, next.live.seq)?
+            if expected.outcome != next.records.last().outcome { return Err("Inconsistent decision.") }
+        }
+    }
+    if next.live.seq == source.live.seq and not same(next.live, source.live) { return Err("Replica state differs.") }
+    save(local, next)?
+    Ok(next.live.seq)
+}
+
+pub fn deliver_committed(local: String, upstream: String, order: List[Int], budget_us: Int) -> Result[Int, String] {
+    if not workers_supported() or local == upstream or budget_us < 1 or budget_us > 60000000 {
+        return Err("Use distinct replica paths and a deadline of 1 to 60000000 microseconds.")
+    }
+    if order.len() < 1 or order.len() > 512 { return Err("Deliver 1 to 512 positions.") }
+    let start = monotonic_us()
+    if start < 0 { return Err("Clock unavailable.") }
+    let pid = worker_fork(0)
+    if pid == 0 {
+        match deliver(local, upstream, order) { Ok(_) => quit(0), Err(_) => quit(17) }
+    }
+    if pid < 0 { return Err("Cannot launch replica worker.") }
+    let status = wait_for(0, start, budget_us)
+    if status == 0 { return Ok(0) }
+    if status == 17 { return Err("Bad delivery or publication failed.") }
+    Err("No acknowledgement. Reload and retry the same delivery.")
+}
+
 fn commit(log: Journal, command: CounterMessage) -> Result[Journal, String] {
     let packet = Packet(channel: log.live.channel, seq: log.live.seq + 1, message: command)
     advance(admit(log, packet)?)
@@ -112,14 +183,16 @@ pub fn replication_check(directory: String) -> Result[Int, String] {
     let source = f"{directory}/writer.tyq"
     let a = f"{directory}/first.tyq"
     let b = f"{directory}/second.tyq"
+    let c = f"{directory}/reordered.tyq"
     let foreign = f"{directory}/foreign.tyq"
     if textlen(directory) == 0 or path_kind(directory) != 2 { return Err("Choose a private directory.") }
-    for path in [source, a, b, foreign] {
+    for path in [source, a, b, c, foreign] {
         if path_kind(path) != 0 { return Err("Choose a fresh replica directory.") }
     }
     let empty = start_stream(13, 10, 16)?
     save(a, empty)?
     save(b, empty)?
+    save(c, empty)?
     var leader = commit(empty, Add(7))?
     leader = commit(leader, SwitchTo(2))?
     save(source, leader)?
@@ -133,6 +206,18 @@ pub fn replication_check(directory: String) -> Result[Int, String] {
     }
     let pending = Packet(channel: 13, seq: 9, message: Add(1000))
     save(source, admit(leader, pending)?)?
+    // C reconnects in three processes. Its first batch contains duplicates
+    // and a gap at 1. Even the uncommitted writer packet must stay private.
+    deliver_committed(c, source, [8, 5, 6, 2, 8, 6], 5000000)?
+    let partial = restore(c)?
+    if partial.live.seq != 0 or partial.inbox.len() != 4 { return Err("Did not retain the gap.") }
+    if not refused(deliver_committed(c, source, [1, 9], 5000000)) or restore(c)?.live.seq != 0 {
+        return Err("Accepted an uncommitted position or a partial batch.")
+    }
+    deliver_committed(c, source, [1, 4, 2], 5000000)?
+    if restore(c)?.live.seq != 2 { return Err("Skipped missing sequence 3.") }
+    deliver_committed(c, source, [7, 3, 7, 1], 5000000)?
+    if not same(restore(c)?.live, leader.live) { return Err("Reordered delivery lost state.") }
     // Both replicas now reconnect to a frozen publication. A exits after
     // replacement, before the parent sees a success acknowledgement.
     let start = monotonic_us()
@@ -163,7 +248,13 @@ pub fn replication_check(directory: String) -> Result[Int, String] {
     let divergent = commit(commit(prefix(leader, 7)?, SwitchTo(51))?, Add(1000))?
     if not same(divergent.live, leader.live) { return Err("Invalid conflict fixture.") }
     save(foreign, divergent)?
-    if not refused(catch_up(a, foreign, 5000000)) { return Err("Accepted a conflicting duplicate.") }
+    let expected = f"Actor 13 message 8 differs at {a} row 11 slot 7 and {foreign} row 11 slot 7."
+    for trial in 1 to 2 {
+        if not refused(catch_up(a, foreign, 5000000)) or explain_conflict(a, foreign)? != expected {
+            return Err("Unable to reproduce conflicting message.")
+        }
+    }
+    print(expected)
     var block = "A"
     for i in 1 to 15 { block = concat(block, block) }
     write_file(foreign, block)?
@@ -171,7 +262,9 @@ pub fn replication_check(directory: String) -> Result[Int, String] {
     if not same(restore(a)?.live, leader.live) or not same(restore(b)?.live, leader.live) {
         return Err("A rejected delivery changed state.")
     }
-    print("Two replica processes reached sequence 9 and total 1018. Lost acknowledgement, migration and rollback passed.")
+    deliver_committed(c, source, [9, 9], 5000000)?
+    if not same(restore(c)?.live, leader.live) { return Err("Replayed the last command twice.") }
+    print("Three replicas reached sequence 9 and total 1018. Lost acknowledgement, gaps, duplicate delivery and upgrades passed.")
     Ok(0)
 }
 

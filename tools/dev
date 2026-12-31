@@ -47,9 +47,13 @@ PROGRAM
         exit ;;
 esac
 
+snapshot=
+protected=
 work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-dev.XXXXXXXX")
 stage=
+held=
 cleanup() {
+    if [ -n "$held" ]; then rmdir "$held" || :; fi
     rm -rf "$work"
     if [ -n "$stage" ]; then rm -rf "$stage"; fi
 }
@@ -111,6 +115,10 @@ copy_pkg() (
         check_file "$spec"
         cp "$spec" "$2/src/"
     done
+    if [ -e "$1/Publisher.sig" ] || [ -L "$1/Publisher.sig" ]; then
+        check_file "$1/Publisher.sig"
+        cp "$1/Publisher.sig" "$2/"
+    fi
     manifest "$2" >"$2/SHA256SUMS"
     cmp -s "$2/SHA256SUMS" "$3" || fail "Package changed during the copy."
 )
@@ -134,6 +142,11 @@ index_source() {
 }
 resolve() {
     check_dir "$project"
+    policy=$project/Tachyon.publishers
+    if [ -e "$policy" ] || [ -L "$policy" ]; then
+        check_file "$policy"
+        cp "$policy" "$work/publishers"
+    fi
     cache=$project/.tachyon-cache
     : >"$work/queue"
     : >"$work/result"
@@ -163,6 +176,7 @@ resolve() {
             continue
         fi
         printf '%s\n' "$version" >"$work/seen/$name"
+        key=
         if [ "$cmd" = resolve ]; then
             source=$registry/$name/$version
             check_dir "$registry/$name"
@@ -172,18 +186,18 @@ resolve() {
             manifest "$source" >"$work/registry-sums"
             cmp -s "$source/SHA256SUMS" "$work/registry-sums" || fail "Contents of $name $version differ from its published digest."
             sum=$(digest "$work/registry-sums")
-            make_dir "$cache/$name"
-            if [ ! -e "$cache/$name/$sum" ]; then
-                stage=$(mktemp -d "$cache/$name/.copy.XXXXXXXX")
-                copy_pkg "$source" "$stage" "$work/registry-sums"
-                mv "$stage" "$cache/$name/$sum"
-                stage=
+            if [ -f "$work/publishers" ]; then
+                key=$("$work/tools" attest "$source" "$name" "$version" "$sum" "$work/publishers" "$work")
+            elif [ -e "$source/Publisher.sig" ] || [ -L "$source/Publisher.sig" ]; then
+                fail "Review the publisher of $name in Tachyon.publishers before resolving."
             fi
+            make_dir "$cache/$name"
         else
             sum=
-            while read -r package_name package_version package_hash; do
+            while read -r package_name package_version package_hash package_key; do
                 if [ "$name" = "$package_name" ] && [ "$version" = "$package_version" ]; then
                     sum=$package_hash
+                    key=$package_key
                     break
                 fi
             done <"$work/input-lock"
@@ -191,11 +205,50 @@ resolve() {
         fi
         check_dir "$cache"
         check_dir "$cache/$name"
-        location=$cache/$name/$sum
+        # Two versions can contain the same files. Keep signatures in
+        # separate entries for every distinct version and publisher.
+        slot=$sum
+        if [ -n "$key" ]; then
+            printf '%s %s %s %s\n' "$name" "$version" "$sum" "$key" >"$work/identity"
+            slot=signed-$(digest "$work/identity")
+        fi
+        location=$cache/$name/$slot
+        if [ "$cmd" = resolve ] && [ ! -e "$location" ]; then
+            stage=$(mktemp -d "$cache/$name/.copy.XXXXXXXX")
+            copy_pkg "$source" "$stage" "$work/registry-sums"
+            mkdir "$location.lock" || fail "A second resolver is installing $name. Retry resolve."
+            held=$location.lock
+            if [ -e "$location" ] || [ -L "$location" ]; then
+                rm -rf "$stage"
+            else
+                mv "$stage" "$location"
+            fi
+            stage=
+            rmdir "$held"
+            held=
+        fi
         manifest "$location" >"$work/actual"
         received=$(digest "$work/actual")
         [ "$received" = "$sum" ] || fail "Cached contents of $name $version have changed."
-        printf '%s %s %s\n' "$name" "$version" "$sum" >>"$work/result"
+        if [ -n "${snapshot-}" ]; then
+            if [ -n "$protected" ]; then
+                for spec in "$location"/src/*.ty; do
+                    [ ! "$protected" -ef "$spec" ] || fail "This would overwrite $spec."
+                done
+            fi
+            mkdir "$snapshot/$name"
+            copy_pkg "$location" "$snapshot/$name" "$work/actual"
+            location=$snapshot/$name
+        fi
+        if [ -f "$work/publishers" ]; then
+            pin=$("$work/tools" attest "$location" "$name" "$version" "$sum" "$work/publishers" "$work")
+            [ "$pin" = "$key" ] || fail "Publisher pin changed for $name."
+            printf '%s %s %s %s\n' "$name" "$version" "$sum" "$pin" >>"$work/result"
+        else
+            [ -z "$key" ] && [ ! -e "$location/Publisher.sig" ] && [ ! -L "$location/Publisher.sig" ] ||
+                fail "Restore Tachyon.publishers to verify $name."
+            printf '%s %s %s\n' "$name" "$version" "$sum" >>"$work/result"
+        fi
         index_source "$location"
         read_deps "$location"
     done
@@ -264,7 +317,7 @@ case "$cmd" in
         documentation
         "$work/tools" search "$work/docs" "${2-}" ;;
     publish)
-        [ "$#" = 4 ] || usage 'publish LIBRARY NAME VERSION REGISTRY'
+        [ "$#" = 4 ] || [ "$#" = 5 ] || usage 'publish LIBRARY NAME VERSION REGISTRY [SIGNING_KEY]'
         project=$(absolute "$1")
         check_id "$2" "$3"
         registry=$(absolute "$4")
@@ -272,19 +325,25 @@ case "$cmd" in
         make_dir "$registry/$2"
         dest=$registry/$2/$3
         [ ! -e "$dest" ] && [ ! -L "$dest" ] || fail "This version is immutable. Use a new version."
+        [ ! -e "$project/Publisher.sig" ] && [ ! -L "$project/Publisher.sig" ] || fail "Publish from a source directory without Publisher.sig."
         manifest "$project" >"$work/publish"
         documentation
         stage=$(mktemp -d "$registry/$2/.publish.XXXXXXXX")
         copy_pkg "$project" "$stage" "$work/publish"
+        if [ "$#" = 5 ]; then
+            [ -n "$5" ] || fail "Choose a signing key."
+            "$work/tools" seal "$stage" "$2" "$3" "$(digest "$stage/SHA256SUMS")" "$(absolute "$5")" "$work"
+        fi
         # Serialize publication so a competing directory can never turn mv
         # into a nested copy inside a previously published version.
         mkdir "$dest.lock" || fail "Another publish is in progress."
+        held=$dest.lock
         if [ -e "$dest" ] || [ -L "$dest" ] || ! mv "$stage" "$dest"; then
-            rmdir "$dest.lock"
             fail "Could not publish this version."
         fi
         stage=
-        rmdir "$dest.lock"
+        rmdir "$held"
+        held=
         digest "$dest/SHA256SUMS" ;;
     withdraw)
         [ "$#" = 3 ] || usage 'withdraw NAME VERSION REGISTRY'
@@ -312,7 +371,11 @@ case "$cmd" in
         registry=$(absolute "$2")
         resolve ;;
     package-files)
-        [ "$#" = 1 ] || usage 'package-files PROJECT'
+        if [ "$#" = 3 ]; then
+            snapshot=$(absolute "$2")
+            protected=$3
+            mkdir "$snapshot"
+        elif [ "$#" != 1 ]; then usage 'package-files PROJECT'; fi
         project=$(absolute "$1")
         resolve ;;
     debug|profile|trace) "$here/dev-observe" "$work" "$cmd" "$@" ;;

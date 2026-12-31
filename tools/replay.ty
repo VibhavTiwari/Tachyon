@@ -1,0 +1,211 @@
+// A small executable model for sequences of value operations. Code generation
+// and evaluation are separate. In particular the model has no move instruction
+// in its output, no compiler IR, and never executes generated expressions.
+type Case { steps: List[Int], finish: Int }
+type Outcome { result: String, output: String }
+
+fn number(s: String) -> Result[Int,String] {
+    var n = 0
+    for i in 0 until textlen(s) {
+        let d = textbyte(s,i)-48
+        if d < 0 or d > 9 or n > (2147483646-d)/10 { return Err("Use a seed from 1 to 2147483646.") }
+        n = n*10+d
+    }
+    if n == 0 { return Err("Use a seed from 1 to 2147483646.") }
+    Ok(n)
+}
+
+fn generate(seed: Int, finish: Int) -> Case {
+    var n = seed
+    var steps: List[Int] = []
+    for i in 0 until 12 {
+        n = (n*48271)%2147483647
+        steps = steps.push(n%9)
+    }
+    Case(steps:steps,finish:finish)
+}
+
+fn evaluate(c: Case) -> Outcome {
+    // A type error takes precedence over any runtime effects.
+    if c.finish == 3 or c.finish == 4 { return Outcome(result:"reject",output:"") }
+    var n = 7
+    var out: List[String] = []
+    for step in c.steps {
+        if step == 0 { n = n+3 }
+        if step == 1 { n = n*2 }
+        if step == 2 { n = n - 1 }
+        if step == 3 and n < 12 { n = n+2 }
+        if step == 4 { out = out.push(f"{n}\n") }
+        if step == 5 { n = n+4 }
+        if step == 6 { n = n+5 }
+        if step == 7 { n = n+1 }
+        if step == 8 { out = out.push("left\n").push("right\n"); n = n+2 }
+    }
+    if c.finish == 1 { return Outcome(result:"divide",output:out.join("")) }
+    if c.finish == 2 { return Outcome(result:"overflow",output:out.join("")) }
+    Outcome(result:"value",output:out.push(f"{n}\n").join(""))
+}
+
+fn source(c: Case) -> String {
+    let operations = ["n = n+3","n = twice(n)","n = n-1","if n < 12 { n = n+2 }","print(n)",
+        "n = n + total(borrowed)",
+        "for k in 1 to 4 { if k == 2 { continue }; if k == 4 { break }; n = n + k + 1 - (k / 3) }",
+        "if true or 1/0 == 0 { n = n+1 }",
+        "n = n + plus(mark(\"left\"),mark(\"right\"))"]
+    let endings = ["n","(n / 0) + (9223372036854775807 + 1)","(9223372036854775807 + 1) + (n / 0)",
+        "if false { n + true } else { n }","let taken = move(xs)\n    xs.sum()",
+        // An intentional off-by-one mutation exercises the reducer.
+        "n + 1"]
+    var lines = ["fn twice(x) { x*2 }","fn total(read items: List[Int]) { items.sum() }",
+        "fn plus(x,y) { x+y }","fn mark(s) { print(s); 1 }",
+        "fn main() {","    let xs = [1,3]","    let borrowed = borrow(xs)","    var n = 7"]
+    for step in c.steps { lines = lines.push(concat("    ",operations.at(step))) }
+    lines.push(concat("    ",endings.at(c.finish))).push("}").push("").join("\n")
+}
+
+fn read_text(path: String) -> Result[String,String] {
+    let f = open_file(path)?
+    var lines: List[String] = []
+    while true {
+        match read_line(f) {
+            Ok(s) => { lines = lines.push(concat(s,"\n")) }
+            Err(why) => {
+                if why != "eof" { return Err(why) }
+                break
+            }
+        }
+    }
+    Ok(lines.join(""))
+}
+
+fn run_case(c: Case, mode: String, prefix: String) -> Result[String,String] {
+    let src = concat(prefix,".ty")
+    let out = concat(prefix,".out")
+    let err = concat(prefix,".err")
+    let build = concat(prefix,".log")
+    write_scratch(src,source(c))?
+    let expected = evaluate(c)
+    let code = run_files(["./bin/tachyon",src,mode,"-o",prefix],"-","-",build)
+    if code != 0 {
+        if code != 1 or path_kind(prefix) != 0 { return Err(f"Compiler failed at {src}.") }
+        let report = read_text(build)?
+        if expected.result != "reject" or report == "" { return Ok("unexpected rejection") }
+        let clue = if c.finish == 3 { "needs Int" } else { "has moved" }
+        if report.split(clue).len() < 2 { return Ok("different diagnostic") }
+        return Ok("")
+    }
+    if expected.result == "reject" { return Ok("unexpected acceptance") }
+    let status = run_files([prefix],"-",out,err)
+    if status != 0 and status != 1 { return Err(f"Unexpected process status {status}.") }
+    let stdout = read_text(out)?
+    let stderr = read_text(err)?
+    if status == 0 and expected.result != "value" { return Ok("missing trap") }
+    if status == 1 {
+        if expected.result == "value" { return Ok("unexpected trap") }
+        let message = if expected.result == "divide" { "divide by zero" } else { "out of range" }
+        if stderr.split(message).len() != 2 { return Ok("wrong trap") }
+    } else if stderr != "" { return Ok("unexpected diagnostic") }
+    if stdout != expected.output { return Ok("value or order") }
+    Ok("")
+}
+
+// Delete operations greedily, retaining the mode, terminal and failure class.
+// Restart after each deletion so no single operation remains removable.
+fn reduce(c: Case, mode: String, why: String, base: String) -> Result[Int,String] {
+    var steps = c.steps
+    var pos = 0
+    var attempts = 0
+    while pos < steps.len() {
+        var candidate: List[Int] = []
+        for i in 0 until steps.len() {
+            if pos != i { candidate = candidate.push(steps.at(i)) }
+        }
+        let trial = Case(steps:candidate,finish:c.finish)
+        attempts = attempts+1
+        if run_case(trial,mode,f"{base}-{attempts}")? == why { steps = candidate; pos = 0 }
+        else { pos = pos+1 }
+    }
+    let last = Case(steps:steps,finish:c.finish)
+    if run_case(last,mode,base)? != why { return Err("Reduced case did not replay.") }
+    Ok(steps.len())
+}
+
+fn time_pair(quick: String, slow: String) -> Result[Int,String] {
+    var a: List[Int] = []
+    var b: List[Int] = []
+    for i in 0 until 11 {
+        let first = if i%2 == 0 { quick } else { slow }
+        let second = if i%2 == 0 { slow } else { quick }
+        let x = time_process([first,"A"])
+        let y = time_process([second,"A"])
+        if x <= 0 or y <= 0 { return Err("Either the checksum or the CPU timer failed.") }
+        if i >= 2 {
+            a = a.push(if i%2 == 0 { x } else { y })
+            b = b.push(if i%2 == 0 { y } else { x })
+        }
+    }
+    let baseline = a.sort_by(fn(n){n}).at(4)
+    let candidate = b.sort_by(fn(n){n}).at(4)
+    print(f"Median CPU time in microseconds over nine runs. Baseline {baseline}, candidate {candidate}.")
+    if candidate >= 2*baseline { Ok(1) } else { Ok(0) }
+}
+
+fn control(dir: String, mode: String) -> Result[Int,String] {
+    for count in [1,12] {
+        let name = f"{dir}/cost{mode}{count}"
+        let code = [
+            "fn main() {",
+            "    let seed = match arg(0) { Ok(s) => textbyte(s,0), Err(_) => 0 }",
+            f"    for r in 0 until {count} {{",
+            "        var n = seed",
+            "        for j in 0 until 1000000 { n = (n * 48271 + 1) % 2147483647 }",
+            "        if n != 406015087 { quit(1) }",
+            "    }",
+            "    quit(0)",
+            "}",""
+        ].join("\n")
+        write_scratch(f"{name}.ty",code)?
+        if run_process(["./bin/tachyon",f"{name}.ty",mode,"-o",name]) != 0 { return Err("Control build failed.") }
+    }
+    if time_pair(f"{dir}/cost{mode}1",f"{dir}/cost{mode}12")? != 1 { return Err("Missed the slow control.") }
+    Ok(0)
+}
+
+fn replay() -> Result[Int,String] {
+    let dir = arg(0)?
+    let seed = number(arg(1)?)?
+    if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Give a new absolute directory.") }
+    for mode in ["--dev","--production"] {
+        for finish in 0 until 6 {
+            let c = generate((seed+finish-1)%2147483646+1,finish)
+            let prefix = f"{dir}/{seed}{mode}-{finish}"
+            let failure = run_case(c,mode,prefix)?
+            if failure != "" {
+                let left = reduce(c,mode,failure,f"{prefix}-reduced")?
+                if finish != 5 or failure != "value or order" or left != 0 {
+                    return Err(f"Seed {seed} failed. See {prefix}-reduced.ty for {failure}.")
+                }
+            } else if finish == 5 { return Err("Missed the intentionally changed result.") }
+        }
+        control(dir,mode)?
+    }
+    print(f"Seed {seed} passed in both modes. Reduced the injected mismatch from 12 operations to zero.")
+    Ok(0)
+}
+
+fn main() {
+    let result = match arg(0) {
+        Ok(flag) => {
+            if flag == "compare" { time_pair(arg_or_empty(1),arg_or_empty(2)) } else { replay() }
+        }
+        Err(_) => { Err("Give a new directory and seed, or compare and two executable paths.") }
+    }
+    match result {
+        Ok(status) => quit(status)
+        Err(reason) => { print(reason); quit(2) }
+    }
+}
+
+fn arg_or_empty(index: Int) -> String {
+    match arg(index) { Ok(s) => s, Err(_) => "" }
+}

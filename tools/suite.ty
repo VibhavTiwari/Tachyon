@@ -12,12 +12,20 @@ fn check(command: List[String]) {
 
 fn additions(temp: String) {
     for mode in ["--dev","--production"] {
+        check(["./bin/tachyon","test","tools/dev-lsp.ty",mode])
+        check(["./bin/tachyon","test","experimental/encoding.ty",mode,"--stdio-only"])
+        check(["./bin/tachyon","run","tests-native/publishers.ty",mode,"--",f"{temp}/publishers{mode}"])
+        check(["./bin/tachyon","run","experimental/actors",mode,"--","idle"])
+        check(["./bin/tachyon","run","experimental/actors",mode,"--","trace"])
+        check(["./bin/tachyon","run","experimental/proofs/kernel",mode,"--","evaluate","experimental/proofs/candidates.txt"])
+        check(["./bin/tachyon","run","experimental/proofs/kernel",mode,"--","loop","experimental/proofs/affine.ty"])
         check(["./bin/tachyon","run","tests-native/host.ty",mode,"--",f"{temp}/io{mode}"])
         for project in ["services","numerics","json"] {
             check(["./bin/tachyon","test",f"experimental/{project}",mode])
         }
         check(["./bin/tachyon","test","experimental/queries",mode,"--stdio-only"])
         check(["./bin/tachyon","run","experimental/numerics",mode,"--","voices"])
+        check(["./bin/tachyon","run","experimental/numerics",mode,"--","matrix"])
         let journal = f"{temp}/journal{mode}"
         if not make_directory(journal) { quit(1) }
         check(["./bin/tachyon","run","experimental/actors",mode,"--","recover",journal])
@@ -26,6 +34,8 @@ fn additions(temp: String) {
         check(["./bin/tachyon","run","experimental/actors",mode,"--","replicate",replica])
         check(["./bin/tachyon","run","experimental/services",mode,"--","record","docs/actors.md"])
     }
+    check(["./bin/tachyon","run","tools/replay.ty","--production","--",f"{temp}/seed","42"])
+    check(["./bin/tachyon","run","experimental/data/queries.ty","--production","--",f"{temp}/queries"])
     check(["./bin/tachyon","run","experimental/proofs/images.ty","--production","--",f"{temp}/images"])
     check(["./bin/tachyon","run","experimental/proofs/kernel","--production","--","bench"])
     let kernel = f"{temp}/kernel"
@@ -73,7 +83,7 @@ fn main() {
     }
     check(["./tests-native/hosts"])
     check(["./examples/mobile/check"])
-    for group in ["bootstrap","cache","profile","security","budgets","loans","receipts","buffers","projects","inference","collections","orders","stability"] {
+    for group in ["bootstrap","actor_isolation","cache","profile","security","budgets","loans","receipts","buffers","projects","inference","collections","orders","stability"] {
         check(["./bin/tachyon","run",f"tests-native/{group}.ty","--production","--",f"{temp}/{group}"])
     }
     check(["/bin/rm","-rf",temp])

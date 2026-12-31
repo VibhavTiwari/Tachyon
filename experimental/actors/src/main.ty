@@ -1,5 +1,8 @@
 module main
 from batches import run_batch
+from supervision import supervision_check
+from tracing import trace_check
+from tracing import trace_bench
 from journal import recovery_check
 from sync import replication_check
 from messages import new_counter
@@ -28,6 +31,8 @@ from actors import pending
 from behavior import counter
 from behavior import peak
 
+type Watch { parent: Int, policy: Int, budget: Int, generation: Int, initial: Int }
+type Restart { nodes: List[Watch], owner: Int, restarted: Int, dropped: Int }
 type CounterRef { id: Int }
 type PeakRef { id: Int }
 enum CounterMessage { Add(Int), AddBatch(List[Int]), SwitchTo(Int), Revert }
@@ -56,6 +61,33 @@ fn demo() -> Result[Int, String] {
         let action = event()
         print(f"{action}   v{active}   total {current}   peak {best}")
     }
+    Ok(0)
+}
+
+// Touch every slot, then check every actor before admitting a message.
+// No list of handles is retained. Slot reuse must revoke the old handle.
+fn idle_million() -> Result[Int, String] {
+    let size = 1000000
+    let allocated = start(size, 1)?
+    if allocated >= 1024 * size { return Err("Idle actor workspace exceeds the memory target.") }
+    for i in 1 to size {
+        if spawn(counter(), i, 0)? != i { return Err("Missing actor.") }
+    }
+    for i in 1 to size {
+        if pending(i)? != 0 or state(i)? != i { return Err("Idle state changed.") }
+    }
+    if tick() != 0 { return Err("An idle actor took a turn.") }
+    for i in [1, 500000, size] {
+        if not try_post(i, 17) or try_post(i, 9) { return Err("Unbounded inbox.") }
+        if tick() != i or state(i)? != i + 17 or tick() != 0 { return Err("Bad delivery.") }
+        if stop(i)? != 0 { return Err("Retained an unprocessed message.") }
+        let next = spawn(counter(), 0, 0)?
+        if next != i + size or try_post(i, 99) or state(next)? != 0 { return Err("Reused a stale handle.") }
+    }
+    for i in [2, 499999, 500001, 999999] {
+        if state(i)? != i or pending(i)? != 0 { return Err("A sibling was modified.") }
+    }
+    print(f"{size} idle actors, {allocated} workspace bytes, bounded admission and slot reuse checked.")
     Ok(0)
 }
 
@@ -198,10 +230,20 @@ fn run() -> Result[Int, String] {
             if option == "parallel" { return batch_scale(4) }
             if option == "compact" { return compact_scale(4099) }
             if option == "billion" { return compact_scale(1000000000) }
+            if option == "trace" {
+                if not workers_supported() { return Err("Worker support is required.") }
+                let child = worker_fork(0)
+                if child == 0 { quit(value(supervision_check())) }
+                if child < 0 or worker_join(0) != 0 { return Err("Supervision or upgrade checks failed.") }
+                print("Nested supervision and 24576 upgrade turns verified.")
+                return trace_check()
+            }
+            if option == "trace-bench" { return trace_bench() }
+            if option == "idle" { return idle_million() }
             if option == "million" { return scale(1000000) }
             if option == "stream" { return stream() }
             if option == "fanin" { return fan_in(1000000) }
-            Err("Run with no arguments or choose 'million', 'stream', 'fanin', 'serial', 'parallel', 'compact', 'billion' 'recover NEW_DIRECTORY' or 'replicate NEW_DIRECTORY'.")
+            Err("Run with no arguments or choose 'trace', 'trace-bench', 'idle', 'million', 'stream', 'fanin', 'serial', 'parallel', 'compact', 'billion' 'recover NEW_DIRECTORY' or 'replicate NEW_DIRECTORY'.")
         }
         Err(reason) => demo()
     }

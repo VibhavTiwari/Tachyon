@@ -1,8 +1,13 @@
 module main
 from table import start_stream
+from table import start_join
 from table import group_by
+from table import plan_query
+from table import execute_plan
 from model import fit
 from model import infer
+type Plan { json: Bool, op: Int, column: String, minimum: Int, path: String }
+type Lookup { keys: Map[Int, Int], groups: List[Int] }
 type Dual { value: Float64, tangent: Float64 }
 type Point { x: Int, y: Int, target: Int }
 
@@ -22,10 +27,25 @@ fn integer(token: String, limit) -> Result[Int, String] {
 
 fn execute() -> Result[Int, String] {
     let op = arg(0)?
-    start_stream()
     if op == "group" or op == "group-json" {
+        start_join()
         return group_by(arg(1)?, op == "group-json")
     }
+    if op == "query" or op == "explain" {
+        let layout = arg(4)?
+        let lookup = if layout == "joined" { arg(5)? } else { "" }
+        let count = if layout == "joined" { 6 } else { 5 }
+        match arg(count) {
+            Ok(_) => { return Err("Too many query arguments.") }
+            Err(problem) => { if problem != "argument" { return Err(problem) } }
+        }
+        let plan = plan_query(arg(1)?, arg(2)?, integer(arg(3)?,1000000000)?, layout, lookup)?
+        if op == "query" {
+            if layout == "joined" { start_join() } else { start_stream() }
+        }
+        return execute_plan(plan, op == "explain")
+    }
+    start_stream()
     if op == "train" {
         let seed = integer(arg(1)?, 65535)?
         if seed < 0 { return Err("Use a seed from 0 through 65535.") }
@@ -34,7 +54,7 @@ fn execute() -> Result[Int, String] {
     if op == "predict" {
         return infer(integer(arg(1)?, 10)?, integer(arg(2)?, 10)?)
     }
-    Err("Choose train, predict, group or group-json.")
+    Err("Choose query, explain, train, predict, group or group-json.")
 }
 
 fn main() {

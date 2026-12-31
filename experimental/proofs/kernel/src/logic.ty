@@ -216,3 +216,23 @@ test "reject unsound proof rules and hidden assumptions" {
     assert replay(">AA", ["assume A", "hyp A", "intro", "intro"]) != 0
     assert replay("A", ["assume A", "hyp A", "intro", "absurd A"]) != 0
 }
+
+test "no forward references, circular definitions, stale hypotheses or extra conclusions" {
+    let valid = ["assume A", "hyp A", "intro"]
+    assert replay(">AA",valid) == 0
+    for attempt in [["hyp >AA"],["use 1"],["let A A"],["assume >AA","hyp >AA"],
+        ["assume A","hyp A","intro","hyp A","apply"],
+        ["assume A","hyp A","intro","assume B","intro"],["hyp >AA","hyp A","apply"]] {
+        assert replay(">AA",attempt) != 0
+    }
+    let equation = ["assume =xy","hyp =xy","refl +xn","rewrite t =+xn+tn","intro"]
+    assert replay(">=xy=+xn+yn",equation) == 0
+    for i in 0 until equation.len() {
+        assert replay(">=xy=+xn+yn",equation.update(i,"hyp Z")) != 0
+    }
+    assert replay(">=xy=+xn+yn",equation.update(3,"rewrite t =+xn+nt")) != 0
+    assert replay(">=xy=+xn+yn",equation.update(3,"specialize x y")) != 0
+    var too_many = valid
+    for i in 0 until 510 { too_many = too_many.push("intro") }
+    assert replay(">AA",too_many) == -1
+}

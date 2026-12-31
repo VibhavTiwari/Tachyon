@@ -1,0 +1,55 @@
+// Exercise the actual actor module at compile time. Only the successful
+// copy-by-value control can run. Rejected fixtures must publish no image.
+fn check() -> Result[Int, String] {
+    let dir = arg(0)?
+    if textbyte(dir, 0) != 47 or not make_directory(dir) or not make_directory(f"{dir}/src") {
+        return Err("Supply a fresh absolute directory.")
+    }
+    let root = "experimental/actors/src"
+    if run_process(["/bin/cp",f"{root}/actors.ty",f"{root}/behavior.ty",f"{dir}/src"]) != 0 {
+        return Err("Cannot stage the actor modules.")
+    }
+    write_file(f"{dir}/Tachyon.toml","entry = \"main\"\n")?
+    let file = f"{dir}/src/main.ty"
+    let imports = "module main\nfrom actors import start\nfrom actors import spawn\nfrom actors import post\nfrom actors import post_many\nfrom actors import tick\nfrom actors import state\n"
+    let begin = "fn run() -> Result[Int,String] {\n    start(1,2)?\n    let id = spawn(1,0,0)?\n    var values = [4,7]\n    "
+    let end = "\n    Ok(0)\n}\nfn main() { match run() { Ok(n) => quit(n), Err(_) => quit(2) } }\n"
+    let positive = "post_many(id,values)?\n    values = values.update(0,99)\n    if tick()!=id or tick()!=id or state(id)?!=11 or values.first()!=99 { return Err(\"Incorrect copy.\") }"
+    let negative = ["post(id,values)?", "let r = borrow(values)\n    post(id,r)?",
+        "let w = exclusive(values)\n    post(id,w)?", "let w = exclusive(values)\n    post_many(id,[w])?"]
+    for mode in ["--dev","--production"] {
+        // The service inherits a four-byte frame from its standard input.
+        // Extra bytes must be ignored and a truncated frame must fail.
+        let frame = f"{dir}/frame-{mode}"
+        let output_path = f"{dir}/count-{mode}"
+        let service = ["./bin/tachyon", "run", "experimental/services", mode, "--", "frame"]
+        write_scratch(frame, "a\nb\nextra")?
+        if run_files(service,frame,output_path,"") != 0 { return Err("Frame rejected.") }
+        let lines = open_file(output_path)?
+        if read_line(lines)? != "2" { return Err("Frame read crossed its boundary.") }
+        write_scratch(frame, "a\n")?
+        if run_files(service,frame,"-","-") != 1 { return Err("Short frame accepted.") }
+        let common = concat(imports,begin)
+        write_scratch(file,concat(common,concat(positive,end)))?
+        if run_files(["./bin/tachyon","run",dir,mode,"--stdio-only"],"-","-","") != 0 {
+            return Err("Queued integers did not survive a change to the caller's list.")
+        }
+        for i in 0 until negative.len() {
+            let output = f"{dir}/image-{mode}-{i}"
+            write_scratch(file,concat(common,concat(negative.at(i),end)))?
+            let cmd = ["./bin/tachyon",dir,mode,"--stdio-only","-o",output]
+            if run_files(cmd,"-","-",f"{dir}/log-{mode}-{i}") != 1 or path_kind(output) != 0 {
+                return Err(f"Invalid queue input {i} accepted in {mode}.")
+            }
+        }
+    }
+    print("Actor copies kept their values. Posting a list or shared or exclusive reference failed.")
+    Ok(0)
+}
+
+fn main() {
+    match check() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

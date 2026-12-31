@@ -419,7 +419,7 @@ type Place { unit: String, row: Int, column: Int, size: Int }
 type Token { text: String, offset: Int, column: Int }
 type Definition { signature: String, place: Place, exported: Bool }
 type Reference { id: String, place: Place, editable: Bool }
-type Use { key: String, local: String, place: Place }
+type Use { key: String, local: String, place: Place, field: Bool }
 type Index {
     names: Map[String, Definition],
     visible: Map[String, String],
@@ -593,7 +593,11 @@ fn scan(sources: Map[String, String]) -> Index {
                     }
                 }
                 let local = if scope == "" or token(items, i + 1) == "(" { "" } else { f"{scope}:{name}" }
-                uses = uses.push(Use(key: f"{unit}.{name}", local: local, place: place(unit, row, item)))
+                // A field projection and a named argument are not calls.
+                // A dot followed by a call still denotes a function.
+                let field = token(items,i+1) == ":" or
+                    (token(items,i-1) == "." and token(items,i+1) != "(" and token(items,i+1) != "[")
+                uses = uses.push(Use(key: f"{unit}.{name}", local: local, place: place(unit, row, item), field: field))
             }
             if depth <= 0 { scope = ""; depth = 0 }
         }
@@ -601,6 +605,7 @@ fn scan(sources: Map[String, String]) -> Index {
     for item in uses {
         let id = locals.get_or(item.local, visible.get_or(item.key, ""))
         if not names.contains(id) { continue }
+        if item.field and not locals.contains(item.local) { continue }
         let def = names.at(id)
         if def.place.unit != item.place.unit and not def.exported { continue }
         refs = refs.push(Reference(id: id, place: item.place, editable: not aliases.contains(item.key) or def.place.unit == item.place.unit))
@@ -639,10 +644,11 @@ fn contains_name(text: String, name: String) -> Bool {
 }
 
 fn rename(index: Index, hit: Reference, src: String, name: String) -> Result[String, String] {
-    let reserved = "main fn pub module from import as var let if else return for in test while true false match and or not break continue"
+    let reserved = "main fn pub module from import as var let if else return for in test while true false match and or not break continue enum type const read move borrow to until step permissions scoped assert"
     if not identifier(name) or contains_name(reserved, name) { return Err("Choose a fresh identifier.") }
     if not hit.editable { return Err("Rename the imported function at its definition.") }
     if starts(hit.id, textlen(hit.id) - 5, ".main") { return Err("Keep the project entry named main.") }
+    let original = index.names.at(hit.id).place
     var changes: List[String] = []
     for unit in ordered(index.sources.keys()) {
         var edits: List[String] = []
@@ -654,6 +660,19 @@ fn rename(index: Index, hit: Reference, src: String, name: String) -> Result[Str
         if edits.len() == 0 { continue }
         if index.visible.contains(f"{unit}.{name}") or contains_name(index.sources.at(unit), name) {
             return Err("This name is already in use.")
+        }
+        // The index deliberately skips string literals. A formatted
+        // expression may hide a call, so refuse a partial edit.
+        let lines = index.sources.at(original.unit).split("\n")
+        let spelling = tokens(lines.at(original.row))
+        for item in spelling {
+            if item.column == original.column {
+                for line in index.sources.at(unit).split("\n") {
+                    if line.split("f\"").len() > 1 and contains_name(line,item.text) {
+                        return Err("Review formatted text before renaming this symbol.")
+                    }
+                }
+            }
         }
         let path = quote(uri(src, unit))
         let items = edits.join(",")
@@ -826,4 +845,34 @@ fn main() {
     else if action == "diagnostics" { diagnostics(argument(1), argument(2)) }
     else { fatal("Unknown editor action.") }
     quit(0)
+}
+
+test "project rename keeps field names, aliases and independent functions" {
+    let sources: Map[String,String] = {
+        "prices": "module prices\npub fn cost(x) { x }",
+        "cart": "from prices import cost\nfn due(box) { cost(box.cost) + 1.cost() } // cost",
+        "other": "module other\nfn cost(x) { x + 1 }\nfn total() { cost(2) }",
+        "sale": "from prices import cost as price\nfn offer() { price(2) }"
+    }
+    let index = scan(sources)
+    let hit = Reference(id:"prices.cost",place:index.names.at("prices.cost").place,editable:true)
+    match rename(index,hit,"/src","amount") {
+        Ok(edits) => {
+            assert edits.split("newText").len() == 6
+            assert edits.split("/other.ty").len() == 1
+            assert edits.split("/sale.ty").len() == 2
+        }
+        Err(_) => { assert false }
+    }
+    for invalid in ["price","const","enum","due"] {
+        match rename(index,hit,"/src",invalid) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+    let changed = sources.put("cart","from prices import cost\nfn due() { f\"{cost(3)}\" }")
+    match rename(scan(changed),hit,"/src","amount") {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
 }

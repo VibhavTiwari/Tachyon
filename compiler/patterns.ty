@@ -142,6 +142,35 @@ fn matcharm(id, t, slot, hint) {
     }
 }
 
+// Called only on an incomplete match. Use the actual discriminants so
+// the hint is independent of the order in which cases were written.
+fn missing_case(t,arms) {
+    let k = kind(t)
+    if k == 32 {
+        var part = mem(t+1)
+        while part != 0 {
+            var arm = arms
+            while arm != 0 and mem(mem(arm)+1) != mem(part+4) { arm = mem(arm+2) }
+            if arm == 0 { namederror(mem(part+1),"is missing from this match. Add that case before '}'.") }
+            part = mem(part+5)
+        }
+    }
+    let first = mem(mem(arms)+1) == 0
+    if t == 2 {
+        if first { fail("This match is missing true. Add a 'true => ...' case.") }
+        fail("This match is missing false. Add a 'false => ...' case.")
+    }
+    if k == 28 {
+        if first { fail("You handled None. Add 'Some(value) => ...' for a present value.") }
+        fail("You handled Some. Add 'None => ...' for a missing value.")
+    }
+    if k == 29 {
+        if first { fail("You handled Ok. Add 'Err(reason) => ...' for a failure.") }
+        fail("You handled Err. Add 'Ok(value) => ...' for a success.")
+    }
+    fail("Handle the remaining cases or add a final '_ => ...' case.")
+}
+
 // Parse arms in order and link them backwards for lowering. Each entry
 // contains the key (zero for a wildcard), branch body and previous entry.
 fn matchvalue(hint) -> Int {
@@ -205,7 +234,7 @@ fn matchvalue(hint) -> Int {
         var required = -1
         if t == 2 or k == 28 or k == 29 { required = 2 }
         if k == 32 { required = mem(t + 2) }
-        if count != required { fail("Handle the remaining cases or add a final '_ => ...' case.") }
+        if count != required { missing_case(t,arms) }
     }
     expect(125)
 

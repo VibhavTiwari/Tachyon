@@ -88,12 +88,29 @@ pub fn save(path: String, journal: Journal) -> Result[Int, String] {
 // Save first. The caller can acknowledge and publish the returned state
 // only after write_file has synced the new file and replaced the old one.
 pub fn accept_saved(path: String, journal: Journal, packet: Packet) -> Result[Journal, String] {
-    let candidate = admit(journal, packet)?
-    save(path, candidate)?
-    Ok(candidate)
+    accept_many_saved(path, journal, [packet])
+}
+
+// A single writer may hold several snapshots. Check the complete ordered
+// queue as well as the commit number before replacing any accepted work.
+// This check is not a lock. Writers must never race one another.
+fn require_current(path: String, expected: Journal) -> Result[Int, String] {
+    let rows = read_rows(path)?
+    if rows.join("\n") != lines(expected)?.join("\n") { return Err("Stale journal. Reload before publishing.") }
+    Ok(0)
+}
+
+pub fn accept_many_saved(path: String, journal: Journal, packets: List[Packet]) -> Result[Journal, String] {
+    if packets.len() == 0 or packets.len() > journal.capacity { return Err("Batch outside the inbox window.") }
+    require_current(path, journal)?
+    var next = journal
+    for packet in packets { next = admit(next, packet)? }
+    save(path, next)?
+    Ok(next)
 }
 
 pub fn step_saved(path: String, journal: Journal) -> Result[Journal, String] {
+    require_current(path, journal)?
     let candidate = advance(journal)?
     save(path, candidate)?
     Ok(candidate)
@@ -138,13 +155,17 @@ fn decode(rows: List[String]) -> Result[Journal, String] {
 pub fn read_replica_file(path: String) -> Result[Journal, String] {
     if workspace_size() == 0 { workspace(512) }
     if workspace_size() < 4096 { return Err("A replica needs 4096 private bytes.") }
+    decode(read_bounded(path, 4096)?)
+}
+
+fn read_bounded(path: String, chunk: Int) -> Result[List[String], String] {
     if path_kind(path) != 1 { return Err("Use regular files in a private replica directory.") }
     let source = open_file(path)?
     let alphabet = "             -  0123456789       ABCDEFGHIJKLMNOPQRSTUVWXYZ      abcdefghijklmnopqrstuvwxyz"
     var rows: List[String] = []
     var parts: List[String] = []
     while true {
-        let n = read_block(source, 0, 4096)
+        let n = read_block(source, 0, chunk)
         if n < 0 { return Err("Unable to read replica.") }
         if n == 0 { break }
         for i in 0 until n {
@@ -162,25 +183,23 @@ pub fn read_replica_file(path: String) -> Result[Journal, String] {
         }
     }
     if parts.len() != 0 { return Err("Missing final newline.") }
-    decode(rows)
+    Ok(rows)
+}
+
+// read_block uses a workspace. Return the borrowed prefix intact, even on
+// malformed input. A dedicated journal process reserves 4 KiB on first use.
+fn read_rows(path: String) -> Result[List[String], String] {
+    if workspace_size() == 0 { workspace(512) }
+    let words = if workspace_size() < 4096 { workspace_size() / 8 } else { 512 }
+    var original: List[Int] = []
+    for i in 0 until words { original = original.push(mem(i)) }
+    let result = read_bounded(path, words * 8)
+    for i in 0 until words { poke(i, original.at(i)) }
+    result
 }
 
 pub fn restore(path: String) -> Result[Journal, String] {
-    let file = open_file(path)?
-    var data: List[String] = []
-    while true {
-        match read_line(file) {
-            Ok(line) => {
-                if data.len() >= 772 or textlen(line) > 160 { return Err("Oversize journal.") }
-                data = data.push(line)
-            }
-            Err(problem) => {
-                if problem != "eof" { return Err(problem) }
-                break
-            }
-        }
-    }
-    decode(data)
+    decode(read_rows(path)?)
 }
 
 fn rejected(result: Result[Journal, String]) -> Bool {
@@ -255,12 +274,23 @@ pub fn recovery_check(directory: String) -> Result[Int, String] {
         Ok(_) => { return Err("Use an empty test directory.") }
         Err(problem) => { if problem != "open" { return Err(problem) } }
     }
-    var journal = start_stream(7, 0, 256)?
-    for seq in 1 to 256 {
-        let packet = Packet(channel: 7, seq: seq, message: Add(seq))
-        journal = admit(journal, packet)?
-    }
-    save(path, journal)?
+    let empty = start_stream(7, 0, 256)?
+    write_file(path, lines(empty)?.join("\n"))?
+    if not rejected(restore(path)) { return Err("Unterminated journal accepted.") }
+    var long = "1234567890"
+    for i in 1 to 12 { long = concat(long, long) }
+    write_file(path, long)?
+    if not rejected(restore(path)) { return Err("Oversize line accepted.") }
+    save(path, empty)?
+    var packets: List[Packet] = []
+    for seq in 1 to 256 { packets = packets.push(Packet(channel: 7, seq: seq, message: Add(seq))) }
+    let conflict = Packet(channel: 7, seq: 1, message: Add(99))
+    if not rejected(accept_many_saved(path, empty, [packets.first(), conflict])) { return Err("Conflicting batch.") }
+    if not rejected(accept_many_saved(path, empty, packets.push(packets.last()))) { return Err("Oversize batch.") }
+    let journal = accept_many_saved(path, empty, packets)?
+    if not rejected(accept_saved(path, empty, conflict)) { return Err("Stale writer replaced the inbox.") }
+    let retry = accept_saved(path, journal, packets.first())?
+    if retry.inbox.len() != 256 { return Err("Duplicate admission.") }
     let start = monotonic_us()
     if start < 0 { return Err("Clock unavailable.") }
     let worker = worker_fork(0)
@@ -283,6 +313,7 @@ pub fn recovery_check(directory: String) -> Result[Int, String] {
     let status = worker_cancel(0)
     if status != -2 { return Err("Writer did not exit by signal.") }
     if not progressed { return Err("No commit observed.") }
+    if not rejected(step_saved(path, journal)) { return Err("A stale writer rolled back a commit.") }
     let current = restore(path)?
     let through = current.live.seq
     let waiting = current.inbox.len()

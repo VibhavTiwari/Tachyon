@@ -1,0 +1,95 @@
+// Black-box query tests. All expected aggregates are fixed independently
+// of the implementation. Nothing in the temporary directory is reused.
+fn expect(cmd: List[String], input_path: String, output: String, answer: String) -> Result[Int, String] {
+    let expected = f"{output}.expected"
+    write_scratch(expected, answer)?
+    if run_files(cmd, input_path, output, "") != 0 { return Err(f"Query failed at {output}") }
+    if run_files(["/usr/bin/cmp", expected, output], "-", "", "") != 0 {
+        return Err(f"Wrong answer at {output}")
+    }
+    Ok(0)
+}
+
+fn reject(cmd: List[String], input_path: String) -> Result[Int, String] {
+    if run_files(cmd, input_path, "-", "-") != 1 { return Err(f"Expected a checked error from {cmd.join(" ")}") }
+    Ok(0)
+}
+
+fn run() -> Result[Int, String] {
+    let root = arg(0)?
+    if textbyte(root, 0) != 47 or not make_directory(root) { return Err("Choose a fresh absolute test directory.") }
+    let table = f"{root}/groups"
+    let bad = f"{root}/invalid"
+    let csv = f"{root}/rows"
+    let json = f"{root}/json"
+    let inverted = f"{root}/inverted"
+    write_scratch(table, "key,group\r\n3,7\r\n2,42\r\n1,42\r\n4,\r\n5,9999")?
+    write_scratch(csv, "key,amount\n-2,-1000\n-1,\n,8\n1,-9\n1,4\n2,-6\n2,8\n3,-2\n3,-1\n4,81\n5,1\n6,2")?
+    write_scratch(json, "{\"amount\":12,\"key\":2}\n{\"key\":2,\"amount\":null}\n{\"key\":3,\"amount\":10}")?
+    // A descending pair is invalid even when the second amount would
+    // have been discarded by the filter. Cross the 128-row boundary.
+    var rows = ["key,amount"]
+    for i in 0 until 128 { rows = rows.push("5,1") }
+    rows = rows.push("3,")
+    write_scratch(inverted, rows.join("\n"))?
+    let large = f"{root}/spans-batches"
+    rows = ["key,amount"]
+    for i in 0 until 513 { rows = rows.push("1,4") }
+    rows = rows.push("1000000000,-9")
+    write_scratch(large, rows.join("\n"))?
+    // Leading zeros deliberately push the lookup beyond one read block.
+    // Test both ends of the resulting compact group index.
+    let full = f"{root}/full"
+    let extra = f"{root}/extra"
+    let edges = f"{root}/edges"
+    var groups = ["key,group"]
+    for i in 0 until 4096 {
+        let g = 10000 - i
+        groups = groups.push(f"0000000000000000{i},{g}")
+    }
+    write_scratch(full, groups.join("\n"))?
+    write_scratch(extra, groups.push("4096,0").join("\n"))?
+    write_scratch(edges, "key,amount\n4095,10\n0,12\n4095,1\n4096,91\n")?
+    let ops = ["sum", "count", "min", "max"]
+    let columns = ["total", "count", "min", "max"]
+    let joins = ["42,-3\n7,-3\n9999,1\n", "42,4\n7,2\n9999,1\n",
+        "42,-9\n7,-2\n9999,1\n", "42,8\n7,-1\n9999,1\n"]
+    let direct = ["1,-5\n2,2\n3,-3\n4,81\n5,1\n6,2\n", "1,2\n2,2\n3,2\n4,1\n5,1\n6,1\n",
+        "1,-9\n2,-6\n3,-2\n4,81\n5,1\n6,2\n", "1,4\n2,8\n3,-1\n4,81\n5,1\n6,2\n"]
+    for mode in ["--dev","--production"] {
+        let app = f"{root}/app{mode}"
+        if run_process(["./bin/tachyon","experimental/data",mode,"-o",app]) != 0 { return Err("Query build failed.") }
+        expect([app, "query", "csv", "sum", "1", "joined", full], edges, f"{app}-full", "group,total\n5905,11\n10000,12\n")?
+        reject([app, "query", "csv", "sum", "1", "joined", extra], edges)?
+        for i in 0 until ops.len() {
+            let request = [app, "query", "csv", ops.at(i), "-9"]
+            let name = columns.at(i)
+            expect(request.push("joined").push(table), csv, f"{app}-join{i}", concat(f"group,{name}\n", joins.at(i)))?
+            expect(request.push("ordered"), csv, f"{app}-ordered{i}", concat(f"key,{name}\n", direct.at(i)))?
+        }
+        expect([app, "query", "json", "sum", "11", "joined", table], json, f"{app}-json", "group,total\n42,12\n")?
+        expect([app, "query", "json", "max", "0", "ordered"], json, f"{app}-json-max", "key,max\n2,12\n3,10\n")?
+        expect([app, "query", "csv", "sum", "1", "ordered"], large, f"{app}-large", "key,total\n1,2052\n")?
+        expect([app, "explain", "csv", "count", "2", "joined", bad], "-", f"{app}-plan",
+            "scan csv, 128 rows per batch\ndrop nulls and amounts below 2\njoin up to 4096 lookup rows by key\nreduce count by group, up to 4096 active groups\n")?
+        reject([app, "query", "csv", "sum", "0", "ordered"], inverted)?
+        reject([app, "query", "csv", "sum", "1", "ordered", table], csv)?
+        reject([app, "query", "csv", "sum", "1000000001", "ordered"], csv)?
+        reject([app, "query", "csv", "sum", "1", "joined"], csv)?
+        reject([app, "query", "csv", "bogus", "1", "ordered"], csv)?
+        for text in ["key,group\n-1,1", "key,group\n1,2\n1,2", "key,group\n1,2,3",
+            "key,group\n1000000001,1", "key,group\n1,-1", "key,group\n1,000000000000000000000000000000000000000000000000000000000000000"] {
+            write_scratch(bad, text)?
+            reject([app, "query", "csv", "sum", "1", "joined", bad], csv)?
+        }
+    }
+    print("Ordered and joined query plans passed all four reductions, batch boundaries and invalid-input checks.")
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

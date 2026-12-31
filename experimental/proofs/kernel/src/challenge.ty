@@ -1,0 +1,130 @@
+module challenge
+from search import search
+from search import checked
+from paper import snapshot
+
+// Published extension to the original 30-goal suite. Keep this list fixed
+// for comparisons. Neither candidate files nor the prover can supply goals.
+fn extension() -> List[String] {
+    [
+        "A and B -> A", "A and (B and C) -> C and A",
+        "(A -> B) and A -> B", "A or B -> (A or B) or C",
+        "(A -> B) -> (B -> C) -> (C -> D) -> A -> D",
+        "(A -> false) -> A -> C and D", "A -> A and A",
+        "(A and B) and (C and D) -> D and (C and (B and A))",
+        "A or B -> A or (B or C)", "A and B -> C or (A and B)",
+        "x = y -> y = x", "x = y -> y = z -> x = z",
+        "x = y -> y = z -> succ(z) = succ(x)",
+        "x = y and z = y -> succ(succ(x)) = succ(succ(z))",
+        "a = b and b = c -> d = c -> d = a",
+        "n + 0 = 0 + n", "succ(x) + y = succ(x + y)",
+        "x + y = y + x", "x * (y + z) = x * y + x * z",
+        "x * y + x * z = x * (y + z)", "0 * (x + y) = 0",
+        "0 + (x * y) = x * y", "x = 0 -> (a + x) + c = a + (x + c)",
+        "a * b + (c + d) = (a * b + c) + d",
+        "p + q + r = p + (q + r)", "succ(succ(x + 0)) = succ(succ(x))",
+        "a + succ(b) = succ(a + b)", "a * succ(b) = a * b + a",
+        "p * q + succ(z) = succ(z) + p * q", "succ(x) * (a * b + z) = succ(x) * (a * b) + succ(x) * z"
+    ]
+}
+
+fn solved(goal: String) -> Bool {
+    match search(goal) {
+        Ok(_) => true
+        Err(_) => false
+    }
+}
+
+pub fn challenge() -> Result[String,String] {
+    let goals = extension()
+    if goals.len() != 30 { return Err("Expected 30 benchmark goals.") }
+    var passed = 0
+    var pending: List[String] = []
+    for goal in goals {
+        match search(goal) {
+            Ok(proof) => {
+                if not checked(goal,proof.split("\n")) { return Err("An emitted proof failed replay.") }
+                passed = passed+1
+            }
+            Err(message) => { pending = pending.push(f"{goal} [{message}]") }
+        }
+    }
+    let controls = ["A -> B", "false", "A or B -> A", "x = y -> x = z",
+        "x = y -> z = x -> z = 0", "a = b -> succ(a) = b", "x + y = x * y",
+        "x * (y + z) = x * y + y * z"]
+    for bad in controls { if solved(bad) { return Err(f"Negative control was accepted: {bad}") } }
+    let summary = f"{passed}/{goals.len()} solved and replayed. {controls.len()} negative controls rejected."
+    if pending.len() == 0 { return Ok(summary) }
+    let result = f"{summary} Unresolved goals: {pending.join(", ")}"
+    if 100*passed <= 95*goals.len() { return Err(result) }
+    Ok(result)
+}
+
+// Recorded external suggestions are untrusted proof steps. There is no
+// operation for loading functions, giving commands or adding proof rules.
+fn claims() -> List[String] {
+    [
+        "P -> P", "A and B -> B and A", "A or B -> B or A", "(P -> Q) -> P -> Q",
+        "P and (P -> Q) -> Q", "false -> X", "n + 0 = n", "0 + n = n",
+        "x = y -> y = x", "x = y -> y = z -> x = z",
+        "x = y -> x + n = y + n", "x = y -> z * x = z * y"
+    ]
+}
+
+fn rejected_controls() -> Bool {
+    not checked("A",["hyp A"]) and not checked("A",["assume A","hyp A"]) and
+        not checked("A",["theorem A"]) and not checked("A",["axiom A"]) and
+        not checked("x = y -> y = z",["assume x = y","hyp x = y","symm","intro"])
+}
+
+fn replay_batch(goals: List[String], scripts: List[List[String]], proposed: Bool) -> Int {
+    var count = 0
+    for i in 0 until goals.len() {
+        let ok = if proposed { checked(goals.at(i),scripts.at(i)) } else { solved(goals.at(i)) }
+        if ok { count = count + 1 }
+    }
+    count
+}
+
+pub fn evaluate(path: String) -> Result[String,String] {
+    let goals = claims()
+    let candidates = snapshot(path,goals.len(),2048)?
+    if candidates.len() != goals.len() { return Err("Supply one proof row for every fixed claim.") }
+    var scripts: List[List[String]] = []
+    for row in candidates { scripts = scripts.push(row.split(";")) }
+    if not rejected_controls() { return Err("The checker accepted a fabricated premise.") }
+    let ordinary = replay_batch(goals,scripts,false)
+    let accepted = replay_batch(goals,scripts,true)
+    var first: List[Int] = []
+    var second: List[Int] = []
+    for trial in 0 until 9 {
+        for order in 0 until 2 {
+            let proposed = order == trial%2
+            let start = monotonic_us()
+            let n = replay_batch(goals,scripts,proposed)
+            let end = monotonic_us()
+            if start < 0 or end < start { return Err("Clock unavailable.") }
+            if proposed {
+                if n != accepted { return Err("Replay changed across trials.") }
+                second = second.push(end-start)
+            } else {
+                if n != ordinary { return Err("Tactic search changed across trials.") }
+                first = first.push(end-start)
+            }
+        }
+    }
+    let total = goals.len()
+    let t = first.sort_by(fn(x) { x }).at(4)
+    let r = second.sort_by(fn(x) { x }).at(4)
+    print(f"Ordinary search and replay {ordinary}/{total}, median {t} us per batch.")
+    print(f"Offline suggestions {accepted}/{total}, median {r} us per batch. Generation excluded.")
+    if accepted != total { return Err("At least one supplied proof failed. No unverified proof is accepted.") }
+    Ok("All submitted proofs replayed. Five fabricated or incorrect submissions rejected.")
+}
+
+test "published extension replays every proof and checks the threshold" {
+    match challenge() { Ok(_) => { assert true }, Err(problem) => { print(problem); assert false } }
+    assert rejected_controls()
+    assert not solved("x = y -> a = b -> z = a -> x = z")
+    assert not solved("0 = x -> x = y -> succ(y) = 0")
+}

@@ -1,0 +1,133 @@
+// RFC 4648 section 4, canonical padded Base64. Process one bounded block.
+// Decoded bytes remain integers, including zero and malformed UTF-8.
+const LIMIT = 65536
+
+fn digit(n: Int) -> String {
+    let table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    text_slice(table, n, n + 1)
+}
+
+fn unpack(n: Int) -> Result[Int, String] {
+    if n >= 65 and n <= 90 { return Ok(n - 65) }
+    if n >= 97 and n <= 122 { return Ok(n - 71) }
+    if n >= 48 and n <= 57 { return Ok(n + 4) }
+    if n == 43 { return Ok(62) }
+    if n == 47 { return Ok(63) }
+    Err("Expected a Base64 digit.")
+}
+
+fn base64(read data: List[Int]) -> Result[String, String] {
+    let count = data.len()
+    if count > LIMIT { return Err("Encode up to 65536 bytes.") }
+    var output: List[String] = []
+    var chunks: List[String] = []
+    var i = 0
+    while i < count {
+        let a = data.at(i)
+        let b = if i + 1 < count { data.at(i + 1) } else { 0 }
+        let c = if i + 2 < count { data.at(i + 2) } else { 0 }
+        if a < 0 or a > 255 or b < 0 or b > 255 or c < 0 or c > 255 { return Err("Expected byte values.") }
+        output = output.push(digit(a / 4))
+        output = output.push(digit(a % 4 * 16 + b / 16))
+        output = output.push(if i + 1 < count { digit(b % 16 * 4 + c / 64) } else { "=" })
+        output = output.push(if i + 2 < count { digit(c % 64) } else { "=" })
+        i = i + 3
+        // Bound the cost of copying a list of owned strings as it grows.
+        if output.len() == 256 or i >= count {
+            chunks = chunks.push(output.join(""))
+            let empty: List[String] = []
+            output = empty
+        }
+    }
+    Ok(chunks.join(""))
+}
+
+fn unbase64(text: String) -> Result[List[Int], String] {
+    let size = textlen(text)
+    if size % 4 != 0 or size > (LIMIT + 2) / 3 * 4 { return Err("Invalid Base64 length.") }
+    var data: List[Int] = []
+    var i = 0
+    while i < size {
+        let a = unpack(textbyte(text, i))?
+        let b = unpack(textbyte(text, i + 1))?
+        let third = textbyte(text, i + 2)
+        let fourth = textbyte(text, i + 3)
+        data = data.push(a * 4 + b / 16)
+        i = i + 4
+        if third == 61 {
+            if i != size or fourth != 61 or b % 16 != 0 { return Err("Noncanonical Base64 padding.") }
+            break
+        }
+        let c = unpack(third)?
+        data = data.push(b % 16 * 16 + c / 4)
+        if fourth == 61 {
+            if i != size or c % 4 != 0 { return Err("Noncanonical Base64 padding.") }
+            break
+        }
+        let d = unpack(fourth)?
+        data = data.push(c % 4 * 64 + d)
+    }
+    if data.len() > LIMIT { return Err("Decoded block exceeds 65536 bytes.") }
+    Ok(data)
+}
+
+fn verify(bytes: List[Int], expected: String) -> Result[Bool, String] {
+    let text = base64(bytes)?
+    if text != expected { return Ok(false) }
+    let actual = unbase64(text)?
+    if bytes.len() != actual.len() { return Ok(false) }
+    for i in 0 until bytes.len() { if bytes.at(i) != actual.at(i) { return Ok(false) } }
+    Ok(true)
+}
+
+fn passes(result: Result[Bool, String]) -> Bool {
+    match result { Ok(value) => value, Err(_) => false }
+}
+
+test "RFC 4648 vectors and binary bytes round-trip" {
+    let vectors = ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
+    let input = [102,111,111,98,97,114]
+    var prefix: List[Int] = []
+    for i in 0 until vectors.len() {
+        if i > 0 { prefix = prefix.push(input.at(i-1)) }
+        assert passes(verify(prefix, vectors.at(i)))
+    }
+    assert passes(verify([0,255,254,253], "AP/+/Q=="))
+    for i in 0 to 255 {
+        for n in 1 to 3 {
+            let bytes = if n == 1 { [i] } else if n == 2 { [i, 255-i] } else { [i, 255-i, i] }
+            match base64(bytes) {
+                Ok(text) => { assert passes(verify(bytes, text)) }
+                Err(_) => { assert false }
+            }
+        }
+    }
+}
+
+test "reject noncanonical Base64 and invalid byte values" {
+    for bad in ["A", "AA", "AAA", "A===", "====", "=AAA", "A=AA", "AA=A", "AA==AA==",
+        "AB==", "AAB=", "a b=", "a\nb=", "___-", "Qg==\n", "AAA!"] {
+        match unbase64(bad) { Ok(_) => { assert false }, Err(_) => { assert true } }
+    }
+    for n in [-1, 256] {
+        let invalid = [n]
+        match base64(invalid) { Ok(_) => { assert false }, Err(_) => { assert true } }
+    }
+}
+
+fn main() {
+    workspace(LIMIT / 8 + 1)
+    var total = 0
+    while total <= LIMIT {
+        let got = readin(total, LIMIT + 1 - total)
+        if got == 0 { break }
+        total = total + got
+    }
+    if total > LIMIT { quit(1) }
+    var bytes: List[Int] = []
+    for i in 0 until total { bytes = bytes.push(octet(i)) }
+    match base64(bytes) {
+        Ok(text) => { print(text); quit(0) }
+        Err(_) => quit(1)
+    }
+}

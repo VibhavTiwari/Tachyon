@@ -1,0 +1,12 @@
+assume P;hyp P;intro
+assume A and B;hyp A and B;second;hyp A and B;first;pair;intro
+assume A;hyp A;right B;intro;assume B;hyp B;left A;intro;cases
+assume P -> Q;assume P;hyp P -> Q;hyp P;apply;intro;intro
+assume P and (P -> Q);hyp P and (P -> Q);second;hyp P and (P -> Q);first;apply;intro
+assume false;hyp false;absurd X;intro
+add-zero n
+add-zero 0;assume 0 + n = n;add-succ 0, n;hyp 0 + n = n;succ;trans;intro;induct n, 0 + n = n
+assume x = y;hyp x = y;symm;intro
+assume x = y;assume y = z;hyp x = y;hyp y = z;trans;intro;intro
+assume x = y;hyp x = y;refl x + n;rewrite t, x + n = t + n;intro
+assume x = y;hyp x = y;refl z * x;rewrite t, z * x = z * t;intro

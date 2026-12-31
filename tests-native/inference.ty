@@ -163,6 +163,21 @@ fn run() -> Result[Int, String] {
     write_file(bad, "fn main() {\n    var n = 1\n    n = \"wrong\"\n    n\n}\n")?
     if run_files(["/usr/bin/env", home, "./bin/tachyon", bad, "--check"], "-", "", errors) != 1 or
         not contains_line(errors, "n = \"wrong\"")? { return Err("Expected a type error showing the assignment.") }
+    var number = 0
+    for example in [
+        ["fn main() { match true { false => 3 } }","missing true"],
+        ["fn main() { match Some(1) { Some(x) => x } }","None =>"],
+        ["enum Flag { Low,High,Off } fn main() { match Off { Off => 0, Low => 1 } }","'High' is missing"],
+        ["fn spin(n) { spin(n) } fn main() { 1 }","Add a base case"]
+    ] {
+        write_file(bad,example.first())?
+        for mode in ["--dev","--production"] {
+            number = number+1
+            let report = f"{dir}/error{number}"
+            if run_files(["./bin/tachyon",bad,mode,"-o",f"{dir}/unexpected"],"-","",report) != 1 or
+                not contains_line(report,example.last())? { return Err("Expected a precise diagnostic.") }
+        }
+    }
     print("Inferred and explicit builds matched. Parallel specializations, diagnostics and field names passed.")
     Ok(0)
 }

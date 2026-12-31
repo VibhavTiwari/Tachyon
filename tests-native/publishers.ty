@@ -1,0 +1,135 @@
+// Ephemeral signing identities live only in the private test directory.
+// No key is obtained from a developer's account or the package registry.
+fn expect(command: List[String], status: Int) -> Result[Int,String] {
+    let code = run_files(command,"-","-","-")
+    if code != status { return Err(f"Expected {status}, got {code} from {command.join(" ")}") }
+    Ok(0)
+}
+
+fn line(path: String) -> Result[String,String] {
+    let file = open_file(path)?
+    read_line(file)
+}
+
+fn key(path: String) -> Result[String,String] {
+    expect(["/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",path],0)?
+    let parts = line(f"{path}.pub")?.split(" ")
+    if parts.first() != "ssh-ed25519" or parts.len() < 2 { return Err("Expected an Ed25519 public key.") }
+    Ok(parts.at(1))
+}
+
+fn run() -> Result[Int,String] {
+    let dir = arg(0)?
+    let ty = "./bin/tachyon"
+    let lib = f"{dir}/library"
+    let registry = f"{dir}/registry"
+    let app = f"{dir}/client"
+    let secret = f"{dir}/test key"
+    let policy = f"{app}/Tachyon.publishers"
+    let lock = f"{app}/Tachyon.lock"
+    let deps = f"{app}/dependencies.txt"
+    for path in [dir,lib,f"{lib}/src",app,f"{app}/src"] {
+        if not make_directory(path) { return Err("Expected fresh test folders.") }
+    }
+    let alice = key(secret)?
+    let bob = key(f"{dir}/another")?
+    let rule = f"prices ssh-ed25519 {alice}\n"
+    write_file(f"{lib}/src/prices.ty","module prices\n/// Return the price.\n/// example price()\npub fn price() { 42 }\n")?
+    write_file(f"{app}/Tachyon.toml","entry = \"app\"\n")?
+    write_file(f"{app}/src/app.ty","module app\nfrom prices import price\npermissions scoped {}\nfn main() { price() }\n")?
+    let publish = [ty,"publish",lib,"prices","1.2.3",registry,secret]
+    let resolve = [ty,"resolve",app,registry]
+    let check = [ty,app,"--check"]
+    let wrong = f"{dir}/wrong"
+    expect(["/usr/bin/ssh-keygen","-q","-t","ecdsa","-N","","-f",wrong],0)?
+    expect([ty,"publish",lib,"prices","1.2.3",registry,wrong],1)?
+    if path_kind(f"{registry}/prices/1.2.3") != 0 { return Err("Published an unsupported signing key.") }
+    expect(publish,0)?
+    write_file(deps,"prices 1.2.3\n")?
+    expect(resolve,1)?
+    write_file(policy,f"prices ssh-ed25519 {bob}\n")?
+    expect(resolve,1)?
+    if path_kind(lock) != 0 { return Err("Published a lock before verifying a publisher.") }
+    write_file(policy,rule)?
+    expect(resolve,0)?
+    let pinned = line(lock)?
+    let fields = pinned.split(" ")
+    if fields.len() != 4 or fields.last() != alice { return Err("Missing publisher identity in the lock.") }
+    let cache = f"{app}/.tachyon-cache/prices"
+    let listing = f"{dir}/listing"
+    if run_files(["/bin/ls","-1",cache],"-",listing,"") != 0 { return Err("Cannot find the first signed entry.") }
+    let slot = line(listing)?
+    // The same signed bytes cannot be advertised under another version.
+    expect(["/bin/cp","-R",f"{registry}/prices/1.2.3",f"{registry}/prices/1.2.4"],0)?
+    write_file(deps,"prices 1.2.4\n")?
+    expect(resolve,1)?
+    if line(lock)? != pinned { return Err("Failed resolution overwrote the old lock.") }
+    // A legitimate reissue of identical files under a new version must
+    // preserve both attestations, even when the manifest hash is the same.
+    expect(["/bin/mv",f"{registry}/prices/1.2.4",f"{dir}/bad-label"],0)?
+    expect([ty,"publish",lib,"prices","1.2.4",registry,secret],0)?
+    expect(resolve,0)?
+    let updated = line(lock)?.split(" ")
+    if updated.at(1) != "1.2.4" or updated.at(2) != fields.at(2) { return Err("Signed upgrade changed the source digest.") }
+    expect(check,0)?
+    write_file(deps,"prices 1.2.3\n")?
+    expect(resolve,0)?
+    if line(lock)? != pinned { return Err("Cannot restore the original signed release.") }
+    // A signed library has its own signed dependency. The consuming
+    // project's trust policy must cover both authors independently.
+    let second = f"{dir}/second"
+    let both = concat(rule,f"bills ssh-ed25519 {bob}\n")
+    if not make_directory(second) or not make_directory(f"{second}/src") { return Err("Cannot stage bills.") }
+    write_file(f"{second}/src/bills.ty","module bills\nfrom prices import price\n/// Return the bill.\n/// example bill()\npub fn bill() { price()+1 }\n")?
+    write_file(f"{second}/dependencies.txt","prices 1.2.3\n")?
+    write_file(f"{second}/Tachyon.publishers",rule)?
+    expect([ty,"resolve",second,registry],0)?
+    expect([ty,"publish",second,"bills","1.0.0",registry,f"{dir}/another"],0)?
+    write_file(deps,"bills 1.0.0\n")?
+    write_file(policy,f"bills ssh-ed25519 {bob}\n")?
+    expect(resolve,1)?
+    if line(lock)? != pinned { return Err("Missing transitive publisher replaced the lock.") }
+    write_file(policy,both)?
+    expect(resolve,0)?
+    let first = line(lock)?.split(" ")
+    if first.first() != "bills" or first.last() != bob { return Err("Missing second publisher.") }
+    expect(["/bin/mv",registry,f"{dir}/offline"],0)?
+    write_file(f"{app}/src/app.ty","module app\nfrom bills import bill\npermissions scoped {}\nfn main() { bill() }\n")?
+    let total = f"{dir}/bill"
+    if run_files([ty,"run",app,"--production"],"-",total,"") != 0 or line(total)? != "43" {
+        return Err("Offline transitive build failed.")
+    }
+    write_file(policy,rule)?
+    expect(check,1)?
+    write_file(deps,"prices 1.2.3\n")?
+    write_file(lock,concat(pinned,"\n"))?
+    write_file(f"{app}/src/app.ty","module app\nfrom prices import price\npermissions scoped {}\nfn main() { price() }\n")?
+    for mode in ["--dev","--production"] {
+        let result = f"{dir}/out{mode}"
+        if run_files([ty,"run",app,mode],"-",result,"") != 0 or line(result)? != "42" {
+            return Err("Offline build did not use the verified snapshot.")
+        }
+    }
+    write_file(policy,concat(rule,rule))?
+    expect(check,1)?
+    write_file(policy,f"prices ssh-ed25519 {bob}\n")?
+    expect(check,1)?
+    expect(["/bin/rm",policy],0)?
+    expect(check,1)?
+    write_file(policy,rule)?
+    write_file(lock,f"prices 1.2.3 {fields.at(2)} {bob}\n")?
+    expect(check,1)?
+    write_file(lock,concat(pinned,"\n"))?
+    expect(check,0)?
+    write_file(f"{cache}/{slot}/Publisher.sig","damaged\n")?
+    expect(check,1)?
+    print("Offline publisher verification, lock rollback, replay and tamper checks passed.")
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(code) => quit(code)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

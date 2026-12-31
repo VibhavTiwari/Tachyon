@@ -30,6 +30,106 @@ fn verify(dir: String, adapter: String, index: Int, length: Int, valid: Bool) ->
     Ok(0)
 }
 
+// Independent byte fixtures for the 5-element, 2-byte session case.
+// Return the position for the next frame so payloads need no alignment.
+fn frame(pos, op, id) {
+    for i in 0 until 4 { setbyte(pos + i, textbyte("TYB2", i)) }
+    for i in 4 until 16 { setbyte(pos + i, 0) }
+    setbyte(pos + 4, 2)
+    setbyte(pos + 5, op)
+    setbyte(pos + 8, 5)
+    setbyte(pos + 12, id)
+    if op == 0 or op == 129 or op == 130 {
+        for i in 0 until 10 {
+            let v = if op == 130 { (4 - i / 2) * 2 + i % 2 } else { i }
+            setbyte(pos + 16 + i, v + id)
+        }
+        return pos + 26
+    }
+    pos + 16
+}
+
+fn invoke(dir: String, adapter: String, tag: String, n, expected, status) -> Result[Int,String] {
+    let input = f"{dir}/session"
+    let output = f"{adapter}-{tag}"
+    write_block(input, 0, n)?
+    let start = monotonic_us()
+    let code = run_files([adapter], input, output, "")
+    let stop = monotonic_us()
+    if code != status or start < 0 or stop < start { return Err(f"Unexpected session status for {tag}.") }
+    let file = open_file(output)?
+    var got = 0
+    while got < expected {
+        let len = read_block(file, 0, expected - got)
+        if len <= 0 { return Err(f"Missing session output for {tag}.") }
+        for j in 0 until len {
+            if octet(j) != octet(1048600 + got + j) { return Err(f"Changed session bytes for {tag}.") }
+        }
+        got = got + len
+    }
+    if read_block(file, 0, 1) != 0 { return Err(f"Unexpected session payload for {tag}.") }
+    Ok(stop - start)
+}
+
+fn sessions(dir: String, adapter: String, mode: String) -> Result[Int,String] {
+    var n = 0
+    var end = 1048600
+    for id in [1, 2, 255] {
+        n = frame(n, 0, id)
+        end = frame(end, 128, id)
+        for i in 0 until 512 {
+            for op in [2, 1] {
+                n = frame(n, op, id)
+                end = frame(end, op + 128, id)
+            }
+        }
+        n = frame(n, 3, id)
+        end = frame(end, 131, id)
+    }
+    let elapsed = invoke(dir, adapter, "roundtrip", n, end - 1048600, 0)?
+    print(f"{mode} TYB2, 3072 ten-byte reads across three leases in one process, elapsed_us {elapsed}")
+    // The active flag must also protect empty payloads.
+    n = 0
+    end = 1048600
+    for op in [0, 1, 2, 3] {
+        frame(n, op, 4)
+        frame(end, op + 128, 4)
+        setbyte(n + 8, 0)
+        setbyte(end + 8, 0)
+        n = n + 16
+        end = end + 16
+    }
+    invoke(dir, adapter, "empty", n, end - 1048600, 0)?
+    for bad in 0 until 14 {
+        n = frame(0, 0, 2)
+        end = frame(1048600, 128, 2)
+        if bad == 0 { n = frame(0, 1, 2); end = 1048600 }
+        if bad == 1 { n = frame(n, 1, 1) }
+        if bad == 2 { n = frame(n, 0, 3) }
+        if bad == 3 { n = frame(n, 2, 2); setbyte(30, 1); setbyte(34, 10) }
+        if bad == 4 { n = frame(n, 1, 2); setbyte(34, 4) }
+        if bad == 5 { n = n - 1; end = 1048600 }
+        // Case 6 ends the input with a live lease and no release.
+        if bad >= 7 {
+            n = frame(n, 3, 2)
+            end = frame(end, 131, 2)
+            if bad == 7 { n = frame(n, 1, 2) }
+            if bad == 8 { n = frame(n, 3, 2) }
+            if bad == 9 { n = frame(n, 0, 2) }
+            if bad == 10 { n = frame(n, 0, 1) }
+            if bad == 11 {
+                n = frame(n, 0, 3)
+                end = frame(end, 128, 3)
+                n = frame(n, 1, 2)
+            }
+            if bad == 12 { n = frame(n, 1, 3) - 1 }
+            if bad == 13 { n = frame(n, 4, 3) }
+        }
+        invoke(dir, adapter, f"invalid-{bad}", n, end - 1048600, 2)?
+    }
+    Ok(0)
+}
+
 fn run() -> Result[Int,String] {
     let dir = arg(0)?
     if not make_directory(dir) { return Err("Use a fresh directory.") }
@@ -40,6 +140,10 @@ fn run() -> Result[Int,String] {
         if run_process(["./bin/tachyon","experimental/buffers.ty","--stdio-only",mode,"-o",adapter]) != 0 {
             return Err("Cannot build the buffer adapter.")
         }
+        if run_process(["./bin/tachyon","test","experimental/buffers.ty","--stdio-only",mode]) != 0 {
+            return Err("Cleanup checks failed.")
+        }
+        sessions(dir, adapter, mode)?
         for i in 16 until 1048592 { setbyte(i,(i*7)%251) }
         for width in [1,2,4,8] {
             for op in 0 to 1 {
@@ -70,7 +174,7 @@ fn run() -> Result[Int,String] {
             index = index+1
         }
     }
-    print(f"{index} buffer round trips and rejection cases passed.")
+    print(f"{index} TYB1 buffer cases plus TYB2 lease, cleanup and rejection checks passed.")
     Ok(0)
 }
 

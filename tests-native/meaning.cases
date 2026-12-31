@@ -168,3 +168,25 @@ fn main() {
     let xs = [1]
     total(xs: xs,n: 9223372036854775807 + 1)
 }
+
+// case recursive-list-last pass 42\nyes\n
+fn repeat(n,x) { if n > 0 { repeat(n-1,x) } else { [x] } }
+fn main() { print(repeat(4,42).first()); repeat(2,"yes").first() }
+
+// case recursive-option-last pass word\n
+fn down(n) { if n > 0 { down(n-1) } else { Some("word") } }
+fn main() { match down(10) { Some(x) => x, None => "" } }
+
+// case recursive-cycle-direct reject
+fn spin(x) { spin(x) }
+fn main() { 1 }
+
+// case recursive-cycle-indirect reject
+fn left(x) { right(x) }
+fn right(x) { left(x) }
+fn main() { 1 }
+
+// case recursive-cycle-typed pass 1\n
+fn left(x) -> Bool { right(x) }
+fn right(x) { left(x) }
+fn main() { 1 }

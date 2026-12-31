@@ -1,4 +1,5 @@
 module main
+from matrix import matrix_checks
 from voice import evaluate
 from voice import detect
 from packed import packed_checks
@@ -9,6 +10,7 @@ from reverse import gradient_error
 from frame import frame_checks
 from frame import frame_service
 from frame import frame_benchmark
+from frame import timed_frames
 
 type Model { steps: Int, seed: Int, cursor: Int, weights: List[Int], velocity: List[Int] }
 type Op { kind: Int, left: Int, right: Int }
@@ -31,6 +33,7 @@ type Packed {
 fn check_all() -> Result[Int, String] {
     if not packed_checks() { return Err("Packed matrix checks failed.") }
     if not sparse_checks() { return Err("The sparse result disagrees with the exact reference.") }
+    matrix_checks(true)?
     let worst = gradient_error()?
     if worst >= 0.0000001 { return Err("A gradient disagrees with the finite difference.") }
     if not checkpoint_checks()? { return Err("The saved training state diverged from the serial run.") }
@@ -55,10 +58,12 @@ fn run() -> Result[Int, String] {
         if operation == "voices" { return evaluate() }
         return Ok(detect())
     }
+    if operation == "timed-frames" { return Ok(timed_frames()) }
     if operation == "frames" { return Ok(frame_service()) }
+    if operation == "matrix" { matrix_checks(true)?; return Ok(0) }
     if operation == "benchmark" { frame_benchmark()?; return Ok(0) }
     if operation == "check" { return check_all() }
-    Err("Choose check, train, resume, frames, benchmark, voices or detect.")
+    Err("Choose check, train, resume, frames, timed-frames, matrix, benchmark, voices or detect.")
 }
 
 fn main() {

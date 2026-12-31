@@ -452,7 +452,7 @@ fn main() { true or (1 / 0 == 0) }
 
 // case optimizer-and-call-equivalence-8 pass 7\n
 fn a(x) { if x == 0 { 0 } else { b(x - 1) } }
-fn dead() { dead() }
+fn dead() -> Int { dead() }
 fn main() { let unused = if 1 > 2 { dead() } else { a(2) } 7 }
 fn b(x) { a(x) }
 
