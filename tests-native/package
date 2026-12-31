@@ -34,7 +34,7 @@ fi
     cd installation/tachyon
     cmp MANIFEST.sha256 "$work/dist/MANIFEST.sha256"
     ./tools/digest -c MANIFEST.sha256
-    ./tools/bootstrap --verify
+    ./bin/tachyon bootstrap --verify
     ./tools/digest -c MANIFEST.sha256
     if [ -x "$root/build/tachyon" ]; then cmp build/tachyon "$root/build/tachyon"; fi
 )

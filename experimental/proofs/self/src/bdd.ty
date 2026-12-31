@@ -5,7 +5,7 @@ module bdd
 // The unique table uses chaining. The operation cache tolerates eviction.
 // In both tables we compare the entire key, never just its hash.
 pub fn setup() {
-    workspace(2359296)
+    workspace(2359296 + 8192)
     poke(0, 1)
     0
 }

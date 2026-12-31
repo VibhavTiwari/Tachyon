@@ -1,0 +1,213 @@
+// Cross-build a small program in both modes. Inspect foreign files as data.
+// The caller supplies a fresh directory and removes it after the test suite.
+fn command(argv: List[String]) -> Result[Int, String] {
+    if run_process(argv) != 0 { return Err(argv.join(" ")) }
+    Ok(0)
+}
+
+fn read_image(path: String) -> Result[Int, String] {
+    let source = open_file(path)?
+    let limit = workspace_size()
+    var n = 0
+    while n < limit {
+        let size = read_block(source, n, limit - n)
+        if size < 0 { return Err(f"Could not read {path}.") }
+        if size == 0 { return Ok(n) }
+        n = n + size
+    }
+    Err("This target probe is larger than the inspection workspace.")
+}
+
+fn matches(n: Int, at: Int, hex: String) -> Bool {
+    let size = textlen(hex)
+    if size % 2 != 0 or at < 0 or at + size / 2 > n { return false }
+    let digits = "0123456789abcdef"
+    for i in 0 until size / 2 {
+        let b = octet(at + i)
+        if textbyte(digits, b / 16) != textbyte(hex, 2 * i) or
+            textbyte(digits, b % 16) != textbyte(hex, 2 * i + 1) { return false }
+    }
+    true
+}
+
+fn check(n: Int, at: Int, hex: String) -> Result[Int, String] {
+    if not matches(n, at, hex) { return Err(f"Invalid header at offset {at}. Expected {hex}.") }
+    Ok(0)
+}
+
+fn word(at: Int) {
+    octet(at) + octet(at + 1) * 256 + octet(at + 2) * 65536 + octet(at + 3) * 16777216
+}
+
+fn ios(n: Int, app: String) -> Result[Int, String] {
+    check(n, 0, "cffaedfe0c0000010000000001000000")?
+    check(n, 104, "5f5f7465787400")?
+    check(n, 120, "5f5f5445585400")?
+    check(n, 184, "32000000180000000200000000000f00")?
+    check(n, 220, "06000000")?
+    if n < 232 { return Err("Missing iOS symbol table header.") }
+    let section = word(152)
+    let length = word(144)
+    let reloc = word(160)
+    let count = word(164)
+    let symbols = word(216)
+    let strings = word(224)
+    let size = word(228)
+    if section + length > reloc or reloc + count * 8 != symbols or
+        symbols + 6 * 16 > strings or strings + size > n { return Err("Invalid iOS table span.") }
+    check(n, symbols, "010000000f010000")?
+    check(n, strings, "00")?
+    let names = ["_main", "___error", "_mmap", "_munmap", "_read", "_write"]
+    var cursor = 1
+    for i in 0 until names.len() {
+        let name = names.at(i)
+        if word(symbols + i * 16) != cursor or cursor + textlen(name) >= size {
+            return Err(f"Invalid symbol offset for {name}.")
+        }
+        for j in 0 until textlen(name) {
+            if octet(strings + cursor + j) != textbyte(name, j) { return Err(f"Expected {name}.") }
+        }
+        cursor = cursor + textlen(name)
+        check(n, strings + cursor, "00")?
+        cursor = cursor + 1
+    }
+    for i in cursor until size {
+        if octet(strings + i) != 0 { return Err("Unexpected iOS string table data.") }
+    }
+    // Relocations must reference aligned BL instructions inside __text.
+    var used = 0
+    for i in 0 until count {
+        let offset = word(reloc + i * 8)
+        let index = word(reloc + i * 8 + 4) - 754974720
+        if index < 1 or index > 5 { return Err("Invalid iOS BRANCH26 relocation.") }
+        if offset % 4 != 0 or offset + 4 > length { return Err("Invalid iOS branch site.") }
+        check(n, section + offset, "00000094")?
+        used = bor(used, shl(1, index))
+    }
+    if used != 62 { return Err("Missing libSystem reference.") }
+    if run_process(["/bin/test", "-x", app]) != 1 { return Err("An object file should not be executable.") }
+    Ok(0)
+}
+
+fn inspect(target: String, app: String) -> Result[Int, String] {
+    let n = read_image(app)?
+    if target == "ios-arm64-object" { return ios(n, app) }
+    if target == "macos-arm64" {
+        check(n, 0, "cffaedfe0c0000010000000002000000")?
+        if target_id() == 0 { command(["/usr/bin/codesign", "--verify", "--strict", app])? }
+    } else if target == "windows-x86_64" {
+        check(n, 0, "4d5a")?
+        check(n, 60, "80000000")?
+        check(n, 128, "504500006486")?
+        check(n, 152, "0b02")?
+    } else {
+        check(n, 0, "7f454c46020101")?
+        check(n, 16, "0300")?
+        check(n, 24, "0010000000000000")?
+        check(n, 64, "0100000005000000")?
+        check(n, 120, "51e5746406000000")?
+        if target == "linux-x86_64" { check(n, 18, "3e00")? }
+        else if target == "linux-riscv64" {
+            check(n, 18, "f300")?
+            check(n, 48, "04000000")?
+        } else { check(n, 18, "b700")? }
+    }
+    Ok(0)
+}
+
+fn listed(path: String, target: String) -> Result[Int, String] {
+    let file = open_file(path)?
+    while true {
+        match read_line(file) {
+            Ok(line) => { if line == target { return Ok(0) } }
+            Err(problem) => {
+                if problem != "eof" { return Err(problem) }
+                break
+            }
+        }
+    }
+    Err(f"Missing target {target}.")
+}
+
+fn build(dir: String, src: String, app: String, mode: String) -> Result[Int, String] {
+    let output = f"{dir}/run{mode}"
+    if run_files(["./bin/tachyon", "run", src, mode], f"{dir}/input", output, "") != 0 {
+        return Err(f"Run failed in {mode}.")
+    }
+    command(["/usr/bin/cmp", output, f"{dir}/expected"])?
+    let again = f"{dir}/again"
+    let list = f"{dir}/list{mode}"
+    if run_files(["./bin/tachyon", "--list-targets"], "-", list, "") != 0 { return Err("Cannot list targets.") }
+    let targets = [
+        "macos-arm64", "linux-x86_64", "linux-arm64", "linux-riscv64",
+        "android-arm64", "windows-x86_64", "ios-arm64-object"
+    ]
+    for target in targets {
+        listed(list, target)?
+        command(["./bin/tachyon", src, "--target", target, mode, "-o", app])?
+        let argv = ["./bin/tachyon", src, f"--target={target}", mode, "--stats", "-o", again]
+        if run_files(argv, "-", "", f"{dir}/{target}{mode}.stats") != 0 {
+            return Err(f"Rebuild failed for {target} in {mode}.")
+        }
+        command(["/usr/bin/cmp", app, again])?
+        match inspect(target, app) {
+            Err(problem) => { return Err(f"{target} {mode}. {problem}") }
+            Ok(_) => 0
+        }
+    }
+    Ok(0)
+}
+
+fn reject(argv: List[String]) -> Result[Int, String] {
+    let status = run_files(argv, "-", "-", "-")
+    if status < 1 or status > 2 { return Err(argv.join(" ")) }
+    Ok(0)
+}
+
+// Check that runtime messages of different lengths leave string literals
+// on an eight-byte boundary, including their leading length word.
+fn aligned(n: Int) -> Bool {
+    for i in 0 until n / 8 {
+        if matches(n, i * 8, "0800000000000000414243444546470a") { return true }
+    }
+    false
+}
+
+fn run() -> Result[Int, String] {
+    let dir = arg(0)?
+    if dir == "" or textbyte(dir, 0) != 47 or not make_directory(dir) {
+        return Err("Supply a new absolute path inside a private test directory.")
+    }
+    let src = f"{dir}/source file.ty"
+    let app = f"{dir}/app"
+    let program = "fn main() {\n    let values = [input[Int](\"Number? \"), 1]\n    values.sum()\n}\n"
+    write_file(src, program)?
+    write_file(f"{dir}/original", program)?
+    write_file(f"{dir}/input", "41\n")?
+    write_file(f"{dir}/expected", "Number? 42\n")?
+    for mode in ["--dev", "--production"] { build(dir, src, app, mode)? }
+    reject(["./bin/tachyon", src, "--target", "unknown", "-o", app])?
+    command(["/usr/bin/cmp", app, f"{dir}/again"])?
+    reject(["./bin/tachyon", "run", src, "--target", "windows-x86_64"])?
+    reject(["./bin/tachyon", "run", src, "-o", app])?
+    command(["/usr/bin/cmp", app, f"{dir}/again"])?
+    reject(["./bin/tachyon", src, "-o", src])?
+    command(["/usr/bin/cmp", src, f"{dir}/original"])?
+    for target in ["linux-riscv64", "linux-x86_64", "windows-x86_64"] {
+        for body in ["7", "[1].len()", "input[Int]()"] {
+            write_file(src, f"fn main() {{ print(\"ABCDEFG\"); {body} }}\n")?
+            command(["./bin/tachyon", src, "--target", target, "--production", "-o", app])?
+            if not aligned(read_image(app)?) { return Err(f"Unaligned literal in {target} for {body}.") }
+        }
+    }
+    print("All target header, alignment, rebuild and launcher checks passed.")
+    Ok(0)
+}
+
+fn main() {
+    workspace(131072)
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

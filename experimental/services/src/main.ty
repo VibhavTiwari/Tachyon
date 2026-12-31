@@ -1,0 +1,89 @@
+module main
+from scheduler import execute
+from scheduler import plan
+from scheduler import replay
+from scheduler import run_checks
+
+// A request belongs to one actor. The manager owns the state at every
+// boundary. The worker receives a private copy of a single turn.
+type Loop { seed: Int, steps: Int }
+enum Work { Compute(Loop), CountLines(String), WaitMicros(Int) }
+type Plan { workers: Int, quantum: Int, deadline: Int, retries: Int, managers: Int, trace: Int }
+type Faults { leaves: Int, managers: Int }
+type Task {
+    value: Int, left: Int, wake: Int, attempts: Int,
+    first: Int, finished: Int, failed: Bool
+}
+type Turn {
+    actor: Int, slot: Int, ticket: Int, start: Int, end: Int,
+    status: Int, remaining: Int, value: Int, attempts: Int
+}
+type Report {
+    tasks: List[Task], trace: List[Turn], turns: Int, stolen: Int,
+    restarts: Int, escalated: Int, elapsed: Int, peak: Int
+}
+
+fn workload() -> List[Work] {
+    var jobs = [Compute(Loop(seed: 1, steps: 4000000))]
+    for i in 1 to 16 { jobs = jobs.push(Compute(Loop(seed: i, steps: 100))) }
+    jobs
+}
+
+fn measure(reverse: Bool) -> Result[Int, String] {
+    let jobs = workload()
+    for workers in [1, 2, 4] {
+        for level in [0, 512] {
+            let limit = if reverse { 512 - level } else { level }
+            let options = Plan(..plan(workers), quantum: 100000, trace: limit)
+            let report = execute(jobs, options)?
+            var delay = 0
+            for i in 1 until jobs.len() {
+                let job = report.tasks.at(i)
+                if job.failed or job.finished < 0 { return Err("Small task did not finish.") }
+                if job.first > delay { delay = job.first }
+            }
+            if report.turns != 56 or report.tasks.first().failed { return Err("Lost a turn.") }
+            if limit > 0 { replay(jobs, options, report)? }
+            let rate = 4001600 * 1000000 / report.elapsed
+            let elapsed = report.elapsed
+            let steals = report.stolen
+            let events = report.trace.len()
+            print(f"{workers} workers, {elapsed} us, {rate} steps/s, max small start {delay} us, {steals} steals, {events} events")
+        }
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int, String] {
+    match arg(0) {
+        Ok(command) => {
+            if command == "bench" or command == "bench-reverse" { return measure(command == "bench-reverse") }
+            if command == "read" {
+                let source = arg(1)?
+                let jobs = [CountLines(source), Compute(Loop(seed: 7, steps: 1000))]
+                let options = Plan(..plan(2), deadline: 250000)
+                let result = execute(jobs, options)?
+                let rows = result.tasks.first()
+                if rows.failed { return Err("Cannot read this source within the line limit.") }
+                print(rows.value)
+                return Ok(0)
+            }
+            Err("Choose bench or read PATH.")
+        }
+        Err(_) => run_checks()
+    }
+}
+
+fn main() {
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}
+
+test "work stealing, supervisor budgets, deadlines and replay" {
+    match run_checks() {
+        Ok(status) => { assert status == 0 }
+        Err(problem) => { print(problem); assert false }
+    }
+}

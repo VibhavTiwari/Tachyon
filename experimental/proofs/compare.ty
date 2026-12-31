@@ -1,0 +1,39 @@
+// Only the user-selected trusted kernel executable is run. Candidate files
+// are inert lines of proof text. Never execute a suggestion as a program.
+fn compare() -> Result[String, String] {
+    let checker = arg(0)?
+    let goal = arg(1)?
+    let file = arg(2)?
+    if run_process([checker, "ready"]) != 0 { return Err("Cannot run the selected checker.") }
+    let normal = [checker, "quiet-search", goal]
+    let suggestion = [checker, "quiet-replay", goal, file]
+    let ordinary = run_process(normal)
+    let replay = run_process(suggestion)
+    if ordinary < 0 or ordinary > 1 or replay < 0 or replay > 1 {
+        return Err("The checker did not report a valid status.")
+    }
+    var tactics: List[Int] = []
+    var samples: List[Int] = []
+    for trial in 0 until 7 {
+        for order in 0 until 2 {
+            if order == trial % 2 {
+                if ordinary == 0 { tactics = tactics.push(time_process(normal)) }
+            } else if replay == 0 { samples = samples.push(time_process(suggestion)) }
+        }
+    }
+    if tactics.contains(-1) or samples.contains(-1) { return Err("Could not reproduce the accepted proof.") }
+    if ordinary == 0 {
+        let t = tactics.sort_by(fn(x) { x }).at(3)
+        print(f"Ordinary search accepted. Median {t} CPU microseconds.")
+    } else { print("Ordinary search unresolved.") }
+    if replay != 0 { return Err("The submitted proof did not pass replay.") }
+    let median = samples.sort_by(fn(x) { x }).at(3)
+    Ok(f"Submitted proof accepted. Median {median} CPU microseconds.")
+}
+
+fn main() {
+    match compare() {
+        Ok(report) => { print(report); quit(0) }
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

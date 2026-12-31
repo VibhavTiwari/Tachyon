@@ -1,4 +1,4 @@
-# Arguments and text files
+# Arguments, files and processes
 
 Save this program as `count.ty`. It counts lines in the first file and writes the count to the second. A blank line counts. A final line without a newline counts too.
 
@@ -86,5 +86,23 @@ Use the [actor batch API](actors.md) for ordinary parallel work. These low-level
 | `shared_store(i, x)`, `shared_load(i)` | Write or read one signed integer at a zero-based index. A missing reservation or bad index traps. A store returns the value written. |
 | `worker_fork(slot)` | A free slot from 0 through 31 starts a child with a private copy of the caller's memory. Returns zero there, a positive process ID to the parent, or −1 on failure. A worker cannot fork another worker. |
 | `worker_join(slot)` | Wait for a child. A normal exit returns 0 to 255. A signal returns −2. Invalid slots and system errors return −1. |
+| `worker_poll(slot)` | Return −3 while the child is running. Otherwise collect the same status as `worker_join`. A second wait fails. |
+| `worker_cancel(slot)` | Reap an already finished child, or force the current child to stop and wait. An invalid slot or a signal configuration that may permit process ID reuse gives −1. |
+| `monotonic_us()` | Elapsed microseconds from a host-specific origin, or −1 on failure. Compare readings on one host only. |
+| `process_id()` | Get the current process ID. Never use it as proof of identity. |
 
 Give each writer a separate range. Only read results after a successful join. The runtime checks bounds but cannot prove two writers used different indices. Updates such as a load followed by an increment and a store are not atomic. A child should call `quit(0)` when done. The parent waits for outstanding workers at ordinary exit. A hung worker can block that exit. External termination of a parent can orphan workers.
+
+## Binary files and directories
+
+These calls work on the supported macOS and Linux hosts. Use a private directory if another process might change a path. Path checks and later opens are separate operations.
+
+- `make_directory(path)` requests permissions 0700. It returns false on any failure, including a name already in use. `change_directory(path)` changes the process working directory and returns a Boolean. It follows links and leaves the environment unchanged.
+- `path_kind(path)` returns 0 for a missing path, 1 for a regular file, 2 for a directory, 3 for other entries including a final symlink, and −1 for other failures.
+- `workspace(words)` reserves storage in eight-byte words. `workspace_size()` reports bytes. Both block calls use a byte offset and a byte count. Negative or out-of-range requests trap before I/O.
+- `read_block(file, start, count)` writes into that workspace. It returns the number of bytes read, zero at end of input for a positive request, or a negative value on failure. Keep reading after a short block. Alternating with `read_line(file)` preserves unread bytes.
+- `write_scratch(path, text)` writes disposable text, such as a generated test case. It still checks the path and writes, closes and renames a private temporary file. It skips the disk sync, so a crash can lose the result. Keep using `write_file` for saved work.
+- `write_block(path, start, count)` writes bytes from the workspace using the replacement rules of `write_file`. It returns a `Result[Int, String]`. Keep input and output paths distinct.
+- `run_files(command, input, output, errors)` redirects the three standard streams of a child. Each name can be `""` to inherit or `"-"` for the null device. A named input must be a regular file. A named output must be new. Setup failure can return 126 and leave an empty output file if a later redirect failed. Use distinct names in a fresh directory. Successful setup gives the same exit codes as `run_process`. A child can also exit with 126 or 127 itself.
+
+The [host tests](../tests-native/host.ty) mix text and binary reads, reject unsafe inputs, verify child cancellation and reuse a slot. Killing a process does not run its cleanup code or automatically stop its descendants.

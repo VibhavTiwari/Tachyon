@@ -170,7 +170,7 @@ fn record(template) -> Int {
             base = slot
         } else {
             if token() != 270 { fail("Name each field. Try Point(x: 2, y: 3).") }
-            let id = name()
+            let id = field_spelling(name())
             let part = literal_field(t, id)
             let p = replacements + mem(part + 4)
             if mem(p) != 0 { namederror(id, "already has a value. Keep just one.") }

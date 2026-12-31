@@ -1,0 +1,153 @@
+module frame
+from packed import pack_codes
+from packed import project
+
+// Three fixed projections, 16 -> 8 -> 8 -> 4. The two 16-byte aligned
+// activation slots are reused only after the last read of each input.
+// Packed weights occupy bytes 32..143, exclusively.
+const REQUIRED = 144
+
+fn choose(request: String, allow_cpu: Bool, budget: Int) -> Result[String, String] {
+    if budget < REQUIRED { return Err("The fixed encoder needs 144 bytes of workspace.") }
+    if request == "cpu" { return Ok("cpu") }
+    if request != "metal" and request != "nvidia" { return Err("Unknown device.") }
+    if not allow_cpu { return Err("No GPU provider. Explicitly allow CPU fallback.") }
+    Ok("cpu")
+}
+
+// Fixed test weights, not trained speech parameters.
+fn weight(i) { ((i * 113 + 73) % 257) % 16 - 8 }
+fn bias(i) { 31 * i - 48 }
+
+fn initialise() -> Bool {
+    if workspace_size() != 0 { return false }
+    if workspace(REQUIRED / 8) != REQUIRED { return false }
+    for i in 0 until 112 {
+        setbyte(32 + i, band(weight(i * 2), 15) + 16 * band(weight(i * 2 + 1), 15))
+    }
+    true
+}
+
+// The only inputs to this private kernel are the three layouts below.
+// At most 16 * 128 * 8 + 169 fits in Int32 at every step.
+fn layer(src, dst, start, width, rows) {
+    var index = start
+    for j in 0 until rows {
+        var sum = bias(j)
+        for k in 0 until width step 2 {
+            let pair = octet(index)
+            let lo = band(pair, 15)
+            let hi = shr(pair, 4)
+            let x = octet(src + k)
+            let y = octet(src + k + 1)
+            let a = if x < 128 { x } else { x - 256 }
+            let b = if y < 128 { y } else { y - 256 }
+            sum = sum + a * (if lo < 8 { lo } else { lo - 16 }) + b * (if hi < 8 { hi } else { hi - 16 })
+            index = index + 1
+        }
+        var result = 0
+        if sum > 0 {
+            result = sum / 16
+            if sum % 16 > 8 or (sum % 16 == 8 and result % 2 == 1) { result = result + 1 }
+            if result > 127 { result = 127 }
+        }
+        setbyte(dst + j, result)
+    }
+    0
+}
+
+fn encode_frame() {
+    layer(0, 16, 32, 16, 8)
+    layer(16, 0, 96, 8, 8)
+    layer(0, 16, 128, 8, 4)
+    0
+}
+
+fn reference(inputs: List[Int], offset, rows) -> Result[List[Int], String] {
+    let width = inputs.len()
+    let a = pack_codes(8, 1, width, inputs, [1.0], [0])?
+    var weights: List[Int] = []
+    var biases: List[Int] = []
+    for i in 0 until rows * width { weights = weights.push(weight(i + offset)) }
+    for j in 0 until rows { biases = biases.push(bias(j)) }
+    let b = pack_codes(4, rows, width, weights, [1.0], [0])?
+    project(a, b, biases, 3, 16, rows)
+}
+
+pub fn frame_checks() -> Result[Bool, String] {
+    if choose("cpu", false, REQUIRED)? != "cpu" or not initialise() { return Ok(false) }
+    for sample in 0 until 16 {
+        var inputs: List[Int] = []
+        for k in 0 until 16 {
+            let x = (sample * 16 + k) - 128
+            setbyte(k, band(x, 255))
+            inputs = inputs.push(x)
+        }
+        let h = reference(inputs, 0, 8)?
+        let u = reference(h, 128, 8)?
+        let v = reference(u, 192, 4)?
+        encode_frame()
+        for j in 0 until 4 {
+            if v.at(j) != octet(16 + j) { return Ok(false) }
+        }
+    }
+    Ok(workspace_size() == REQUIRED)
+}
+
+// Read exactly 16 binary bytes per frame. The caller sends results to
+// a binary stream, so a short final frame yields only a nonzero status.
+pub fn frame_service() -> Int {
+    let request = match arg(1) { Ok(name) => name, Err(problem) => { if problem != "argument" { return 1 }; "cpu" } }
+    let fallback = match arg(2) {
+        Ok(flag) => { if flag != "--allow-cpu" { return 1 }; true }
+        Err(problem) => { if problem != "argument" { return 1 }; false }
+    }
+    match arg(3) { Ok(_) => { return 1 }, Err(problem) => { if problem != "argument" { return 1 } } }
+    match choose(request, fallback, REQUIRED) { Ok(_) => 0, Err(_) => { return 1 } }
+    if not initialise() { return 1 }
+    while true {
+        var have = 0
+        while have < 16 {
+            let n = readin(have, 16 - have)
+            if n == 0 { return if have == 0 { 0 } else { 2 } }
+            have = have + n
+        }
+        encode_frame()
+        send(16, 4)
+    }
+    0
+}
+
+pub fn frame_benchmark() -> Result[Int, String] {
+    if not initialise() { return Err("The private workspace is in use.") }
+    let start = monotonic_us()
+    if start < 0 { return Err("No monotonic clock.") }
+    var peak = 0
+    var sum = 0
+    for i in 0 until 100000 {
+        for j in 0 until 16 { setbyte(j, (i + j) % 256) }
+        let before = monotonic_us()
+        encode_frame()
+        let after = monotonic_us()
+        if before < start or after < before { return Err("The clock failed during the benchmark.") }
+        if after - before > peak { peak = after - before }
+        sum = sum + octet(16) + octet(17) + octet(18) + octet(19)
+    }
+    let end = monotonic_us()
+    if end < start { return Err("The clock failed during the benchmark.") }
+    let elapsed = end - start
+    let bytes = workspace_size()
+    print(f"frames 100000, total_us {elapsed}, max_kernel_us {peak}, workspace_bytes {bytes}, score_sum {sum}")
+    Ok(sum)
+}
+
+fn refused(r: Result[String, String]) -> Bool { match r { Ok(_) => false, Err(_) => true } }
+
+test "fixed encoder matches three packed projections under a 144-byte workspace ceiling" {
+    assert refused(choose("metal", false, REQUIRED))
+    assert refused(choose("nvidia", false, REQUIRED))
+    assert refused(choose("cpu", true, REQUIRED - 1))
+    assert refused(choose("unknown", true, REQUIRED))
+    assert match choose("metal", true, REQUIRED) { Ok(name) => name == "cpu", Err(_) => false }
+    assert match frame_checks() { Ok(ok) => ok, Err(_) => false }
+}

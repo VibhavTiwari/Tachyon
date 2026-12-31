@@ -311,6 +311,44 @@ fn last_argument(index: Int) -> Bool {
     }
 }
 
+// Consume only the bytes being checked. A status is one LF-terminated
+// ASCII line of at most 4096 bytes. Only the first manifest line matters.
+fn evidence_line(path: String, manifest: Bool) -> Result[String, String] {
+    if path_kind(path) != 1 { return Err("Use a regular evidence file.") }
+    let source = open_file(path)?
+    let limit = if manifest { 128 } else { 4097 }
+    var size = 0
+    while size < limit {
+        let count = read_block(source, size, limit - size)
+        if count < 0 { return Err("Unreadable evidence.") }
+        if count == 0 { break }
+        size = size + count
+    }
+    if not manifest and size == limit { return Err("Status exceeds 4096 bytes.") }
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    let capitals = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let numbers = "0123456789"
+    var chars: List[String] = []
+    var name = true
+    for i in 0 until size {
+        let c = octet(i)
+        if c == 10 {
+            if not manifest and (i + 1 != size or name) { return Err("Expected one status line.") }
+            return Ok(chars.join(""))
+        }
+        if c >= 97 and c <= 122 { chars = chars.push(text_slice(letters, c - 97, c - 96)) }
+        else if c >= 48 and c <= 57 { chars = chars.push(text_slice(numbers, c - 48, c - 47)) }
+        else if c == 32 { name = true; chars = chars.push(" ") }
+        else if c == 47 and manifest { chars = chars.push("/") }
+        else if c == 95 and name and not manifest { chars = chars.push("_") }
+        else if c == 61 and name and not manifest { name = false; chars = chars.push("=") }
+        else if c >= 65 and c <= 90 and not name { chars = chars.push(text_slice(capitals, c - 65, c - 64)) }
+        else if c == 46 and not name { chars = chars.push(".") }
+        else { return Err("Unexpected evidence character.") }
+    }
+    Err("Missing evidence line ending.")
+}
+
 fn verify() -> Result[Bool, String] {
     let action = arg(0)?
     if action == "minute" {
@@ -324,10 +362,13 @@ fn verify() -> Result[Bool, String] {
     let revision = arg(1)?
     let path = arg(2)?
     if action == "soak" {
-        let manifest = open_file(arg(3)?)?
-        let first = read_line(manifest)?
-        let record = records(path,1)?
-        return Ok(soak(record.first(),revision,first))
+        if not last_argument(4) { return Err("Pass seconds, status and manifest.") }
+        workspace(513)
+        let record = evidence_line(path, false)?
+        let first = evidence_line(arg(3)?, true)?
+        if not soak(record, revision, first) { return Err("Incomplete or mismatched reliability evidence.") }
+        print("Completed reliability run matches the reviewed duration and compiler.")
+        return Ok(true)
     }
     if action == "release" or action == "review" or action == "pilot" or action == "signoff" {
         if not revision_ok(revision) { return Err("Use the full lowercase commit ID.") }

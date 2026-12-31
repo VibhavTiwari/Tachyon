@@ -1,0 +1,270 @@
+module search
+from logic import replay
+from logic import formula
+from logic import first_part
+from logic import last_part
+from logic import end_of
+from notation import canonical
+from notation import instruction
+
+// A tactic is an untrusted producer. All paths, including shortcuts,
+// must pass through the normal text parser and the unchanged replay rules.
+fn show(x: String) -> String {
+    let tag = textbyte(x, 0)
+    if tag == 33 { return "false" }
+    if textlen(x) == 1 { return x }
+    if tag == 126 {
+        let body = show(text_slice(x, 1, textlen(x)))
+        return f"succ({body})"
+    }
+    let op = if tag == 62 { "->" } else if tag == 38 { "and" }
+        else if tag == 124 { "or" } else { text_slice(x, 0, 1) }
+    let i = end_of(x, 1, tag == 61 or tag == 43 or tag == 42)
+    let left = show(text_slice(x, 1, i))
+    let right = show(text_slice(x, i, textlen(x)))
+    f"({left} {op} {right})"
+}
+
+fn then_do(a: List[String], b: List[String], op: String) -> List[String] {
+    if a.len() == 0 or b.len() == 0 or a.len() + b.len() >= 512 { return [] }
+    var out = a
+    for item in b { out = out.push(item) }
+    out.push(op)
+}
+
+// Apply one natural-number rule. Induction is only attempted for the
+// two left identities, and the kernel checks the side conditions.
+fn arithmetic(x: String, y: String, depth: Int) -> List[String] {
+    if x == y { return [concat("refl ", show(x))] }
+    let tag = textbyte(x, 0)
+    if tag == 126 and textbyte(y, 0) == 126 and depth > 0 {
+        let nested = arithmetic(text_slice(x, 1, textlen(x)), text_slice(y, 1, textlen(y)), depth - 1)
+        if nested.len() > 0 { return nested.push("succ") }
+    }
+    if tag != 43 and tag != 42 { return [] }
+    let i = end_of(x, 1, true)
+    let a = text_slice(x, 1, i)
+    let b = text_slice(x, i, textlen(x))
+    let op = if tag == 43 { "add" } else { "mul" }
+    let v = show(a)
+    if b == "0" and ((tag == 43 and y == a) or (tag == 42 and y == "0")) {
+        return [f"{op}-zero {v}"]
+    }
+    if textbyte(b, 0) == 126 {
+        let arg = text_slice(b, 1, textlen(b))
+        let result = if tag == 43 { f"~+{a}{arg}" } else { f"+*{a}{arg}{a}" }
+        let first = f"{op}-succ {v}, {show(arg)}"
+        if result == y { return [first] }
+        if depth > 0 and textlen(result) <= 128 {
+            return then_do([first], arithmetic(result, y, depth - 1), "trans")
+        }
+    }
+    if a == "0" and textlen(b) == 1 and b != "0" {
+        if tag == 43 and b == y {
+            let claim = f"0 + {b} = {b}"
+            return ["add-zero 0", f"assume {claim}", f"add-succ 0, {b}", f"hyp {claim}",
+                "succ", "trans", "intro", f"induct {b}, {claim}"]
+        }
+        if tag == 42 and y == "0" {
+            let claim = f"0 * {b} = 0"
+            return ["mul-zero 0", f"assume {claim}", f"mul-succ 0, {b}", f"add-zero 0 * {b}",
+                "trans", f"hyp {claim}", "trans", "intro", f"induct {b}, {claim}"]
+        }
+    }
+    []
+}
+
+// Facts are paired with complete derivations. Projecting a conjunction
+// preserves the assumptions even if its two components have the same type.
+fn close(goal: String, names: List[String]) -> List[String] {
+    var facts = names
+    var proofs: List[List[String]] = []
+    for h in names { proofs = proofs.push([concat("hyp ", show(h))]) }
+    var at = 0
+    while at < facts.len() and at < 96 {
+        let fact = facts.at(at)
+        let proof = proofs.at(at)
+        if fact == goal { return proof }
+        if fact == "!" { return proof.push(concat("absurd ", show(goal))) }
+        if textbyte(fact, 0) == 38 {
+            facts = facts.push(first_part(fact)).push(last_part(fact))
+            proofs = proofs.push(proof.push("first")).push(proof.push("second"))
+        }
+        for i in 0 until at + 1 {
+            for j in 0 until 2 {
+                let f = if j == 0 { at } else { i }
+                let x = if j == 0 { i } else { at }
+                let imp = facts.at(f)
+                if textbyte(imp, 0) == 62 and first_part(imp) == facts.at(x) {
+                    let value = last_part(imp)
+                    if not facts.contains(value) and facts.len() < 96 {
+                        let path = then_do(proofs.at(f), proofs.at(x), "apply")
+                        if path.len() > 0 {
+                            facts = facts.push(value)
+                            proofs = proofs.push(path)
+                        }
+                    }
+                }
+            }
+        }
+        at = at + 1
+    }
+    []
+}
+
+// Match ((a+b)+c) = (a+(b+c)) structurally. Prove the more general
+// statement with a fresh final variable, then substitute the actual term.
+// Keep the rewrite hole distinct from the induction variable and operands.
+fn associate(left: String, right: String, names: List[String]) -> List[String] {
+    if textbyte(left, 0) != 43 or textbyte(left, 1) != 43 { return [] }
+    let i = end_of(left, 2, true)
+    let j = end_of(left, i, true)
+    let a = text_slice(left, 2, i)
+    let b = text_slice(left, i, j)
+    let c = text_slice(left, j, textlen(left))
+    if right != f"+{a}+{b}{c}" { return [] }
+    let occupied = concat(left, names.join(""))
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    var z = ""
+    var hole = ""
+    for k in 0 until textlen(letters) {
+        let name = text_slice(letters, k, k + 1)
+        if occupied.split(name).len() == 1 {
+            if z == "" { z = name }
+            else { hole = name; break }
+        }
+    }
+    if hole == "" { return [] }
+    let x = show(a)
+    let y = show(b)
+    let xy = f"({x} + {y})"
+    let yz = f"({y} + {z})"
+    let claim = f"{xy} + {z} = {x} + {yz}"
+    return [f"add-zero {xy}", f"add-zero {y}", "symm", f"refl {xy}",
+        f"rewrite {hole}, {xy} = {x} + {hole}", "trans",
+        f"assume {claim}", f"add-succ {xy}, {z}", f"hyp {claim}", "succ", "trans",
+        f"add-succ {x}, {yz}", "symm", "trans", f"add-succ {y}, {z}", "symm",
+        f"refl {x} + succ{yz}", f"rewrite {hole}, {x} + succ{yz} = {x} + {hole}",
+        "trans", "intro", f"induct {z}, {claim}", f"specialize {z}, {show(c)}"]
+}
+
+fn solve(goal: String, names: List[String], fuel: Int) -> List[String] {
+    if fuel <= 0 { return [] }
+    let ready = close(goal, names)
+    if ready.len() > 0 { return ready }
+    if textlen(goal) == 1 { return [] }
+    let tag = textbyte(goal, 0)
+    let a = first_part(goal)
+    let b = last_part(goal)
+    if tag == 61 {
+        let assoc = associate(a, b, names)
+        if assoc.len() > 0 { return assoc }
+        let swapped = associate(b, a, names)
+        if swapped.len() > 0 { return swapped.push("symm") }
+        let forward = arithmetic(a, b, 12)
+        if forward.len() > 0 { return forward }
+        let reverse = arithmetic(b, a, 12)
+        if reverse.len() > 0 { return reverse.push("symm") }
+    } else if tag == 62 {
+        let body = solve(b, names.push(a), fuel - 1)
+        if body.len() > 0 { return then_do([concat("assume ", show(a))], body, "intro") }
+        if textbyte(a, 0) == 124 {
+            let l = solve(f">{first_part(a)}{b}", names, fuel / 3)
+            let r = solve(f">{last_part(a)}{b}", names, fuel / 3)
+            return then_do(l, r, "cases")
+        }
+    } else if tag == 38 {
+        return then_do(solve(a, names, fuel - 1), solve(b, names, fuel - 1), "pair")
+    } else if tag == 124 {
+        let left = solve(a, names, fuel - 1)
+        if left.len() > 0 { return left.push(concat("left ", show(b))) }
+        let right = solve(b, names, fuel - 1)
+        if right.len() > 0 { return right.push(concat("right ", show(a))) }
+    }
+    []
+}
+
+pub fn checked(goal: String, proof: List[String]) -> Bool {
+    var lines: List[String] = []
+    var size = 0
+    if proof.len() > 512 { return false }
+    for step in proof {
+        if textlen(step) > 530 { return false }
+        size = size + textlen(step) + 1
+        if size > 8192 { return false }
+        lines = lines.push(instruction(step))
+    }
+    replay(canonical(goal), lines) == 0
+}
+
+pub fn search(goal: String) -> Result[String, String] {
+    let expression = canonical(goal)
+    if not formula(expression) { return Err("Expected a proposition.") }
+    if textlen(expression) > 128 { return Err("Unresolved. This goal exceeds the search budget.") }
+    let names: List[String] = []
+    let proof = solve(expression, names, 12)
+    if not checked(goal, proof) { return Err("Unresolved. Supply a proof or simplify the goal.") }
+    Ok(proof.join("\n"))
+}
+
+// Public, fixed development corpus. Do not count intentionally false
+// negative controls in the denominator of valid goals.
+pub fn benchmark() -> Result[String, String] {
+    let goals = [
+        "A -> A", "A -> B -> A", "A and B -> B", "A and B -> B and A",
+        "A -> B -> A and B", "A -> A or B", "B -> A or B", "A or B -> B or A",
+        "false -> B", "(A -> B) -> A -> B", "(A -> B) -> (B -> C) -> A -> C",
+        "(A -> B) and (B -> C) -> A -> C", "(A -> false) -> A -> B",
+        "A and (B and C) -> (A and B) and C", "A or A -> A", "(A -> B) -> (B -> A) -> A -> B",
+        "x = x", "x + 0 = x", "0 + n = n", "n * 0 = 0", "0 * n = 0",
+        "x + succ(y) = succ(x + y)", "x * succ(y) = x * y + x",
+        "succ(x + 0) = succ(x)", "x + succ(0) = succ(x)", "x = x + 0",
+        "succ(x) = x + succ(0)", "x + y = x + y", "x + y + 0 = x + y",
+        "(x + y) + z = x + (y + z)"
+    ]
+    var solved = 0
+    var unknown: List[String] = []
+    for goal in goals {
+        match search(goal) {
+            Ok(script) => {
+                if not checked(goal, script.split("\n")) { return Err("Generated proof failed replay.") }
+                solved = solved + 1
+            }
+            Err(reason) => { unknown = unknown.push(goal) }
+        }
+    }
+    if unknown.len() == 0 { return Ok(f"{solved}/{goals.len()} solved and replayed.") }
+    Ok(f"{solved}/{goals.len()} solved and replayed. Unresolved goals {unknown.join(", ")}")
+}
+
+test "proof search replays successful tactics and explicitly reports incomplete search" {
+    match benchmark() {
+        Ok(summary) => { assert summary == "30/30 solved and replayed." }
+        Err(_) => { assert false }
+    }
+    for s in ["A", "A -> B", "A or B -> A", "0 = succ(0)", "A = A", "x + 0 = 0", "(x -> x)"] {
+        match search(s) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+}
+
+test "associativity uses fresh variables and can specialise compound operands in either direction" {
+    for goal in ["(p + q) + r = p + (q + r)",
+        "a * t + (succ(b) + z) = (a * t + succ(b)) + z",
+        "(n + m) + succ(n) = n + (m + succ(n))",
+        "a = 0 -> (x + a) + x = x + (a + x)"] {
+        match search(goal) {
+            Ok(script) => { assert checked(goal, script.split("\n")) }
+            Err(_) => { assert false }
+        }
+    }
+    for goal in ["(x + y) + z = x + (y + t)", "(a + b) + c = a * (b + c)",
+        "(x + y) + z = x + (z + z)", "x + (y + z) = (x + z) + z"] {
+        match search(goal) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+}

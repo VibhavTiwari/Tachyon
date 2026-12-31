@@ -17,7 +17,7 @@ case "$(uname -s):$(uname -m)" in
         else fail 'Install GNU time or zsh to measure elapsed time and peak memory.'; fi ;;
     *) fail 'Use an Apple Silicon Mac or x86-64 Linux.' ;;
 esac
-./tools/bootstrap --verify
+./bin/tachyon bootstrap --verify
 work=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-bench.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP

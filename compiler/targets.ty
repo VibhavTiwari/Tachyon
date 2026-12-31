@@ -72,6 +72,8 @@ fn target_image(base,size) {
 // caller passes directory descriptors to the *at variants on these CPUs.
 fn linux_service(op) {
     if op == 3 {63} else if op == 4 {64} else if op == 1 {93}
+    else if op == 12 {49} else if op == 136 {34} else if op == 90 {24}
+    else if op == 452 {113} else if op == 37 {129} else if op == 46 {134}
     else if op == 59 {221} else if op == 2 {220} else if op == 7 {260}
     else if op == 197 or op == 451 {222} else if op == 73 {215}
     else if op == 5 {56} else if op == 6 {57} else if op == 10 {35}

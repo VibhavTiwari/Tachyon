@@ -8,6 +8,7 @@ usage() {
     echo "       tachyon run SOURCE.ty|PROJECT [--dev | --production] [-- ARGS...]"
     echo "       tachyon test PROJECT [--filter NAME] [--dev | --production]"
     echo "       tachyon test [--check]"
+    echo "       tachyon bootstrap [--verify]"
     echo "       tachyon new | fmt | resolve | doc | publish | withdraw | history"
     echo "       tachyon lsp | explain | trace | debug | profile | native-check | native-call | edges"
     echo "       tachyon tasks PROJECT WORKER.ty [--dev | --production]"
@@ -15,7 +16,7 @@ usage() {
     echo "       tachyon prove SOURCE NEW_PROOF [TIMEOUT_MS] | proof-check SOURCE PROOF"
     echo "       tachyon contracts SOURCE CALLER [--dev | --production] [--proof PROOF] -o OUTPUT"
     echo "       tachyon --list-targets"
-    echo "Build options: --stats, --incremental, --jobs N (1 to 16)"
+    echo "Build options: --stdio-only, --stats, --incremental, --jobs N (1 to 16)"
 }
 invalid() { echo "$*" >&2; usage >&2; exit 2; }
 fail() { echo "$*" >&2; exit 1; }
@@ -35,7 +36,24 @@ case "$(uname -s):$(uname -m)" in
     Linux:x86_64) host=linux-x86_64 ;;
     *) fail "Run the compiler on Apple Silicon macOS or x86-64 Linux. Use --target to build for another system." ;;
 esac
+bootstrap_native() (
+    cd "$root"
+    driver=bootstrap/native-$host
+    case "$host" in
+        macos-arm64)
+            hash=$(/usr/bin/openssl dgst -sha256 "$driver")
+            hash=${hash##* }
+            /usr/bin/codesign --verify --strict "$driver" ;;
+        linux-x86_64)
+            hash=$(/usr/bin/sha256sum "$driver")
+            hash=${hash%% *} ;;
+    esac
+    [ -n "$hash" ] && [ "$hash" = "$(cat "$driver.sha256")" ] || fail "Native driver checksum mismatch."
+    exec "./$driver" "$@"
+)
+if [ "${1-}" = bootstrap ]; then shift; bootstrap_native "$@"; exit $?; fi
 run=no
+stdio_only=no
 testing=no
 filter=
 case "${1-}" in
@@ -74,6 +92,7 @@ while [ "$#" -gt 0 ]; do
                 *) mode=p ;;
             esac ;;
         --stats) stats=yes ;;
+        --stdio-only) stdio_only=yes ;;
         --incremental) jobs=${jobs:-1} ;;
         --target|--jobs|-o|--output)
             [ "$#" -ge 2 ] || invalid "Give $1 a value."
@@ -135,9 +154,9 @@ else
     parent=${output%/*}
 fi
 compiler="$root/build/tachyon"
-for input in "$root"/compiler/*.ty "$root"/bootstrap/tachyon-* "$root/bootstrap/compat.ty" "$root/tools/bootstrap" "$root/tools/project"; do
+for input in "$root"/compiler/*.ty "$root"/bootstrap/tachyon-* "$root/bootstrap/compat.ty" "$root"/bootstrap/native-* "$root/bootstrap/driver.ty"; do
     if [ ! -x "$compiler" ] || [ "$input" -nt "$compiler" ]; then
-        "$root/tools/bootstrap"
+        bootstrap_native
         break
     fi
 done
@@ -146,7 +165,12 @@ done
 tmp=$(mktemp -d "$parent/.tachyon.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-printf '%s' "$mode" >"$tmp/input"
+if [ "$stdio_only" = yes ]; then
+    [ -z "$jobs" ] || invalid "Use --stdio-only without --jobs or --incremental. This profile checks every build."
+    printf '%%%s' "$mode" >"$tmp/input"
+else
+    printf '%s' "$mode" >"$tmp/input"
+fi
 if [ -n "$format" ]; then
     "$root/tools/project" "$format" "$source_file" "$filter" "$output" >>"$tmp/input"
 else

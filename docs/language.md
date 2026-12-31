@@ -39,7 +39,9 @@ A range loop evaluates the start, end and step once, in that order. The default 
 
 `break` exits the innermost loop. `continue` advances to the next iteration. Map and set traversal preserves insertion order. Replacing a key leaves its original position intact. Removing a key and inserting it again places it last.
 
-The [core language tests](../tests-native/core-language.cases), [collection comparisons](../tests-native/collections) and executable examples exercise these rules in both native build modes.
+For `xs = xs.push(value)`, evaluate the receiver and the new item once, in order. The result contains the original elements followed by the item. A saved copy or a slice continues to see the original elements. Reusing the receiver's allocation is valid only if the program cannot observe the reuse. This optimisation currently covers inline scalar lists.
+
+The [core language tests](../tests-native/core-language.cases), [collection comparisons](../tests-native/collections.ty) and executable examples exercise these rules in both native build modes.
 
 ## Static and dynamic semantics of the checked core
 

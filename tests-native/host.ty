@@ -1,0 +1,64 @@
+fn exercise(dir: String) -> Result[Int,String] {
+    if not make_directory(dir) or make_directory(dir) or path_kind(dir) != 2 { return Err("Private directory creation failed.") }
+    let input_path = f"{dir}/a sample.bin"
+    let out = f"{dir}/copy"
+    let errors = f"{dir}/error"
+    let link = f"{dir}/link"
+    if workspace_size() != 16384 or path_kind(input_path) != 0 { return Err("Bad initial state.") }
+    setbyte(0,65)
+    setbyte(1,10)
+    for i in 0 until 10000 { setbyte(i+2,i%256) }
+    write_block(input_path,0,10002)?
+    if path_kind(input_path) != 1 or run_files(["/bin/cat"],input_path,out,errors) != 0 {
+        return Err("Binary redirect failed.")
+    }
+    if run_files(["/bin/cat"],errors,out,"-") != 126 { return Err("Overwrote existing output.") }
+    if run_process(["/bin/ln","-s",input_path,link]) != 0 or path_kind(link) != 3 { return Err("Expected a symlink.") }
+    if run_files(["/bin/cat"],link,"-","-") != 126 or run_files(["/bin/cat"],dir,"-","-") != 126 {
+        return Err("Accepted an unsafe input.")
+    }
+    let file = open_file(out)?
+    if read_line(file)? != "A" { return Err("Lost first line.") }
+    for i in 0 until 10000 { setbyte(i,1) }
+    var cursor = 0
+    while cursor < 10000 {
+        let size = read_block(file,cursor,10000-cursor)
+        if size <= 0 or size > 10000-cursor { return Err("Short input.") }
+        cursor = cursor+size
+    }
+    for i in 0 until 10000 { if octet(i) != i%256 { return Err("Read-ahead lost or corrupted bytes.") } }
+    if read_block(file,0,1) != 0 { return Err("Expected end of input.") }
+    if target_id() != 0 and target_id() != 2 { return Err("Unexpected test host.") }
+    if process_id() <= 0 or worker_cancel(0) != -1 or worker_poll(-1) != -1 { return Err("Invalid worker state.") }
+    let start = monotonic_us()
+    if start < 0 { return Err("Clock not available.") }
+    let id = worker_fork(2)
+    if id == 0 {
+        // The child eventually leaves even when its parent fails.
+        while monotonic_us()-start < 5000000 { 0 }
+        quit(8)
+    }
+    if id < 0 or worker_poll(2) != -3 or worker_cancel(2) != -2 or worker_join(2) != -1 {
+        return Err("Failed to cancel and reap a live child exactly once.")
+    }
+    let next = worker_fork(2)
+    if next == 0 { quit(81) }
+    if next < 0 { return Err("Cannot reuse worker slot.") }
+    var status = worker_poll(2)
+    while status == -3 and monotonic_us()-start < 6000000 { status = worker_poll(2) }
+    if status != 81 or worker_cancel(2) != -1 or monotonic_us() < start { return Err("Bad worker completion.") }
+    Ok(0)
+}
+
+fn main() {
+    workspace(2048)
+    match arg(0) {
+        Ok(path) => {
+            match exercise(path) {
+                Ok(code) => { print("File blocks, safe redirection, polling and cancellation passed."); quit(code) }
+                Err(reason) => { print(reason); quit(1) }
+            }
+        }
+        Err(_) => quit(2)
+    }
+}

@@ -1,0 +1,257 @@
+module packed
+
+// Flat row-major storage. Offsets and strides are measured in logical cells.
+// A scale and zero point may be shared or specified once per output row.
+const MAX_CELLS = 4194304
+
+fn shape(rows, cols) -> Bool {
+    rows > 0 and cols > 0 and rows <= MAX_CELLS / cols
+}
+
+fn calibration(bits, rows, scales: List[Float64], zeros: List[Int]) -> Bool {
+    if bits != 4 and bits != 8 { return false }
+    if scales.len() != zeros.len() or (scales.len() != 1 and scales.len() != rows) { return false }
+    let bound = shl(1, bits - 1)
+    for i in 0 until scales.len() {
+        let s = scales.at(i)
+        let z = zeros.at(i)
+        if not (s >= 0.000000000001 and s <= 1000000000000.0) or z < -bound or z >= bound { return false }
+    }
+    true
+}
+
+fn selected(row, length) { if length == 1 { 0 } else { row } }
+
+fn valid(p: Packed) -> Bool {
+    if not shape(p.rows, p.cols) or not calibration(p.bits, p.rows, p.scales, p.zeros) { return false }
+    if p.count < 1 or p.count > MAX_CELLS or p.data.len() != (p.bits * p.count + 7) / 8 { return false }
+    if p.offset < 0 or p.offset >= p.count or p.pitch < 1 or p.pitch > MAX_CELLS or p.stride < 1 or p.stride > MAX_CELLS { return false }
+    p.offset + (p.rows - 1) * p.pitch + (p.cols - 1) * p.stride < p.count
+}
+
+pub fn pack_codes(bits: Int, rows: Int, cols: Int, cells: List[Int], scales: List[Float64], zeros: List[Int]) -> Result[Packed, String] {
+    if not shape(rows, cols) or rows * cols != cells.len() { return Err("The matrix shape does not match the number of codes.") }
+    if not calibration(bits, rows, scales, zeros) { return Err("Choose signed 4-bit or 8-bit codes, positive scales and matching zero points.") }
+    var storage = bytes(fill(0, [(bits * cells.len() + 7) / 8]).flatten())
+    var low = 0
+    let bound = shl(1, bits - 1)
+    for i in 0 until cells.len() {
+        let code = cells.at(i)
+        if code < -bound or code >= bound { return Err("A signed code is outside its bit range.") }
+        if bits == 8 { storage = storage.update(i, band(code, 255)) }
+        else if i % 2 == 0 { low = band(code, 15) }
+        else { storage = storage.update(i / 2, low + 16 * band(code, 15)) }
+    }
+    if bits == 4 and cells.len() % 2 == 1 { storage = storage.update(cells.len() / 2, low) }
+    Ok(Packed(bits: bits, count: cells.len(), data: storage, rows: rows, cols: cols, offset: 0,
+        pitch: cols, stride: 1, scales: scales, zeros: zeros))
+}
+
+// A column selection keeps the backing storage and row calibration alive.
+pub fn columns(p: Packed, first: Int, count: Int, step_size: Int) -> Result[Packed, String] {
+    if not valid(p) or first < 0 or first >= p.cols or count < 1 or step_size < 1 or step_size > MAX_CELLS {
+        return Err("Invalid column selection.")
+    }
+    if count - 1 > (p.cols - 1 - first) / step_size { return Err("A selected column is outside the matrix.") }
+    let step_cells = if count == 1 { 1 } else { p.stride * step_size }
+    Ok(Packed(bits: p.bits, count: p.count, data: p.data, rows: p.rows, cols: count, offset: p.offset + first * p.stride,
+        pitch: p.pitch, stride: step_cells, scales: p.scales, zeros: p.zeros))
+}
+
+fn unpack(at, bits, read data: Bytes) {
+    if bits == 8 {
+        let c = data.at(at)
+        if c < 128 { c } else { c - 256 }
+    } else {
+        let c = band(shr(data.at(at / 2), (at % 2) * 4), 15)
+        if c < 8 { c } else { c - 16 }
+    }
+}
+
+pub fn code_at(p: Packed, row: Int, col: Int) -> Result[Int, String] {
+    if not valid(p) or row < 0 or col < 0 or row >= p.rows or col >= p.cols { return Err("Cell outside the packed matrix.") }
+    let backing = p.data
+    Ok(unpack(p.offset + row * p.pitch + col * p.stride, p.bits, backing))
+}
+
+pub fn restore_cell(p: Packed, row: Int, col: Int) -> Result[Float64, String] {
+    let v = code_at(p, row, col)?
+    let k = selected(row, p.scales.len())
+    Ok(Float64(v - p.zeros.at(k)) * p.scales.at(k))
+}
+
+// Round to nearest, ties to even, then add the zero point. Reject
+// unrepresentable inputs rather than narrowing them silently.
+pub fn quantize_grid(bits: Int, rows: Int, cols: Int, values: List[Float64], scales: List[Float64], zeros: List[Int]) -> Result[Packed, String] {
+    if not shape(rows, cols) or rows * cols != values.len() or not calibration(bits, rows, scales, zeros) {
+        return Err("Invalid shape or quantisation parameters.")
+    }
+    var codes: List[Int] = fill(0, [values.len()]).flatten()
+    for i in 0 until values.len() {
+        let k = selected(i / cols, scales.len())
+        let scale = scales.at(k)
+        let x = values.at(i)
+        if not (x >= -256.0 * scale and x <= 256.0 * scale) { return Err("A value lies outside the quantisation range.") }
+        let mag = (if x < 0.0 { -x } else { x }) / scale
+        var n = Int(mag)
+        let fraction = mag - Float64(n)
+        if fraction > 0.5 or (fraction == 0.5 and n % 2 == 1) { n = n + 1 }
+        codes = codes.update(i, zeros.at(k) + (if x < 0.0 { -n } else { n }))
+    }
+    pack_codes(bits, rows, cols, codes, scales, zeros)
+}
+
+fn round_relu(acc, divisor) {
+    if acc <= 0 { return 0 }
+    let n = acc / divisor
+    if n >= 127 { return 127 }
+    let rem = 2 * (acc % divisor)
+    if rem > divisor or (rem == divisor and n % 2 == 1) { n + 1 } else { n }
+}
+
+fn minimum(x, y) { if x < y { x } else { y } }
+
+// A @ transpose(B). Both operands remain packed between calls. All
+// products are zero-point corrected. Even the worst permitted reduction
+// (MAX_CELLS * 255 * 255) fits in Int. Reject overflow before narrowing.
+// A nonzero divisor fuses the biased product with ReLU and requantisation.
+pub fn project(a: Packed, b: Packed, bias: List[Int], tile: Int, divisor: Int, max_cells: Int) -> Result[List[Int], String] {
+    if not valid(a) or not valid(b) or a.cols != b.cols { return Err("Both matrices must have the same inner dimension.") }
+    if not shape(a.rows, b.rows) or a.rows * b.rows > max_cells { return Err("The output exceeds the cell budget.") }
+    if tile < 1 or tile > 256 or divisor < 0 or divisor > 2147483647 or bias.len() != b.rows { return Err("Invalid tile, divisor or bias size.") }
+    for value in bias {
+        if value < -2147483648 or value > 2147483647 { return Err("A bias must fit in Int32.") }
+    }
+    let left = a.data
+    let right = b.data
+    var out: List[Int] = fill(0, [a.rows * b.rows]).flatten()
+    for ib in 0 until a.rows step tile {
+        for jb in 0 until b.rows step tile {
+            for i in ib until minimum(a.rows, ib + tile) {
+                let z1 = a.zeros.at(selected(i, a.zeros.len()))
+                for j in jb until minimum(b.rows, jb + tile) {
+                    let z2 = b.zeros.at(selected(j, b.zeros.len()))
+                    var sum = bias.at(j)
+                    var l = a.offset + i * a.pitch
+                    var r = b.offset + j * b.pitch
+                    for k in 0 until a.cols {
+                        let x = unpack(l, a.bits, left) - z1
+                        let y = unpack(r, b.bits, right) - z2
+                        sum = sum + x * y
+                        l = l + a.stride
+                        r = r + b.stride
+                    }
+                    if sum < -2147483648 or sum > 2147483647 { return Err("A dot product with bias does not fit in Int32.") }
+                    let code = if divisor == 0 { sum } else { round_relu(sum, divisor) }
+                    out = out.update(i * b.rows + j, code)
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn exhaustive() -> Result[Bool, String] {
+    for bits in [4, 8] {
+        let bound = shl(1, bits - 1)
+        var codes: List[Int] = []
+        for i in 0 until 2 * bound { codes = codes.push(i - bound) }
+        let p = pack_codes(bits, 2, bound, codes, [0.5, 0.25], [1, -1])?
+        let sub = columns(p, 1, bound / 2, 2)?
+        for i in 0 until codes.len() {
+            if code_at(p, i / bound, i % bound)? != i - bound { return Ok(false) }
+        }
+        for c in 0 until bound / 2 {
+            if restore_cell(sub, 0, c)? != Float64(2 * c - bound) * 0.5 { return Ok(false) }
+            if restore_cell(sub, 1, c)? != Float64(2 * c + 2) * 0.25 { return Ok(false) }
+        }
+    }
+    let odd = pack_codes(4, 1, 3, [-8, 7, -1], [1.0], [0])?
+    if odd.data.len() != 2 or odd.data.at(0) != 120 or odd.data.at(1) != 15 { return Ok(false) }
+    match code_at(odd, 0, 3) { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    let ties = quantize_grid(8, 2, 3, [-1.25, -0.75, 0.25, 0.75, 1.25, 1.75], [0.5, 0.5], [0, 1])?
+    let expected = [-2, -2, 0, 3, 3, 5]
+    for i in 0 until 6 {
+        if code_at(ties, i / 3, i % 3)? != expected.at(i) { return Ok(false) }
+    }
+    Ok(true)
+}
+
+pub fn packed_checks() -> Bool {
+    match exhaustive() { Ok(ok) => ok, Err(issue) => { print(issue); false } }
+}
+
+fn bad_code(r: Result[Packed, String]) -> Bool { match r { Ok(_) => false, Err(_) => true } }
+fn bad_project(r: Result[List[Int], String]) -> Bool { match r { Ok(_) => false, Err(_) => true } }
+
+test "all signed INT4 and INT8 codes, odd padding, strides, scales and ties" {
+    assert packed_checks()
+    assert bad_code(pack_codes(4, 1, 1, [8], [1.0], [0]))
+    assert bad_code(pack_codes(4, 1, 1, [-9], [1.0], [0]))
+    assert bad_code(pack_codes(8, 1, 1, [-129], [1.0], [0]))
+    assert bad_code(pack_codes(8, 1, 1, [128], [1.0], [0]))
+    assert bad_code(pack_codes(8, 1, 1, [0], [0.0], [0]))
+    assert bad_code(pack_codes(8, 1, 1, [0], [1.0], [128]))
+    assert bad_code(pack_codes(8, 9223372036854775807, 9, [0], [1.0], [0]))
+}
+
+// Prefixes and final results use wide arithmetic. 131071 copies of
+// (-128) * (-128) fit in positive Int32. One more crosses the boundary.
+fn reduction_bound() -> Result[Bool, String] {
+    let values = fill(-128, [131072]).flatten()
+    let p = pack_codes(8, 1, 131072, values, [1.0], [0])?
+    let q = columns(p, 0, 131071, 1)?
+    let safe = project(q, q, [0], 4, 0, 1)?
+    if safe.first() != 2147467264 or not bad_project(project(p, p, [0], 4, 0, 1)) { return Ok(false) }
+    let opposite = pack_codes(8, 1, 131072, values, [1.0], [-1])?
+    if project(p, opposite, [0], 4, 0, 1)?.first() != 2130706432 { return Ok(false) }
+    // An extra negative bias brings the final result back into range.
+    let limit = project(p, p, [-1], 4, 0, 1)?
+    Ok(limit.first() == 2147483647)
+}
+
+fn products() -> Result[Bool, String] {
+    var left: List[Int] = []
+    var right: List[Int] = []
+    let bias = [-22, 0, 101, 97, 3]
+    for i in 0 until 7 * 17 { left = left.push((i * 37 + 51) % 256 - 128) }
+    for j in 0 until 5 * 17 { right = right.push((j * 5 + 3) % 16 - 8) }
+    let a = pack_codes(8, 7, 17, left, [1.0], [-5])?
+    let b = pack_codes(4, 5, 17, right, [0.5], [1])?
+    let baseline = project(a, b, bias, 1, 0, 35)?
+    for tile in [1, 2, 4, 5, 8, 16] {
+        let fused = project(a, b, bias, tile, 64, 35)?
+        let plain = project(a, b, bias, tile, 0, 35)?
+        for i in 0 until 7 {
+            for j in 0 until 5 {
+                var exact = bias.at(j)
+                for k in 0 until 17 {
+                    exact = exact + (left.at(i * 17 + k) + 5) * (right.at(j * 17 + k) - 1)
+                }
+                let offset = i * 5 + j
+                if plain.at(offset) != exact or baseline.at(offset) != exact { return Ok(false) }
+                if fused.at(offset) != round_relu(plain.at(offset), 64) { return Ok(false) }
+            }
+        }
+    }
+    if not bad_project(project(a, b, bias, 4, 0, 34)) { return Ok(false) }
+    let sub = columns(a, 1, 8, 2)?
+    if not bad_project(project(sub, b, bias, 4, 0, 35)) { return Ok(false) }
+    let sub_b = columns(b, 1, 8, 2)?
+    let unaligned = project(sub, sub_b, bias, 4, 0, 35)?
+    var reference = bias.at(0)
+    for k in 1 until 17 step 2 { reference = reference + (left.at(k) + 5) * (right.at(k) - 1) }
+    Ok(unaligned.first() == reference)
+}
+
+test "signed dot products reach the largest safe reduction and reject its neighbour" {
+    assert match reduction_bound() { Ok(ok) => ok, Err(_) => false }
+}
+
+test "odd packed tiles, bias, fused ReLU, ties and output budgets" {
+    assert match products() { Ok(ok) => ok, Err(_) => false }
+    assert round_relu(5, 2) == 2
+    assert round_relu(7, 2) == 4
+    assert round_relu(-1, 2) == 0
+    assert round_relu(300, 2) == 127
+}

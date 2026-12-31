@@ -1,0 +1,29 @@
+module main
+from json import canonical
+from json import select
+
+type Token { wire: String, end: Int }
+
+fn run() -> Result[String, String] {
+    let source = arg(0)?
+    match arg(1) {
+        Ok(selector) => {
+            match arg(2) {
+                Ok(_) => { return Err("Pass a document and at most one selector.") }
+                Err(problem) => { if problem != "argument" { return Err(problem) } }
+            }
+            select(source, selector)
+        }
+        Err(problem) => {
+            if problem != "argument" { return Err(problem) }
+            canonical(source)
+        }
+    }
+}
+
+fn main() {
+    match run() {
+        Ok(text) => { print(text); quit(0) }
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

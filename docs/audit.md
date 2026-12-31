@@ -2,7 +2,23 @@
 
 ## 31 December 2026
 
-The release remains pre-alpha. The [roadmap](Tachyon-Roadmap.xlsx) tracks remaining work separately from measured results.
+The release remains pre-alpha. All 40 [roadmap areas](Tachyon-Roadmap.xlsx) have work in progress. None has passed its entire acceptance criterion. The results here are local Linux x86-64 checks. A cross-built image alone does not establish that a target works.
+
+### Latest checks
+
+- [The native driver](../bootstrap/README.md) reproduced the Linux compiler in successive stages. Rebuilding both checked-in driver images reproduced their exact bytes. A damaged seed failed without replacing the installed compiler. The macOS driver still needs a physical Apple Silicon run.
+- [The ownership probes](../tests-native/owners.ty) counted 17 allocations for 131,072 successive integer appends in both modes. An earlier copy and a slice retained their values. The live count returned to baseline on exit.
+- The [worker tests](actors.md) cover cancellation, supervision, replay and a writer killed during a journal update. Recovery reads the last complete record. Power failure and multi-machine failover remain open.
+- The [proof search](proofs.md) solved 30 development goals and replayed every derivation. Separate checks read two Linux ARM64 executables. This leaves general source-to-binary correctness open.
+- The [buffer adapter](development.md#variable-length-buffers) passed 90 local cases. Two independent C client requests and 200 Python client requests checked a Linux production binary. No external client is required to build or test the adapter. Rust interoperability remains untested.
+- The [standard-stream profile](development.md#restrict-host-calls-at-compile-time) rejected direct and imported host operations. Its allowed programs matched the ordinary executables. It provides no runtime containment.
+- The [numeric tests](numerics.md) compare CPU gradients, training checkpoints and packed operations. The [JSON parser](json.md) rejects malformed text, ambiguous duplicate keys and over-budget inputs. Real accelerator and application benchmarks remain open.
+
+### Host dependencies
+
+Nine Shell entry points were removed. The checkout retains 58 scripts with Shell interpreters, eight Perl programs, six Perl modules and a Windows batch file. The native driver can bootstrap the compiler and build dependency-free projects independently. The full launcher, test gate, package manager, deployment checks, reliability service and Windows host verification still need host tooling. The counts exclude shell fragments embedded in fixtures and documentation.
+
+### Earlier measurements
 
 | Change | Evidence on Linux x86-64 | Limits |
 | --- | --- | --- |
@@ -11,13 +27,15 @@ The release remains pre-alpha. The [roadmap](Tachyon-Roadmap.xlsx) tracks remain
 | [Scheduling](actors.md) | A four-worker batch finished 16,777,216 turns in 0.401 s against 1.207 s with one worker, medians of seven pairs. A killed worker's replacement reproduced the expected total. | Independent batches only. Work stealing, cross-worker subscriptions, deadlines and general supervision remain open. |
 | [Scale check](actors.md#one-billion-live-compact-counters) | One billion two-byte counters each held a pending message before dispatch. One thread checked all final states. The ordinary pool passed one million actors. | The compact state and inbox are one byte each. A billion ordinary actors with one inbox slot would need 120,000,000,072 bytes of workspace. |
 | [Compiler proofs](proofs.md) | A Tachyon checker verified selected Vulcan rules for addition, subtraction and six comparisons over signed 64-bit pairs. It rejected altered guards and results. | Assumes the source reader, checker, runtime and generated code work as specified. This does not prove the complete compiler. |
-| [Tools](../tools/suite.ty) | Tachyon coordinates the test suite, checks the minute checkpoint and validates release evidence. The ownership test program is now a standalone Tachyon source. | Shell still handles bootstrapping, native launch and package operations. Perl still powers the process pool, recovery, service and reliability adapters. The Windows kit retains its batch launcher. |
+| [Tools](../tools/suite.ty) | Tachyon coordinates the test suite, checks the minute checkpoint and validates release evidence. The ownership test program is now a standalone Tachyon source. | This earlier run used Shell for bootstrapping, native launch and package operations. Perl still powers the process pool, recovery, service and reliability adapters. The Windows kit retains its batch launcher. |
 
 The local [Rust comparison](platforms.md#compare-one-checked-integer-loop-with-rust) passed its Tachyon controls. Rust was unavailable. The earlier 22.14 ms to 6.83 ms improvement below applies to a single compiler workload across two Tachyon revisions.
 
 ### Build timings
 
-The production 512-helper clean build took 12 ms at the median. A one-function incremental edit took 61 ms. On a separate 1,026-function project one compiler worker took 72.5 ms and four took 107 ms. Each sample set contains 30 launches on shared Linux x86-64, timed with zsh. Worker setup still costs more than it saves on these compilation workloads. Keep parallel compilation opt-in. These measurements are independent of the actor timings above.
+For 21 alternating pairs, a production program starting with an empty integer list, appending 1 through 16,000 and printing its sum took a median of 450.05 ms on revision `2a0072d` and 0.61 ms on this build. Both returned 128,008,000. Timings include process launch and exclude two warm-up pairs. This measures the removal of repeated list copying on one workload.
+
+The production 512-helper clean build took 12 ms at the median. A one-function incremental edit took 62 ms. On a separate 1,026-function project one compiler worker took 72.5 ms and four took 107 ms. Each sample set contains 30 launches on shared Linux x86-64, timed with zsh. Worker setup still costs more than it saves on these compilation workloads. Keep parallel compilation opt-in. These measurements are independent of the actor timings above.
 
 ## 30 December 2026
 

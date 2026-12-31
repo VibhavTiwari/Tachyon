@@ -105,6 +105,28 @@ The two numbers after each record name give byte size and alignment. Each field 
 
 The command checks both layouts, requires identical declarations and sends one complete record to the adapter on standard input. The adapter owns its own memory. It writes one output record and exits with zero on success. Output stays private until both the exit code and size are valid. A shell redirection can truncate an existing destination before startup, so use a new output file. This interface checks declarations and record lengths. It cannot verify the adapter implementation or sandbox it.
 
+## Variable-length buffers
+
+[The buffer adapter](../experimental/buffers.ty) runs as a separate program. Compile it with `./bin/tachyon experimental/buffers.ty --stdio-only --production -o build/buffers`. Write one request, close standard input, and read the response. Only use the result after a zero exit. The sender and receiver each own their bytes. Addresses, handles and borrowed views never cross the interface.
+
+| Byte offset | Width | Meaning |
+| --- | --- | --- |
+| 0 | 4 | ASCII `TYB1` |
+| 4 | 1 | Bytes per element, one of 1, 2, 4 or 8 |
+| 5 | 1 | 0 for copy, 1 to reverse the order of elements |
+| 6 | 2 | Zero, reserved |
+| 8 | 4 | Unsigned little-endian element count |
+| 12 | 4 | Unsigned little-endian nonzero request ID |
+| 16 | variable | Exactly count × width bytes, at most 1 MiB |
+
+The response preserves the ID, count and width. The high bit of byte 5 is set. Reversing never changes the bytes inside an element. A malformed request exits with status 2 and emits no payload. A single fixed workspace bounds storage even if the declared count is invalid. [The tests](../tests-native/buffers.ty) include the empty and maximum lengths, invalid headers, truncation and trailing bytes.
+
+This interface requires a copy and a process launch. Direct library bindings, shared ownership across languages and zero-copy lifetime checks remain open.
+
+## Restrict host calls at compile time
+
+Use `--stdio-only` with `--check`, `--dev` or `--production`. The front end rejects file I/O, directory operations, program arguments, child processes and worker operations when resolving their runtime dependencies. The checks apply before optimisation. The program can still compute, use its workspace and read or write standard streams. Identical allowed programs produce the same binary with and without the flag. Incremental cache reuse and parallel compilation are disabled for this profile. It neither isolates the compiler and package tools nor provides operating system containment, timeouts or memory quotas.
+
 ## Generate regression cases
 
 `./bin/tachyon edges` checks both compiler modes against independent expected values for 56 boundary cases. The [case specification](../tools/dev-edges.txt) lists an operation and an inclusive input interval. A single-input regression may supply its own expected integer, such as `index 1 1 8`. Run a custom file with `./bin/tachyon edges path/to/file.spec`.

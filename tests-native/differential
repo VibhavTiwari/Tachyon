@@ -6,7 +6,7 @@ umask 077
 export LC_ALL=C
 cd "$(dirname "$0")/.."
 compiler=$PWD/build/tachyon
-[ -x "$compiler" ] || { echo "Run ./tools/bootstrap --verify first." >&2; exit 1; }
+[ -x "$compiler" ] || { echo "Run ./bin/tachyon bootstrap --verify first." >&2; exit 1; }
 case "$(uname -s):$(uname -m)" in
     Darwin:arm64) dev=d; prod=p ;;
     Linux:x86_64) dev=x; prod=y ;;

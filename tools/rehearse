@@ -47,7 +47,11 @@ cd "$work/source"
     ./tools/digest -c MANIFEST.sha256
     cmp build/tachyon "$work/source/build/tachyon"
 )
-"$work/previous/tools/bootstrap" --verify >"$dest/rollback.log" 2>&1
+if [ -x "$work/previous/tools/bootstrap" ]; then
+    "$work/previous/tools/bootstrap" --verify >"$dest/rollback.log" 2>&1
+else
+    "$work/previous/bin/tachyon" bootstrap --verify >"$dest/rollback.log" 2>&1
+fi
 ./tools/upgrade-check "$work/previous" >>"$dest/tests.log" 2>&1 || fail "Check $dest/tests.log."
 ./tools/rollback "$work/previous" "$work/installed/tachyon" >>"$dest/rollback.log" 2>&1 ||
     fail "Check $dest/rollback.log."

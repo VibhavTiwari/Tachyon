@@ -1,0 +1,157 @@
+// Run from the repository root. The caller removes the private directory
+// afterwards, including the binaries and compiler cache.
+fn command(argv: List[String]) -> Result[Int, String] {
+    if run_process(argv) != 0 { return Err(argv.join(" ")) }
+    Ok(0)
+}
+
+fn equal(left: String, right: String) -> Result[Int, String] {
+    command(["/usr/bin/cmp", left, right])
+}
+
+fn expected(file: String, data: String) -> Result[Int, String] {
+    write_file("expected", data)?
+    equal(file, "expected")
+}
+
+// Only for line-oriented logs and the tutorial sources, which end in LF.
+// Binary and CSV comparisons check every byte, including the final newline.
+fn lines(path: String) -> Result[String, String] {
+    let source = open_file(path)?
+    var parts: List[String] = []
+    while true {
+        match read_line(source) {
+            Ok(line) => { parts = parts.push(line) }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    Ok(parts.join("\n"))
+}
+
+fn reject(argv: List[String], log: String) -> Result[String, String] {
+    if run_files(argv, "-", log, "") != 1 { return Err(f"Expected an error from {log}.") }
+    lines(log)
+}
+
+fn row_error(argv: List[String], log: String, row: Int) -> Result[Int, String] {
+    let output = reject(argv, log)?
+    let prefix = f"Row {row}."
+    let parts = output.split(prefix)
+    if parts.len() < 2 or parts.at(0) != "" { return Err(f"Expected {prefix} in {log}.") }
+    Ok(0)
+}
+
+fn bad_rows(header: String, mode: String) -> Result[Int, String] {
+    let rows = [
+        "2026-12-28,paid,12x",
+        "2026-02-29,paid,12",
+        "2026-12-28,paid,\"12",
+        "2026-12-28,paid,\"12\"3",
+        "2026-12-28,paid,9223372036854775808",
+        "2026-12-28,paid,9223372036854775807\n2026-12-28,paid,1",
+        "2026-12-28,pending,5",
+        "2026-12-28,paid"
+    ]
+    for i in 0 until rows.len() {
+        let row = rows.at(i)
+        write_file("bad.csv", f"{header}\n{row}\n")?
+        write_file("saved", "Existing report\n")?
+        let number = if i == 5 { 3 } else { 2 }
+        row_error(["./report", "bad.csv", "saved"], f"row{mode}-{i}", number)?
+        expected("saved", "Existing report\n")?
+    }
+    Ok(0)
+}
+
+fn fixtures(header: String) -> Result[Int, String] {
+    let quoted = "\"2026-12-28\",\"paid\",\"12500\"\r\n2026-12-29,unpaid,50\r\n2026-12-28,paid,7500"
+    write_file("quoted.csv", f"{header}\r\n{quoted}")?
+    write_file("empty.csv", f"{header}\n")?
+    var rows = [header]
+    for i in 0 until 10000 { rows = rows.push("2026-12-28,paid,3") }
+    write_file("large.csv", concat(rows.join("\n"), "\n"))
+}
+
+fn exercise(home: String, ty: String, project: String, mode: String, header: String) -> Result[Int, String] {
+    command(["/usr/bin/env", home, ty, "test", project, mode])?
+    command(["/usr/bin/env", home, ty, "run", project, mode, "--", "orders file.csv", "daily report.csv"])?
+    equal(f"{project}/expected.csv", "daily report.csv")?
+    command(["/usr/bin/env", home, ty, project, mode, "-o", "report"])?
+    command(["/usr/bin/env", home, ty, project, mode, "--incremental", "-o", "cached"])?
+    command(["/usr/bin/env", home, ty, project, mode, "--jobs", "3", "-o", "parallel"])?
+    equal("report", "cached")?
+    equal("report", "parallel")?
+    let alias = reject(["./report", "orders file.csv", "./orders file.csv"], f"alias{mode}")?
+    if alias != "Choose a separate output path." { return Err("Missing same-file diagnostic.") }
+    equal(f"{project}/orders.csv", "orders file.csv")?
+    let usage = reject(["./report"], f"usage{mode}")?
+    if usage.split("orders file").len() < 2 { return Err("Missing orders file hint.") }
+    command(["./report", "quoted.csv", "daily.csv"])?
+    expected("daily.csv", "date,paid_paise\n2026-12-28,20000\n2026-12-29,0\n")?
+    command(["./report", "empty.csv", "daily.csv"])?
+    expected("daily.csv", "date,paid_paise\n")?
+    bad_rows(header, mode)?
+    command(["./report", "large.csv", "daily.csv"])?
+    expected("daily.csv", "date,paid_paise\n2026-12-28,30000\n")
+}
+
+fn edit(path: String, before: String, after: String) -> Result[Int, String] {
+    let source = lines(path)?
+    let parts = source.split(before)
+    if parts.len() != 2 { return Err(f"Expected one occurrence of {before} in {path}.") }
+    write_file(path, concat(parts.join(after), "\n"))
+}
+
+fn tutorial(home: String, ty: String, project: String) -> Result[Int, String] {
+    command(["/bin/cp", "-R", project, "tutorial"])?
+    edit("tutorial/src/main.ty", "Report saved.", "Daily report saved.")?
+    command(["/usr/bin/env", home, ty, "tutorial", "--production", "--incremental", "-o", "edited"])?
+    let app = ["./edited", "tutorial/orders.csv", "edited.csv"]
+    if run_files(app, "-", "edited.log", "") != 0 { return Err("Edited report failed.") }
+    expected("edited.log", "Daily report saved.\n")?
+    equal("tutorial/expected.csv", "edited.csv")?
+    edit("tutorial/src/totals.ty", "total == 20000", "total == 20001")?
+    let test_name = "paid orders add to the daily total"
+    let result = reject(["/usr/bin/env", home, ty, "test", "tutorial", "--filter", test_name], "tests.log")?
+    let log = f"\n{result}\n"
+    if log.split("\n20001\n").len() < 2 or log.split("\n20000\n").len() < 2 {
+        return Err("The failing test must show both totals.")
+    }
+    command(["/bin/cp", f"{project}/src/totals.ty", "tutorial/src/totals.ty"])?
+    command(["/usr/bin/env", home, ty, "test", "tutorial", "--production"])?
+    let orders = lines("tutorial/orders.csv")?
+    write_file("tutorial/orders.csv", f"{orders}\n2026-12-28,paid,12x\n")?
+    row_error(app, "edited.bad", 5)?
+    equal("tutorial/expected.csv", "edited.csv")
+}
+
+fn run() -> Result[Int, String] {
+    let dir = arg(0)?
+    if dir == "" or textbyte(dir, 0) != 47 or not make_directory(dir) {
+        return Err("Supply a new absolute path inside a private test directory.")
+    }
+    let path = f"{dir}/root"
+    if run_files(["/bin/pwd", "-P"], "-", path, "") != 0 { return Err("Cannot locate the repository.") }
+    let root = lines(path)?
+    if not change_directory(dir) { return Err("Cannot enter the private test directory.") }
+    let home = f"HOME={dir}"
+    let ty = f"{root}/bin/tachyon"
+    let project = f"{root}/examples/report"
+    command(["/bin/cp", f"{project}/orders.csv", "orders file.csv"])?
+    let header = "date,status,amount_paise"
+    fixtures(header)?
+    for mode in ["--dev", "--production"] { exercise(home, ty, project, mode, header)? }
+    tutorial(home, ty, project)?
+    print("Orders report checks passed.")
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

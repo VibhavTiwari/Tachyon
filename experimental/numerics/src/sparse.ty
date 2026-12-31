@@ -1,0 +1,157 @@
+module sparse
+
+// Compressed sparse rows store one offset per row and a final sentinel.
+// Coordinates must be canonical, including empty rows and no duplicate keys.
+fn canonical(a: CSR) -> Bool {
+    if a.columns < 1 or a.columns > 4194304 or a.starts.len() < 2 or a.starts.len() > 4194305 { return false }
+    if a.starts.first() != 0 or a.starts.last() != a.values.len() or a.values.len() != a.indices.len() { return false }
+    for row in 1 until a.starts.len() {
+        let first = a.starts.at(row - 1)
+        let end = a.starts.at(row)
+        if first > end or end > a.values.len() { return false }
+        var last = -1
+        for p in first until end {
+            let col = a.indices.at(p)
+            let value = a.values.at(p)
+            if col <= last or col >= a.columns or value == 0 or value < -1000000 or value > 1000000 { return false }
+            last = col
+        }
+    }
+    true
+}
+
+// At most 2^22 entries per row times 10^12 per product fits in Int.
+pub fn sparse_mv(a: CSR, x: List[Int]) -> Result[List[Int], String] {
+    if not canonical(a) or x.len() != a.columns { return Err("Expected canonical sparse rows and one input per column.") }
+    for item in x {
+        if item < -1000000 or item > 1000000 { return Err("The input exceeds the exact integer range for this kernel.") }
+    }
+    var result = fill(0, [a.starts.len() - 1]).flatten()
+    for end in 1 until a.starts.len() {
+        var sum = 0
+        for p in a.starts.at(end - 1) until a.starts.at(end) {
+            sum = sum + a.values.at(p) * x.at(a.indices.at(p))
+        }
+        result = result.update(end - 1, sum)
+    }
+    Ok(result)
+}
+
+// A separate base-10,000 implementation. Multiply magnitudes using
+// schoolbook arithmetic, keeping each limb below 10,000. Take the
+// absolute value one digit at a time so Int's lower limit is legal.
+fn accumulate(digits: List[Int], a: Int, b: Int) {
+    var out = digits
+    var left = a
+    var start = 0
+    while left != 0 {
+        var d = left % 10000
+        if d < 0 { d = -d }
+        var right = b
+        var carry = 0
+        var k = start
+        while right != 0 or carry != 0 {
+            if k == out.len() { out = out.push(0) }
+            var e = right % 10000
+            if e < 0 { e = -e }
+            let n = out.at(k) + carry + d * e
+            out = out.update(k, n % 10000)
+            carry = n / 10000
+            right = right / 10000
+            k = k + 1
+        }
+        left = left / 10000
+        start = start + 1
+    }
+    out
+}
+
+fn difference(a: List[Int], b: List[Int], sign: String) {
+    var n = a.len()
+    var borrow_digit = 0
+    var digits: List[Int] = []
+    for i in 0 until n {
+        var v = a.at(i) - b.get_or(i, 0) - borrow_digit
+        borrow_digit = 0
+        if v < 0 { borrow_digit = 1; v = v + 10000 }
+        digits = digits.push(v)
+    }
+    while n > 0 and digits.at(n - 1) == 0 { n = n - 1 }
+    if n == 0 { return "0" }
+    var result = concat(sign, text_int(digits.at(n - 1)))
+    while n > 1 {
+        n = n - 1
+        let padded = text_int(10000 + digits.at(n - 1))
+        result = concat(result, text_slice(padded, 1, 5))
+    }
+    result
+}
+
+// Arbitrary-width result for signed 64-bit operands. Never convert
+// the accumulated value back to a machine integer.
+pub fn exact_dot(x: List[Int], y: List[Int]) -> Result[String, String] {
+    if x.len() != y.len() { return Err("Use equally long vectors.") }
+    var plus: List[Int] = []
+    var minus: List[Int] = []
+    for i in 0 until x.len() {
+        let a = x.at(i)
+        let b = y.at(i)
+        if a == 0 or b == 0 { continue }
+        if (a < 0) == (b < 0) { plus = accumulate(plus, a, b) }
+        else { minus = accumulate(minus, a, b) }
+    }
+    var n = plus.len() + minus.len()
+    while n > 0 {
+        n = n - 1
+        let u = plus.get_or(n, 0)
+        let v = minus.get_or(n, 0)
+        if u > v { return Ok(difference(plus, minus, "")) }
+        if v > u { return Ok(difference(minus, plus, "-")) }
+    }
+    Ok("0")
+}
+
+fn matrix_reference() -> Result[Bool, String] {
+    // 3 rows by 64 columns. Include a zero row, signed values and both ends.
+    let matrix = CSR(columns: 64, starts: [0, 2, 2, 5], indices: [0, 63, 1, 17, 52],
+        values: [-1000000, 1000000, 500000, 1000000, -300000])
+    var vector = fill(0, [64]).flatten()
+    for col in 0 until 64 { vector = vector.update(col, col * 10000 - 500000) }
+    let actual = sparse_mv(matrix, vector)?
+    for row in 0 until 3 {
+        var dense = fill(0, [64]).flatten()
+        if row == 0 {
+            dense = dense.update(0, -1000000)
+            dense = dense.update(63, 1000000)
+        }
+        if row == 2 {
+            dense = dense.update(1, 500000)
+            dense = dense.update(17, 1000000)
+            dense = dense.update(52, -300000)
+        }
+        if exact_dot(dense, vector)? != text_int(actual.at(row)) { return Ok(false) }
+    }
+    let lo = -9223372036854775808
+    let large = exact_dot([lo, lo, lo, lo], [lo, lo, lo, lo])?
+    if large != "340282366920938463463374607431768211456" { return Ok(false) }
+    if exact_dot([lo, lo], [lo, 9223372036854775807])? != "9223372036854775808" { return Ok(false) }
+    Ok(exact_dot([lo, lo, lo], [1, 0, 1])? == "-18446744073709551616")
+}
+
+pub fn sparse_checks() -> Bool {
+    match matrix_reference() { Ok(ok) => ok, Err(_) => false }
+}
+
+fn invalid(starts: List[Int], indices: List[Int]) -> Bool {
+    let bad = CSR(columns: 3, starts: starts, indices: indices, values: [1, 2])
+    match sparse_mv(bad, [1, 2, 3]) { Ok(_) => false, Err(_) => true }
+}
+
+test "canonical sparse rows agree with exact multi-limb dense dot products" {
+    assert sparse_checks()
+    assert invalid([0, 2], [0, 0])
+    assert invalid([0, 3, 2], [0, 1])
+    assert invalid([0, 2], [0, 3])
+    assert invalid([0, 2], [2, 0])
+    assert invalid([0, 2], [2])
+}

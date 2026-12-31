@@ -1,0 +1,231 @@
+module training
+from reverse import backward
+from reverse import dense_loss
+from reverse import predict
+
+// The parent owns all four weights and momentum accumulators. Each local
+// process computes a disjoint slice of a batch. A fixed-point contribution
+// per example makes the reduction independent of shard boundaries.
+const SCALE = 1048576
+const BATCH = 16
+const STEPS = 96
+
+fn initial() {
+    Model(steps: 0, seed: 42, cursor: 0, weights: [262144, 393216, 524288, 1048576], velocity: [0, 0, 0, 0])
+}
+
+fn advance(seed) { (seed * 1664525 + 1013904223) % 4294967296 }
+
+fn input(m: Model, x: Float64, y: Float64) {
+    let w = m.weights
+    [Float64(w.at(0)) / 1048576.0, Float64(w.at(1)) / 1048576.0,
+        Float64(w.at(2)) / 1048576.0, Float64(w.at(3)) / 1048576.0,
+        x, y, 2.0 * x + 3.0 * y + 1.0]
+}
+
+fn gradient(m: Model, first, last) -> Result[List[Int], String] {
+    var g = [0, 0, 0, 0]
+    var seed = m.seed
+    let graph = dense_loss()
+    for i in 0 until last {
+        seed = advance(seed)
+        if i < first { continue }
+        let x = Float64((seed / 65536) % 8) / 8.0
+        let y = Float64((seed / 1048576) % 8) / 8.0
+        let tape = backward(input(m, x, y), graph, 15)?
+        for j in 0 until 4 {
+            let delta = tape.gradients.at(j)
+            if delta < -8192.0 or delta > 8192.0 { return Err("A gradient exceeds the reduction budget.") }
+            g = g.update(j, g.at(j) + Int(delta * 1048576.0))
+        }
+    }
+    Ok(g)
+}
+
+fn start_worker(m: Model, slot) -> Bool {
+    let base = slot * 5 + 1
+    shared_store(base, 0)
+    let child = worker_fork(slot)
+    if child == 0 {
+        match gradient(m, slot * 8, slot * 8 + 8) {
+            Ok(g) => {
+                for j in 0 until 4 { shared_store(base + 1 + j, g.at(j)) }
+                shared_store(base, m.steps + 1)
+                quit(0)
+            }
+            Err(_) => quit(1)
+        }
+    }
+    child > 0
+}
+
+fn split_gradient(m: Model) -> Result[List[Int], String] {
+    if not workers_supported() { return Err("This target cannot run local worker processes.") }
+    if shared_words(0) == 0 {
+        if shared_words(11) != 11 { return Err("The gradient buffer is unavailable.") }
+        shared_store(0, 732001)
+    }
+    if shared_words(0) != 11 or shared_load(0) != 732001 { return Err("Shared storage is in use.") }
+    if not start_worker(m, 0) { return Err("The first worker could not start.") }
+    let second = start_worker(m, 1)
+    let a = worker_join(0)
+    if not second { return Err("The second worker could not start.") }
+    let b = worker_join(1)
+    if a != 0 or b != 0 or shared_load(1) != m.steps + 1 or shared_load(6) != m.steps + 1 {
+        return Err("A worker failed. No update was committed.")
+    }
+    var g = [0, 0, 0, 0]
+    for j in 0 until 4 { g = g.update(j, shared_load(j + 2) + shared_load(j + 7)) }
+    Ok(g)
+}
+
+fn step_model(m: Model, parallel: Bool) -> Result[Model, String] {
+    let sum = if parallel { split_gradient(m)? } else { gradient(m, 0, BATCH)? }
+    var weights = m.weights
+    var velocity = m.velocity
+    for j in 0 until 4 {
+        let speed = (velocity.at(j) * BATCH + sum.at(j)) / (2 * BATCH)
+        let w = weights.at(j) - speed / 8
+        if speed < -64 * SCALE or speed > 64 * SCALE or w < -8 * SCALE or w > 8 * SCALE {
+            return Err("An update is outside the checkpoint range.")
+        }
+        velocity = velocity.update(j, speed)
+        weights = weights.update(j, w)
+    }
+    var seed = m.seed
+    for i in 0 until BATCH { seed = advance(seed) }
+    Ok(Model(steps: m.steps + 1, seed: seed, cursor: m.cursor + BATCH, weights: weights, velocity: velocity))
+}
+
+fn train_to(m: Model, limit, parallel: Bool) -> Result[Model, String] {
+    if limit < m.steps or limit > STEPS { return Err("Choose a valid training step.") }
+    var active = m
+    while active.steps < limit { active = step_model(active, parallel)? }
+    Ok(active)
+}
+
+// This checksum catches accidental edits. It is not a signature.
+fn checksum(values: List[Int]) {
+    var h = 17
+    for v in values { h = (h * 65537 + v + 67108864) % 2147483647 }
+    h
+}
+
+fn encode(m: Model) {
+    var values = [m.steps, m.seed, m.cursor]
+    for w in m.weights { values = values.push(w) }
+    for v in m.velocity { values = values.push(v) }
+    let stamp = checksum(values)
+    var row = ["tachyon-dense-q20-v1"]
+    for v in values { row = row.push(text_int(v)) }
+    row = row.push(text_int(stamp))
+    row.join(",")
+}
+
+fn integer(token: String) -> Result[Int, String] {
+    let negative = textbyte(token, 0) == 45
+    let offset = if negative { 1 } else { 0 }
+    if textlen(token) <= offset or textlen(token) > 11 { return Err("Invalid checkpoint integer.") }
+    var n = 0
+    for i in offset until textlen(token) {
+        let digit = textbyte(token, i) - 48
+        if digit < 0 or digit > 9 { return Err("Invalid checkpoint integer.") }
+        n = n * 10 + digit
+    }
+    Ok(if negative { -n } else { n })
+}
+
+fn decode(record: String) -> Result[Model, String] {
+    if textlen(record) > 192 { return Err("Oversized checkpoint record.") }
+    let parts = record.split(",")
+    if parts.len() != 13 or parts.first() != "tachyon-dense-q20-v1" { return Err("Unknown checkpoint format.") }
+    let steps = integer(parts.at(1))?
+    let seed = integer(parts.at(2))?
+    let cursor = integer(parts.at(3))?
+    if steps < 0 or steps > STEPS or cursor != steps * BATCH { return Err("Invalid checkpoint position.") }
+    var expected = 42
+    for i in 0 until cursor { expected = advance(expected) }
+    if seed != expected { return Err("The random state does not match the cursor.") }
+    var weights: List[Int] = []
+    var velocity: List[Int] = []
+    for i in 0 until 4 {
+        let w = integer(parts.at(i + 4))?
+        let v = integer(parts.at(i + 8))?
+        if w < -8 * SCALE or w > 8 * SCALE or v < -64 * SCALE or v > 64 * SCALE { return Err("Invalid checkpoint parameter.") }
+        weights = weights.push(w)
+        velocity = velocity.push(v)
+    }
+    let result = Model(steps: steps, seed: seed, cursor: cursor, weights: weights, velocity: velocity)
+    if encode(result) != record { return Err("The checkpoint is damaged or noncanonical.") }
+    Ok(result)
+}
+
+fn restore(path: String) -> Result[Model, String] {
+    let file = open_file(path)?
+    let line = read_line(file)?
+    match read_line(file) {
+        Ok(_) => { return Err("The checkpoint contains trailing records.") }
+        Err(reason) => { if reason != "eof" { return Err(reason) } }
+    }
+    decode(line)
+}
+
+fn prediction(m: Model) { predict(input(m, 0.5, 0.75)) }
+
+pub fn launch_training(mode: String) -> Result[Int, String] {
+    let path = arg(1)?
+    let parallel = workers_supported()
+    if mode == "train" {
+        match open_file(path) {
+            Ok(_) => { return Err("Choose a fresh checkpoint path.") }
+            Err(reason) => { if reason != "open" { return Err(reason) } }
+        }
+        let checkpoint = train_to(initial(), 32, parallel)?
+        write_file(path, concat(encode(checkpoint), "\n"))?
+        let artifact = restore(path)?
+        if encode(artifact) != encode(checkpoint) or prediction(artifact) != prediction(checkpoint) {
+            return Err("The restored prediction changed.")
+        }
+        print("Saved step 32. Prediction at (0.5, 0.75)")
+        print(prediction(artifact))
+        return Ok(0)
+    }
+    let checkpoint = restore(path)?
+    if checkpoint.steps != 32 { return Err("Expected the step-32 checkpoint.") }
+    let next = step_model(checkpoint, parallel)?
+    let control = train_to(initial(), 33, false)?
+    if encode(next) != encode(control) { return Err("The resumed update differs from the serial reference.") }
+    let final = train_to(next, STEPS, parallel)?
+    let baseline = train_to(control, STEPS, false)?
+    if encode(final) != encode(baseline) { return Err("The final parameters differ from the serial reference.") }
+    print("Matched steps 33 and 96. Prediction at (0.5, 0.75)")
+    print(prediction(final))
+    Ok(0)
+}
+
+pub fn checkpoint_checks() -> Result[Bool, String] {
+    let state = train_to(initial(), 32, workers_supported())?
+    let serial = train_to(initial(), 32, false)?
+    if encode(state) != encode(serial) { return Ok(false) }
+    let resumed = decode(encode(state))?
+    if prediction(resumed) != prediction(state) { return Ok(false) }
+    let a = train_to(resumed, 33, workers_supported())?
+    let b = train_to(serial, 33, false)?
+    if encode(a) != encode(b) { return Ok(false) }
+    let final = train_to(a, STEPS, workers_supported())?
+    let control = train_to(b, STEPS, false)?
+    let gap = prediction(final) - 4.25
+    Ok(encode(final) == encode(control) and gap > -0.001 and gap < 0.001)
+}
+
+fn rejected(line: String) -> Bool {
+    match decode(line) { Ok(_) => false, Err(_) => true }
+}
+
+test "serial and process-sharded updates agree after checkpoint restoration" {
+    assert match checkpoint_checks() { Ok(ok) => ok, Err(problem) => { print(problem); false } }
+    assert rejected(concat(encode(initial()), "0"))
+    assert rejected("tachyon-dense-q20-v1,0,43,0,1,1,1,1,0,0,0,0,7")
+    assert rejected("tachyon-dense-q20-v1,0,42,-1,1,1,1,1,0,0,0,0,7")
+    assert rejected("tachyon-dense-q20-v1,0,42,0,99999999999,1,1,1,0,0,0,0,7")
+}

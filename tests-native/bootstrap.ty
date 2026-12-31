@@ -1,0 +1,64 @@
+// The only binaries executed here are the pinned driver for this host,
+// the clean compiler and test programs built in a private directory.
+fn call(cmd: List[String]) -> Result[Int,String] {
+    if run_process(cmd) != 0 { return Err(cmd.join(" ")) }
+    Ok(0)
+}
+
+fn refuse(cmd: List[String]) -> Result[Int,String] {
+    if run_files(cmd,"-","-","-") != 1 { return Err(f"Expected a diagnostic from {cmd.join(" ")}") }
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let dir = arg(0)?
+    if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Use a fresh test directory.") }
+    for target in ["linux-x86_64","macos-arm64"] {
+        let binary = f"{dir}/{target}"
+        call(["./bin/tachyon","bootstrap/driver.ty","--target",target,"--production","-o",binary])?
+        call(["/usr/bin/cmp",binary,f"bootstrap/native-{target}"])?
+    }
+    let host = if target_id() == 0 { "macos-arm64" } else { "linux-x86_64" }
+    let driver = f"{dir}/{host}"
+    call([driver,"test","examples/report","--dev"])?
+    call([driver,"test","tools/evidence.ty","--production"])?
+    call([driver,"check","examples/chains.ty"])?
+    refuse([driver,"--verify","extra"])?
+    refuse([driver,"check","examples/chains.ty","--production","extra"])?
+    let lib = f"{dir}/bootstrap"
+    let build = f"{dir}/build"
+    if not make_directory(lib) or not make_directory(build) { return Err("Cannot create bootstrap fixture.") }
+    let name = if target_id() == 0 { "tachyon-arm64" } else { "tachyon-linux-x86_64" }
+    call(["/bin/cp",f"bootstrap/{name}.sha256",lib])?
+    call(["/bin/cp","-R","compiler",dir])?
+    call(["/bin/cp","bootstrap/compat.ty",lib])?
+    call(["/bin/cp","build/tachyon",build])?
+    call(["/bin/cp","build/tachyon",f"{dir}/previous"])?
+    call(["/bin/cp","examples/chains.ty",dir])?
+    if not change_directory(dir) { return Err("Cannot enter bootstrap fixture.") }
+    write_file(f"bootstrap/{name}","damaged")?
+    if run_files([driver,"--verify"],"-","-","rejected") != 1 { return Err("Accepted a damaged seed.") }
+    let log = open_file("rejected")?
+    if read_line(log)? != "Bootstrap checksum mismatch. Check the seed and its digest." {
+        return Err("Unexpected seed diagnostic.")
+    }
+    call(["/usr/bin/cmp","previous","build/tachyon"])?
+    call([driver,"build","chains.ty","--production"])?
+    refuse([driver,"build","chains.ty","--dev"])?
+    write_file("expected","110\n")?
+    for mode in ["--dev","--production"] {
+        if run_files([driver,"run","chains.ty",mode],"-",f"output{mode}","") != 0 {
+            return Err("Cannot run a single source with the native driver.")
+        }
+        call(["/usr/bin/cmp","expected",f"output{mode}"])?
+    }
+    print("Both driver images reproduced. Damaged seed rejected. Previous compiler preserved.")
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

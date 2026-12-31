@@ -182,3 +182,46 @@ fn main() {
     b = Box(xs: [1])
     result.sum()
 }
+
+// case growth-aliased-receiver pass 6\n10\n
+fn main() {
+    var a: List[Int] = []
+    for i in 1 to 3 { a = a.push(i) }
+    let saved = a
+    a = a.push(a.len()+1)
+    print(saved.sum())
+    a.sum()
+}
+
+// case growth-view-keeps-original pass 3\n20\n
+fn main() {
+    var a = [1,2]
+    a = a.push(3)
+    let part = a.slice(0,2)
+    a = a.push(14)
+    print(part.at(0)+part.at(1))
+    a.sum()
+}
+
+// case growth-borrow-conflict reject
+fn main() {
+    var a = [1,2]
+    let view = borrow(a)
+    a = a.push(3)
+    view.sum()
+}
+
+// case growth-reject-wrong-item reject
+fn main() {
+    var a = [1,2]
+    a = a.push("hello")
+    a.sum()
+}
+
+// case growth-overflow-still-traps overflow
+fn main() {
+    var a: List[Int] = []
+    a = a.push(9223372036854775807)
+    a = a.push(a.at(0)+1)
+    a.len()
+}

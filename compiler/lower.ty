@@ -430,7 +430,11 @@ fn cg_call(n, free, tail, update, stop, replacement) {
     var skip = 0
     if native {
         let action = cg_intrinsic(target)
-        if update >= 0 and (mem(n+3) == 8 or mem(n+3) == 9) {
+        if update >= 0 and mem(n+3) == 11 {
+            cg_immediate(2,if staged == 0 {1} else {2})
+            cg_load(3,31,update)
+            cg_call_native(rt("rt_grow_push"))
+        } else if update >= 0 and (mem(n+3) == 8 or mem(n+3) == 9) {
             cg_immediate(3,if staged == 0 {1} else {2})
             cg_load(4,31,update)
             cg_immediate(5,if mem(n+3) == 8 {16} else {8})
@@ -540,7 +544,7 @@ fn cg_bind(slot, rhs, replacing, free) {
     if replacing != 0 and mem(rhs) == 13 and layout(mem(rhs + 6)) == 0 {
         let flag = mem(rhs + 3)
         let receiver = mem(rhs + 2)
-        reuse = (flag == 5 or flag == 6 or flag == 8 or flag == 9) and mem(receiver) == 2 and mem(receiver + 1) == slot
+        reuse = (flag == 5 or flag == 6 or flag == 8 or flag == 9 or flag == 11) and mem(receiver) == 2 and mem(receiver + 1) == slot
     }
     let replacement = if replacing != 0 and mem(rhs) == 12 and cg_owned(rhs) {
         cg_replacement(slot,rhs)

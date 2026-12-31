@@ -19,7 +19,8 @@ compiler=${TACHYON:-"$root/bin/tachyon"}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-x86.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-"$root/tests-native/prepare" "$tmp/cases"
+tmp=$(CDPATH= cd -P "$tmp" && pwd)
+"$root/bin/tachyon" run "$root/tests-native/prepare.ty" --production -- "$root" "$tmp/cases"
 for mode in dev production; do
     for id in example-typed_tensors input-prompts input-positive-overflow; do
         file="$tmp/cases/$id"

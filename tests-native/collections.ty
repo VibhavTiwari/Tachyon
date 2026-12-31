@@ -1,0 +1,102 @@
+// The child is compiled separately in both modes. Its stdout remains the
+// contract, including order, exact line endings and the empty input.
+fn emit_rows() {
+    let n = input[Int]()
+    let stride = 2*n+1
+    var m: Map[Int, Int] = {}
+    var s: Set[Int] = set()
+    for i in 0 until n {
+        let key = i * stride
+        m = m.put(key, i*5)
+        s = s.insert(key)
+    }
+    let previous = m
+    for i in 0 until n {
+        let k = i * stride
+        if i % 2 == 0 { m = m.put(k, 7-i); s = s.insert(k) }
+        if i % 3 == 0 { m = m.delete(k); s = s.remove(k) }
+    }
+    for i in 0 until n {
+        let k = i * stride
+        print(previous.at(k))
+        print(m.get_or(k,-77777))
+        print(s.contains(k))
+    }
+    print(m.len())
+    print(s.len())
+    for k in m.keys() { print(k) }
+    let ordered = previous.values().sort_by(fn(x) { -x })
+    print(ordered.take(10).sum())
+}
+
+// Calculate expected values from the input position without a map, set,
+// deletion or sort. Print the keys in a separate pass over the input.
+fn oracle(n: Int) -> String {
+    var lines: List[String] = []
+    var count = 0
+    var total = 0
+    for i in 0 until n {
+        lines = lines.push(text_int(i * 5))
+        if i % 3 == 0 {
+            lines = lines.push("-77777").push("false")
+        } else {
+            let current = if i % 2 == 0 { 7 - i } else { i * 5 }
+            lines = lines.push(text_int(current)).push("true")
+            count = count + 1
+        }
+        if i >= n - 10 { total = total + i * 5 }
+    }
+    lines = lines.push(text_int(count)).push(text_int(count))
+    for i in 0 until n {
+        if i % 3 != 0 { lines = lines.push(text_int(i * (2 * n + 1))) }
+    }
+    concat(lines.push(text_int(total)).join("\n"), "\n")
+}
+
+fn matches(path: String, expected: String) -> Result[Bool, String] {
+    let source = open_file(path)?
+    var index = 0
+    while true {
+        let n = read_block(source, 0, 4096)
+        if n < 0 or n > textlen(expected) - index { return Ok(false) }
+        if n == 0 { break }
+        for i in 0 until n {
+            if octet(i) != textbyte(expected, index + i) { return Ok(false) }
+        }
+        index = index + n
+    }
+    Ok(index == textlen(expected))
+}
+
+fn verify(dir: String) -> Result[Int, String] {
+    if textbyte(dir, 0) != 47 or not make_directory(dir) { return Err("Use a new absolute test directory.") }
+    workspace(512)
+    for mode in ["--dev", "--production"] {
+        let app = f"{dir}/probe{mode}"
+        if run_process(["./bin/tachyon", "tests-native/collections.ty", mode, "-o", app]) != 0 {
+            return Err("Could not compile the collection probe.")
+        }
+        for n in [0, 1, 17, 127, 512] {
+            let output = f"{app}-{n}"
+            let data = f"{output}.in"
+            write_file(data, f"{n}\n")?
+            if run_files([app], data, output, "") != 0 or not matches(output, oracle(n))? {
+                return Err(f"Incorrect collection results at {n} items in {mode}.")
+            }
+        }
+    }
+    print("Map, set, ordering and shared-copy comparisons passed at five sizes.")
+    Ok(0)
+}
+
+fn main() {
+    match arg(0) {
+        Ok(dir) => {
+            match verify(dir) {
+                Ok(status) => quit(status)
+                Err(problem) => { print(problem); quit(1) }
+            }
+        }
+        Err(problem) => { if problem != "argument" { quit(1) }; emit_rows() }
+    }
+}

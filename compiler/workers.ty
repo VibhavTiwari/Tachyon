@@ -10,15 +10,19 @@ fn worker_call(id,args) {
         else if isname(id,"shared_store") { "rt_shared_store" }
         else if isname(id,"worker_fork") { "rt_worker_fork" }
         else if isname(id,"worker_join") { "rt_worker_join" }
+        else if isname(id,"worker_poll") { "rt_worker_poll" }
+        else if isname(id,"worker_cancel") { "rt_worker_cancel" }
+        else if isname(id,"process_id") { "rt_process_id" }
+        else if isname(id,"monotonic_us") { "rt_monotonic_us" }
         else { "" }
     if textlen(label) == 0 { 0 } else {
-        let count = if isname(id,"workers_supported") { 0 }
+        let count = if isname(id,"workers_supported") or isname(id,"monotonic_us") or isname(id,"process_id") { 0 }
             else if isname(id,"shared_store") { 2 } else { 1 }
         seq_check(args,count)
         if count > 0 { need(typ(args),1) }
         if count == 2 { need(typ(mem(args+5)),1) }
         require_runtime(46)
-        native(label,args,if count == 0 {2} else {1},0)
+        native(label,args,if isname(id,"workers_supported") {2} else {1},0)
     }
 }
 
@@ -143,29 +147,41 @@ fn worker_spawn() {
     r_ret()
 }
 
-fn worker_wait() {
-    r_label("rt_worker_join")
+fn worker_wait_call(poll: Bool) {
+    r_label(if poll {"rt_worker_poll"} else {"rt_worker_join"})
     worker_slot()
     r_b_cond(0,".worker.error")
-    r_label(".worker.retry")
+    let retry = if poll {".worker.poll"} else {".worker.retry"}
+    r_label(retry)
     r_ldr(9,27,232)
     r_ldr(0,9,0)
     r_str(31,27,240)
     r_add_imm(1,27,240)
-    r_mov_imm(2,0)
-    if mem(157) == 2 { r_add_imm(3,27,560) } else { r_mov_imm(3,0) }
+    r_mov_imm(2,if poll {1} else {0})
+    if band(mem(157),2) != 0 { r_add_imm(3,27,560) } else { r_mov_imm(3,0) }
     host_syscall(7)
     r_b_cond(3,".worker.reaped")
     r_mov_imm(9,4) // EINTR
     r_cmp(0,9)
-    r_b_cond(0,".worker.retry")
+    r_b_cond(0,retry)
     // A host which ignores SIGCHLD can reap a worker before wait4. Do not
     // report success or leave an unusable pid blocking the slot.
     r_mov_imm(9,10) // ECHILD
     r_cmp(0,9)
     r_b_cond(1,".worker.error")
     r_mov_imm(0,0)
+    r_b(".worker.clear")
+}
+
+fn worker_wait() {
+    worker_wait_call(false)
+    worker_wait_call(true)
     r_label(".worker.reaped")
+    r_cmp(0,31)
+    r_b_cond(1,".worker.clear")
+    r_mov_imm(0,-3)
+    r_ret()
+    r_label(".worker.clear")
     r_ldr(9,27,232)
     r_str(31,9,0)
     r_ldr(9,27,264)
@@ -204,7 +220,17 @@ fn runtime_workers() {
         r_ret()
         worker_spawn()
         worker_wait()
+        worker_cancel_code()
+        worker_clock()
+        r_label("rt_process_id")
+        host_syscall(20)
+        r_ret()
     } else {
+        r_label("rt_process_id")
+        r_label("rt_worker_poll")
+        r_label("rt_worker_cancel")
+        r_label("rt_monotonic_us")
+        r_b(".worker.error")
         r_label("rt_shared_load")
         r_label("rt_shared_store")
         r_b("err_bounds")
@@ -215,4 +241,89 @@ fn runtime_workers() {
     r_label(".worker.error")
     r_mov_imm(0,-1)
     r_ret()
+}
+
+// Only signal a live, unreaped child of this single-threaded process.
+// If the host ignores SIGCHLD its kernel may recycle the PID before kill.
+// Refuse cancellation in that case. Never signal a caller-supplied PID.
+fn worker_cancel_code() {
+    r_label("rt_worker_cancel")
+    input_frame(64)
+    r_str(0,31,8)
+    r_bl("rt_worker_poll")
+    r_mov_imm(9,-3)
+    r_cmp(0,9)
+    r_b_cond(1,".cancel.done")
+    r_mov_imm(0,if mem(40) == 0 {20} else {17})
+    r_mov_imm(1,0)
+    r_add_imm(2,31,16)
+    r_mov_imm(3,8)
+    host_syscall(46)
+    r_b_cond(2,".cancel.refuse")
+    r_ldr(9,31,16)
+    r_cmp(9,31)
+    r_b_cond(1,".cancel.refuse")
+    // Reject nondefault flags, including SA_NOCLDWAIT.
+    r_ldr(9,31,24)
+    r_cmp(9,31)
+    r_b_cond(1,".cancel.refuse")
+    r_ldr(9,27,232)
+    r_ldr(0,9,0)
+    r_cmp(0,31)
+    r_b_cond(13,".cancel.refuse")
+    r_mov_imm(1,9)
+    r_mov_imm(2,1)
+    host_syscall(37)
+    r_b_cond(3,".cancel.reap")
+    r_mov_imm(9,3)
+    r_cmp(0,9)
+    r_b_cond(1,".cancel.refuse")
+    r_label(".cancel.reap")
+    r_ldr(0,31,8)
+    input_leave(64)
+    r_b("rt_worker_join")
+    r_label(".cancel.refuse")
+    r_mov_imm(0,-1)
+    r_label(".cancel.done")
+    input_leave(64)
+    r_ret()
+}
+
+fn worker_clock() {
+    r_label("rt_monotonic_us")
+    if mem(40) == 0 {
+        // Apple Silicon exposes the virtual counter and its frequency.
+        r_bits(3573759967) // isb
+        r_bits(3577471049) // mrs x9,cntvct_el0
+        r_bits(3577470986) // mrs x10,cntfrq_el0
+        r_cmp(10,31)
+        r_b_cond(0,".worker.error")
+        r_udiv(11,9,10)
+        r_msub(9,11,10,9)
+        r_mov_imm(12,1000000)
+        r_mul(9,9,12)
+        r_udiv(9,9,10)
+        r_mul(11,11,12)
+        r_add(0,11,9)
+        r_ret()
+    } else {
+        input_frame(32)
+        r_mov_imm(0,1)
+        r_add_imm(1,31,8)
+        host_syscall(452)
+        r_b_cond(2,".clock.error")
+        r_ldr(9,31,8)
+        r_ldr(10,31,16)
+        r_mov_imm(11,1000000)
+        r_mul(9,9,11)
+        r_mov_imm(11,1000)
+        r_udiv(10,10,11)
+        r_add(0,9,10)
+        input_leave(32)
+        r_ret()
+        r_label(".clock.error")
+        input_leave(32)
+        r_b(".worker.error")
+    }
+    0
 }

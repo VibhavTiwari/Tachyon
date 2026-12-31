@@ -1,14 +1,20 @@
 module main
+from lowering import image
 from bdd import setup
 from source import verify
 
 type Signal { bits: List[Int], valid: Int }
 
+fn check(path: String) -> Result[String, String] {
+    if path == "image" { return image(arg(1)?) }
+    verify(path)
+}
+
 fn main() {
     setup()
     match arg(0) {
         Ok(path) => {
-            match verify(path) {
+            match check(path) {
                 Ok(message) => { print(message) }
                 Err(problem) => {
                     print(problem)

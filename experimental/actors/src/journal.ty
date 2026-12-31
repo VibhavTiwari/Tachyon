@@ -1,0 +1,268 @@
+module journal
+from replica import open_stream
+from replica import start_stream
+from replica import checkpoint
+from replica import describe
+from replica import admit
+from replica import advance
+from replica import drain
+
+// Strict signed decimal without a trap on -9223372036854775808 or on a
+// corrupt input one past either limit. Accumulate negative magnitudes.
+fn number(s: String) -> Result[Int, String] {
+    let size = textlen(s)
+    if size == 0 or size > 20 { return Err("Invalid integer.") }
+    let negative = textbyte(s, 0) == 45
+    let first = if negative { 1 } else { 0 }
+    if size == first or (textbyte(s, first) == 48 and size != 1) { return Err("Noncanonical integer.") }
+    var n = 0
+    for i in first until size {
+        let digit = textbyte(s, i) - 48
+        if digit < 0 or digit > 9 { return Err("Invalid digit.") }
+        if n < -922337203685477580 or (n == -922337203685477580 and digit > (if negative { 8 } else { 7 })) {
+            return Err("Integer exceeds range.")
+        }
+        n = n * 10 - digit
+    }
+    if negative { Ok(n) } else { Ok(-n) }
+}
+
+fn image_line(snapshot: Image) -> String {
+    let id = snapshot.channel
+    let seq = snapshot.seq
+    let active = snapshot.active
+    let backup = snapshot.backup
+    let payload = snapshot.payload
+    f"{id} {seq} {active} {backup} {payload}"
+}
+
+fn parse_image(line: String) -> Result[Image, String] {
+    let items = line.split(" ")
+    if items.len() != 5 { return Err("Missing state fields.") }
+    let id = number(items.at(0))?
+    let seq = number(items.at(1))?
+    let active = number(items.at(2))?
+    let backup = number(items.at(3))?
+    let payload = number(items.at(4))?
+    Ok(Image(channel: id, seq: seq, active: active, backup: backup, payload: payload))
+}
+
+fn parse_packet(id: Int, parts: List[String]) -> Result[Packet, String] {
+    let seq = number(parts.at(0))?
+    let op = parts.at(1)
+    let payload = number(parts.at(2))?
+    if op == "add" { return Ok(Packet(channel: id, seq: seq, message: Add(payload))) }
+    if op == "switch" { return Ok(Packet(channel: id, seq: seq, message: SwitchTo(payload))) }
+    if op == "revert" and payload == 0 { return Ok(Packet(channel: id, seq: seq, message: Revert)) }
+    Err("Unknown operation.")
+}
+
+// Detect accidental corruption only. A trusted, single-writer directory
+// is required. This check does not authenticate files.
+fn checksum(text: String) -> Int {
+    var value = 1
+    for i in 0 until textlen(text) { value = (value * 257 + textbyte(text, i)) % 4294967291 }
+    value
+}
+
+fn lines(journal: Journal) -> Result[List[String], String] {
+    let capacity = journal.capacity
+    let committed = journal.records.len()
+    let waiting = journal.inbox.len()
+    var rows = [f"counter-v1 {capacity} {committed} {waiting}", image_line(journal.base), image_line(journal.live)]
+    for row in journal.records {
+        let data = describe(row.packet)?
+        let result = row.outcome
+        rows = rows.push(f"{data} {result}")
+    }
+    for packet in journal.inbox { rows = rows.push(describe(packet)?) }
+    let check = checksum(rows.join("\n"))
+    Ok(rows.push(f"end {check}"))
+}
+
+pub fn save(path: String, journal: Journal) -> Result[Int, String] {
+    let rows = lines(journal)?
+    write_file(path, concat(rows.join("\n"), "\n"))
+}
+
+// Save first. The caller can acknowledge and publish the returned state
+// only after write_file has synced the new file and replaced the old one.
+pub fn accept_saved(path: String, journal: Journal, packet: Packet) -> Result[Journal, String] {
+    let candidate = admit(journal, packet)?
+    save(path, candidate)?
+    Ok(candidate)
+}
+
+pub fn step_saved(path: String, journal: Journal) -> Result[Journal, String] {
+    let candidate = advance(journal)?
+    save(path, candidate)?
+    Ok(candidate)
+}
+
+fn decode(rows: List[String]) -> Result[Journal, String] {
+    if rows.len() < 4 or rows.len() > 772 { return Err("Invalid journal length.") }
+    let words = rows.first().split(" ")
+    if words.len() != 4 or words.first() != "counter-v1" { return Err("Unknown journal.") }
+    let capacity = number(words.at(1))?
+    let committed = number(words.at(2))?
+    let waiting = number(words.at(3))?
+    if committed < 0 or committed > 512 or waiting < 0 or waiting > 256 or
+        rows.len() != 4 + committed + waiting { return Err("Journal length mismatch.") }
+    let checked = checksum(rows.take(rows.len() - 1).join("\n"))
+    if rows.last() != f"end {checked}" { return Err("Damaged journal.") }
+    let base = parse_image(rows.at(1))?
+    var journal = open_stream(base, capacity)?
+    for i in 0 until committed {
+        let fields = rows.at(i + 3).split(" ")
+        if fields.len() != 4 { return Err("Missing outcome.") }
+        let packet = parse_packet(base.channel, fields)?
+        if packet.seq <= journal.live.seq { return Err("Duplicate committed packet.") }
+        journal = advance(admit(journal, packet)?)?
+        if journal.records.last().outcome != fields.last() { return Err("Unexpected replay outcome.") }
+    }
+    if image_line(journal.live) != rows.at(2) { return Err("Recovered state differs.") }
+    var previous = journal.live.seq
+    for i in 0 until waiting {
+        let fields = rows.at(3 + committed + i).split(" ")
+        if fields.len() != 3 { return Err("Missing command.") }
+        let packet = parse_packet(base.channel, fields)?
+        if packet.seq <= previous { return Err("Duplicate or unsorted pending packet.") }
+        journal = admit(journal, packet)?
+        previous = packet.seq
+    }
+    Ok(journal)
+}
+
+pub fn restore(path: String) -> Result[Journal, String] {
+    let file = open_file(path)?
+    var data: List[String] = []
+    while true {
+        match read_line(file) {
+            Ok(line) => {
+                if data.len() >= 772 or textlen(line) > 160 { return Err("Oversize journal.") }
+                data = data.push(line)
+            }
+            Err(problem) => {
+                if problem != "eof" { return Err(problem) }
+                break
+            }
+        }
+    }
+    decode(data)
+}
+
+fn rejected(result: Result[Journal, String]) -> Bool {
+    match result { Ok(_) => false, Err(_) => true }
+}
+
+fn round_trip() -> Result[Int, String] {
+    let low = -9223372036854775808
+    let high = 9223372036854775807
+    if number(text_int(low))? != low or number(text_int(high))? != high { return Err("Broken integer boundary.") }
+    var journal = start_stream(1, -2, 7)?
+    let commands = [Add(3), SwitchTo(2), Add(4), Revert, Add(high), Add(low)]
+    for action in commands {
+        let packet = Packet(channel: 1, seq: journal.inbox.len() + 1, message: action)
+        journal = admit(journal, packet)?
+    }
+    journal = advance(advance(journal)?)?
+    let rows = lines(journal)?
+    let live = decode(rows)?
+    if live.live.active != 2 or live.live.payload != 3 or live.inbox.len() != 4 { return Err("Bad snapshot.") }
+    let finished = drain(decode(lines(checkpoint(live))?)?)?
+    if finished.live.active != 1 or finished.live.payload != low + 5 or finished.records.at(2).outcome != "rejected" {
+        return Err("Lost command after checkpoint.")
+    }
+    for i in 0 until rows.len() {
+        if not rejected(decode(rows.update(i, "?"))) { return Err("Damaged row accepted.") }
+    }
+    if not rejected(decode(rows.pop())) or not rejected(decode(rows.push(""))) { return Err("Bad framing.") }
+    // A valid checksum must not excuse an invalid transition or snapshot.
+    for i in [2, 3, 4, 5] {
+        let changed = if i == 2 { "1 2 2 1 5" } else if i == 5 { "1 add 1" } else { "1 add 3 rejected" }
+        let edited = rows.update(i, changed).pop()
+        let check = checksum(edited.join("\n"))
+        if not rejected(decode(edited.push(f"end {check}"))) { return Err("Impossible trace accepted.") }
+    }
+    Ok(0)
+}
+
+test "bounded journals check sequence, outcome, state and integer limits" {
+    for value in ["", "-0", "00", "0x5", "-", "+1", "-9223372036854775809", "9223372036854775808"] {
+        match number(value) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+    match round_trip() {
+        Ok(code) => { assert code == 0 }
+        Err(problem) => { print(problem); assert false }
+    }
+}
+
+fn in_time(start: Int) -> Bool {
+    let now = monotonic_us()
+    now >= start and now - start < 5000000
+}
+
+fn writer(path: String, start: Int) -> Result[Int, String] {
+    var next = restore(path)?
+    while in_time(start) {
+        // Keep at least one command pending even if the parent is descheduled.
+        if next.inbox.len() > 1 { next = step_saved(path, next)? }
+    }
+    Err("Writer was not interrupted.")
+}
+
+// Test with a separate writer and no shared result map. After observing a
+// newly published generation, terminate the writer in its update loop.
+pub fn recovery_check(directory: String) -> Result[Int, String] {
+    if not workers_supported() or textlen(directory) == 0 { return Err("Supply a fresh directory on a worker host.") }
+    let path = concat(directory, "/counter.tyq")
+    match open_file(path) {
+        Ok(_) => { return Err("Use an empty test directory.") }
+        Err(problem) => { if problem != "open" { return Err(problem) } }
+    }
+    var journal = start_stream(7, 0, 256)?
+    for seq in 1 to 256 {
+        let packet = Packet(channel: 7, seq: seq, message: Add(seq))
+        journal = admit(journal, packet)?
+    }
+    save(path, journal)?
+    let start = monotonic_us()
+    if start < 0 { return Err("Clock unavailable.") }
+    let worker = worker_fork(0)
+    if worker < 0 { return Err("Cannot launch writer.") }
+    if worker == 0 {
+        match writer(path, start) {
+            Ok(code) => quit(code)
+            Err(_) => quit(1)
+        }
+    }
+    var progressed = false
+    while in_time(start) {
+        match restore(path) {
+            Ok(snapshot) => {
+                if snapshot.live.seq > 0 { progressed = true; break }
+            }
+            Err(_) => { break }
+        }
+    }
+    let status = worker_cancel(0)
+    if status != -2 { return Err("Writer did not exit by signal.") }
+    if not progressed { return Err("No commit observed.") }
+    let current = restore(path)?
+    let through = current.live.seq
+    let waiting = current.inbox.len()
+    if through == 0 or waiting == 0 or through + waiting != 256 or current.live.payload != through * (through + 1) / 2 {
+        return Err("Missing or duplicated work.")
+    }
+    let restored = drain(current)?
+    save(path, checkpoint(restored))?
+    let final = restore(path)?
+    if final.live.seq != 256 or final.live.payload != 32896 or final.inbox.len() != 0 {
+        return Err("Unexpected final state.")
+    }
+    print(f"Writer status {status}, committed {through}, recovered {waiting}, final total 32896.")
+    Ok(0)
+}

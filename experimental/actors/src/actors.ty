@@ -216,6 +216,24 @@ fn enqueue(id: Int, operation: Int, payload: Int) -> Result[Int, String] {
     Ok(push_message(p, operation, payload))
 }
 
+pub fn actor_kind(id: Int) -> Result[Int, String] {
+    let p = lookup(id)
+    if p == 0 { return Err("Unknown actor.") }
+    Ok(mem(p + 3))
+}
+
+// Preflight the complete batch. No other actor can run between this check
+// and the last copy. The queue stores only the values, never a reference.
+pub fn post_many(id: Int, read values: List[Int]) -> Result[Int, String] {
+    let p = lookup(id)
+    if p == 0 { return Err("Unknown actor.") }
+    if values.len() == 0 { return Err("Supply at least one message.") }
+    if values.len() > mem(2) - mem(p + 9) { return Err("Mailbox full.") }
+    if mem(p + 12) != 0 { return Err("Mailbox reserved.") }
+    for i in 0 until values.len() { push_message(p, 0, values.at(i)) }
+    Ok(mem(p + 9))
+}
+
 pub fn post(id: Int, message: Int) -> Result[Int, String] { enqueue(id, 0, message) }
 
 // Allocation-free admission when a caller treats all rejections alike.

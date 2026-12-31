@@ -11,7 +11,7 @@ from expression import evaluate
 // generate/propagate for addition. Signed overflow follows from signs.
 // The checked source interpreter instead uses a two's-complement adder
 // and compares the carry entering and leaving the sign bit.
-fn reference(op: Int, a: Signal, b: Signal) -> Signal {
+pub fn reference(op: Int, a: Signal, b: Signal) -> Signal {
     var bits: List[Int] = []
     var carry = 0
     for i in 0 until 64 {

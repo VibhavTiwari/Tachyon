@@ -338,6 +338,18 @@ fn type_variant(t, id, index) {
     part
 }
 
+// A project function can have a module-private symbol or an import alias.
+// A field uses its spelling in the source, independent of that namespace.
+// The token immediately before the cursor is the field's identifier.
+fn field_spelling(id) {
+    if mem(137) == 0 or mem(137) == 83 { id } else {
+        let p = mem(mem(3)-2)
+        var n = 0
+        while alpha(octet(p+n)) or digit(octet(p+n)) { n = n+1 }
+        if n == 0 { id } else { intern(p,n) }
+    }
+}
+
 fn type_field(t, id, index) {
     var p = mem(t + 1)
     while p != 0 {
@@ -363,7 +375,7 @@ fn datatype() {
     var last = 0
     while token() != 125 {
         let key = name()
-        let part = if kind(t) == 31 { type_field(t, key, count) } else { type_variant(t, key, count) }
+        let part = if kind(t) == 31 { type_field(t, field_spelling(key), count) } else { type_variant(t, key, count) }
         if last == 0 { poke(t + 1, part) } else { linknodes(last, part) }
         last = part
         count = count + 1

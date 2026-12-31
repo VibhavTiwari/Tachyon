@@ -1,0 +1,7 @@
+assume A and B
+hyp A and B
+second
+hyp A and B
+first
+pair
+intro

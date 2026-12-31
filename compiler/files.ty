@@ -17,6 +17,8 @@ fn file_keywords() {
     poke(symbol("join")+9,-13)
     poke(symbol("char_count")+9,-14)
     poke(symbol("byte_count")+9,-15)
+    poke(symbol("write_block")+9,-16)
+    poke(symbol("read_block")+9,-17)
 }
 
 fn file_name(id) { mem(id+9) < 0 }
@@ -193,7 +195,8 @@ fn file_path() {
     r_label(".file.bad_path")
     r_mov_imm(0,0)
     r_ret()
-    cg_error_text(".file.path_error","path")
+    if mem(38) != 0 or mem(39) != 0 { cg_error_text(".file.path_error","path") }
+    0
 }
 
 // A File owns its stream buffer. Header word -24 is the layout tag,
@@ -374,9 +377,18 @@ fn file_temporary() {
 
 fn file_transfer() {
     r_ldr(1,31,24)
+    if band(mem(39),2) != 0 {
+        r_cmp(1,31)
+        r_b_cond(1,".write.text")
+        r_ldr(1,31,40)
+        r_ldr(2,31,48)
+        r_b(".write.begin")
+        r_label(".write.text")
+    }
     r_ldr(2,1,0)
     r_add_imm(1,1,8)
     r_sub_imm(2,2,1)
+    if band(mem(39),2) != 0 { r_label(".write.begin") }
     r_str(2,31,56)
     r_label(".write.next")
     r_cmp(2,31)
@@ -408,9 +420,15 @@ fn file_transfer() {
     r_b(".write.abort")
 
     r_label(".write.flush")
+    if mem(39) > 4 {
+        r_ldr(0,31,312)
+        r_cmp(0,31)
+        r_b_cond(1,".write.close")
+    }
     r_ldr(0,31,32)
     host_syscall(95)
     r_b_cond(2,".write.abort")
+    if mem(39) > 4 { r_label(".write.close") }
     r_ldr(0,31,32)
     host_syscall(6)
     r_b_cond(2,".write.remove")
@@ -446,12 +464,41 @@ fn file_dispose() {
 // Stack slots hold the live paths, input string, descriptor, transfer
 // cursor and counts. Only the final rename publishes the new contents.
 fn file_writer() {
+    // Only disposable text fixtures may skip the disk durability barrier.
+    // Preserve the same private temp, complete write, close and rename.
+    if mem(39) > 4 {
+        r_label("rt_write_scratch")
+        input_frame(320)
+        r_str(1,31,24)
+        r_str(31,31,304)
+        r_mov_imm(9,1)
+        r_str(9,31,312)
+        r_b(".write.path")
+    }
+    if band(mem(39),2) != 0 {
+        r_label("rt_write_block")
+        r_cmp(1,23)
+        r_b_cond(8,"err_bounds")
+        r_sub(10,23,1)
+        r_cmp(2,10)
+        r_b_cond(8,"err_bounds")
+        input_frame(320)
+        r_add(1,26,1)
+        r_str(1,31,40)
+        r_str(2,31,48)
+        r_str(31,31,24)
+        r_str(31,31,304)
+        r_b(".write.durable")
+    }
     r_label("rt_write_file")
     r_mov_imm(2,0)
     r_label("rt_write_checked")
     input_frame(320)
     r_str(1,31,24)
     r_str(2,31,304)
+    if band(mem(39),2) != 0 { r_label(".write.durable") }
+    if mem(39) > 4 { r_str(31,31,312) }
+    if mem(39) > 4 or band(mem(39),2) != 0 { r_label(".write.path") }
     r_bl(".file.path")
     r_cmp(0,31)
     r_b_cond(0,".write.bad_path")
@@ -499,4 +546,129 @@ fn runtime_files() {
     if mem(38) != 0 { file_reader() }
     if mem(39) != 0 { file_writer() }
     0
+}
+
+// Raw bytes and decoded lines share one cursor. Drain the decoder's
+// read-ahead first. A short read is valid and zero means end of input.
+fn read_file_block() {
+    r_label("rt_read_block")
+    r_cmp(1,23)
+    r_b_cond(8,"err_bounds")
+    r_sub(10,23,1)
+    r_cmp(2,10)
+    r_b_cond(8,"err_bounds")
+    r_add(13,26,1)
+    r_mov(14,2)
+    r_sub_imm(9,0,16)
+    r_ldr(12,9,0)
+    r_ldr(1,0,0)
+    r_ldr(2,0,8)
+    r_cmp(1,2)
+    r_b_cond(0,".block.read")
+    r_mov(9,0)
+    r_mov_imm(0,0)
+    r_label(".block.copy")
+    r_cmp(0,14)
+    r_b_cond(0,".block.done")
+    r_ldrb(3,1,0)
+    r_strb(3,13,0)
+    r_add_imm(13,13,1)
+    r_add_imm(0,0,1)
+    r_add_imm(1,1,1)
+    r_cmp(1,2)
+    r_b_cond(1,".block.copy")
+    r_label(".block.done")
+    r_str(1,9,0)
+    r_ret()
+    r_label(".block.read")
+    r_mov(0,12)
+    r_mov(1,13)
+    r_mov(2,14)
+    host_syscall(3)
+    r_b_cond(3,".block.ok")
+    r_mov_imm(9,4)
+    r_cmp(0,9)
+    r_b_cond(0,".block.read")
+    r_mov_imm(0,-1)
+    r_label(".block.ok")
+    r_ret()
+}
+
+// Inspect the last component without following links. Directory creation
+// never accepts an existing path, even when that path is another directory.
+fn file_metadata() {
+    r_label("rt_change_directory")
+    input_frame(224)
+    r_bl(".file.path")
+    r_cmp(0,31)
+    r_b_cond(0,".metadata.return")
+    r_str(0,31,8)
+    host_syscall(12)
+    r_b_cond(2,".metadata.zero")
+    r_b(".metadata.one")
+    r_label("rt_make_directory")
+    input_frame(224)
+    r_bl(".file.path")
+    r_cmp(0,31)
+    r_b_cond(0,".metadata.return")
+    r_str(0,31,8)
+    if file_at() {
+        r_mov(1,0)
+        r_mov_imm(0,-100)
+        r_mov_imm(2,448)
+    } else { r_mov_imm(1,448) }
+    host_syscall(136)
+    r_b_cond(2,".metadata.zero")
+    r_b(".metadata.one")
+    r_label("rt_path_kind")
+    input_frame(224)
+    r_bl(".file.path")
+    r_cmp(0,31)
+    r_b_cond(1,".metadata.inspect")
+    r_mov_imm(0,-1)
+    r_b(".metadata.return")
+    r_label(".metadata.inspect")
+    r_str(0,31,8)
+    if file_at() {
+        r_mov(1,0)
+        r_mov_imm(0,-100)
+        r_add_imm(2,31,32)
+        r_mov_imm(3,256)
+    } else { r_add_imm(1,31,32) }
+    host_syscall(340)
+    r_b_cond(3,".metadata.exists")
+    r_mov_imm(9,2)
+    r_cmp(0,9)
+    r_b_cond(0,".metadata.zero")
+    r_mov_imm(0,-1)
+    r_b(".metadata.free")
+    r_label(".metadata.exists")
+    let offset = if mem(40) == 0 {4} else if mem(40) == 2 {24} else {16}
+    r_ldrb(9,31,33+offset)
+    r_mov_imm(10,16)
+    r_udiv(9,9,10)
+    r_mov_imm(10,8)
+    r_cmp(9,10)
+    r_b_cond(0,".metadata.one")
+    r_mov_imm(10,4)
+    r_cmp(9,10)
+    r_b_cond(0,".metadata.dir")
+    r_mov_imm(0,3)
+    r_b(".metadata.free")
+    r_label(".metadata.dir")
+    r_mov_imm(0,2)
+    r_b(".metadata.free")
+    r_label(".metadata.one")
+    r_mov_imm(0,1)
+    r_b(".metadata.free")
+    r_label(".metadata.zero")
+    r_mov_imm(0,0)
+    r_label(".metadata.free")
+    r_str(0,31,16)
+    r_ldr(0,31,8)
+    r_bl("rt_free")
+    r_ldr(0,31,16)
+    r_label(".metadata.return")
+    input_leave(224)
+    r_ret()
 }

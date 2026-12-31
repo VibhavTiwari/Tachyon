@@ -1,0 +1,101 @@
+module strings
+
+fn hex4(source: String, start: Int) -> Result[Int, String] {
+    var n = 0
+    for i in start until start + 4 {
+        let c = textbyte(source, i)
+        n = n * 16
+        if c >= 48 and c <= 57 { n = n + c - 48 }
+        else if c >= 65 and c <= 70 { n = n + c - 55 }
+        else if c >= 97 and c <= 102 { n = n + c - 87 }
+        else { return Err(f"Expected a hex digit at byte {i}.") }
+    }
+    Ok(n)
+}
+
+fn nibble(n) {
+    let position = n % 16
+    text_slice("0123456789abcdef", position, position + 1)
+}
+
+fn escaped(n) {
+    let a = nibble(n / 4096)
+    let b = nibble(n / 256)
+    let c = nibble(n / 16)
+    let d = nibble(n)
+    f"\\u{a}{b}{c}{d}"
+}
+
+fn emit(cp) -> String {
+    if cp == 34 { return "\\\"" }
+    if cp == 92 { return "\\\\" }
+    if cp >= 32 and cp <= 126 {
+        let ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+        return text_slice(ascii, cp - 32, cp - 31)
+    }
+    if cp < 65536 { return escaped(cp) }
+    let v = cp - 65536
+    concat(escaped(55296 + v / 1024), escaped(56320 + v % 1024))
+}
+
+// Tachyon strings already contain valid UTF-8. Decode each scalar so raw
+// UTF-8 and escaped text share one representation, including in object keys.
+pub fn quoted(source: String, at: Int) -> Result[Token, String] {
+    if textbyte(source, at) != 34 { return Err(f"Expected a quoted string at byte {at}.") }
+    var p = at + 1
+    var parts = ["\""]
+    while p < textlen(source) {
+        let c = textbyte(source, p)
+        if c == 34 {
+            parts = parts.push("\"")
+            return Ok(Token(wire: parts.join(""), end: p + 1))
+        }
+        if c < 32 { return Err(f"Escape the control character at byte {p}.") }
+        if parts.len() > 4096 { return Err("Too many escaped or non-ASCII segments in one string.") }
+        if c < 127 and c != 92 {
+            let start = p
+            while p < textlen(source) {
+                let b = textbyte(source, p)
+                if b < 32 or b == 34 or b == 92 or b > 126 { break }
+                p = p + 1
+            }
+            parts = parts.push(text_slice(source, start, p))
+            continue
+        }
+        p = p + 1
+        var cp = 0
+        if c == 92 {
+            let e = textbyte(source, p)
+            p = p + 1
+            if e == 34 or e == 47 or e == 92 { cp = e }
+            else if e == 98 { cp = 8 }
+            else if e == 102 { cp = 12 }
+            else if e == 110 { cp = 10 }
+            else if e == 114 { cp = 13 }
+            else if e == 116 { cp = 9 }
+            else if e == 117 {
+                cp = hex4(source, p)?
+                p = p + 4
+                if cp >= 55296 and cp < 56320 {
+                    if textbyte(source, p) != 92 or textbyte(source, p + 1) != 117 {
+                        return Err(f"Expected the second Unicode escape at byte {p}.")
+                    }
+                    let low = hex4(source, p + 2)?
+                    if low < 56320 or low > 57343 { return Err(f"Invalid second surrogate at byte {p}.") }
+                    p = p + 6
+                    cp = 65536 + (cp - 55296) * 1024 + low - 56320
+                } else if cp >= 56320 and cp <= 57343 { return Err(f"An unpaired low surrogate ends at byte {p}.") }
+            } else { return Err(f"Invalid escape ending at byte {p}.") }
+        } else if c == 127 { cp = 127 }
+        else {
+            let extra = if c < 224 { 1 } else if c < 240 { 2 } else { 3 }
+            cp = band(c, shr(63, extra))
+            for i in 0 until extra {
+                cp = cp * 64 + band(textbyte(source, p), 63)
+                p = p + 1
+            }
+        }
+        parts = parts.push(emit(cp))
+    }
+    Err(f"Close the string starting at byte {at}.")
+}

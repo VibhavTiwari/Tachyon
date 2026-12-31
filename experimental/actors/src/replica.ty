@@ -1,0 +1,177 @@
+module replica
+from behavior import counter
+from behavior import valid
+from behavior import observe
+from behavior import convert
+from behavior import accepts
+from behavior import receive
+
+// A single writer owns the channel and allocates strictly increasing
+// sequence numbers. Replicas buffer out-of-order packets inside one
+// bounded window and publish only contiguous prefixes.
+pub fn open_stream(initial: Image, capacity: Int) -> Result[Journal, String] {
+    if initial.channel <= 0 or initial.seq < 0 or capacity < 1 or capacity > 256 {
+        return Err("Invalid channel, sequence or capacity.")
+    }
+    if not valid(counter(), initial.active, initial.payload) { return Err("Invalid counter state.") }
+    if initial.backup != 0 and (initial.active != 2 or initial.backup != 1) {
+        return Err("Invalid rollback target.")
+    }
+    if initial.active == 2 and initial.backup != 1 { return Err("Missing rollback target.") }
+    let empty: List[Record] = []
+    let queue: List[Packet] = []
+    Ok(Journal(base: initial, live: initial, records: empty, inbox: queue, capacity: capacity))
+}
+
+pub fn start_stream(channel: Int, total: Int, capacity: Int) -> Result[Journal, String] {
+    open_stream(Image(channel: channel, seq: 0, active: 1, backup: 0, payload: total), capacity)
+}
+
+pub fn describe(packet: Packet) -> Result[String, String] {
+    let seq = packet.seq
+    match packet.message {
+        Add(n) => Ok(f"{seq} add {n}")
+        SwitchTo(v) => {
+            if v <= 0 { return Err("Use a positive version.") }
+            Ok(f"{seq} switch {v}")
+        }
+        Revert => Ok(f"{seq} revert 0")
+        AddBatch(items) => Err("Give every update its own serial number.")
+    }
+}
+
+fn duplicate(journal: Journal, prior: Packet, packet: Packet) -> Result[Journal, String] {
+    if describe(prior)? != describe(packet)? { return Err("Conflicting sequence number.") }
+    Ok(journal)
+}
+
+pub fn admit(journal: Journal, packet: Packet) -> Result[Journal, String] {
+    if packet.channel != journal.live.channel { return Err("Unknown channel.") }
+    if packet.seq <= journal.base.seq { return Err("Sequence predates this checkpoint.") }
+    if packet.seq <= journal.live.seq {
+        let row = journal.records.at(packet.seq - journal.base.seq - 1)
+        return duplicate(journal, row.packet, packet)
+    }
+    // Counting distance from the high-water mark reserves space for gaps.
+    if packet.seq - journal.live.seq > journal.capacity { return Err("Inbox window full.") }
+    describe(packet)?
+    for queued in journal.inbox {
+        if queued.seq == packet.seq { return duplicate(journal, queued, packet) }
+    }
+    let queue = journal.inbox.push(packet).sort_by(fn(p) { p.seq })
+    Ok(Journal(..journal, inbox: queue))
+}
+
+fn switch_version(current: Image, target: Int) -> Result[Image, String] {
+    if target == 0 or current.active == target { return Err("Unavailable version.") }
+    let kind = counter()
+    let next = convert(kind, current.active, target, current.payload)?
+    if not valid(kind, target, next) or observe(target, next) != observe(current.active, current.payload) {
+        return Err("State would change.")
+    }
+    if convert(kind, target, current.active, next)? != current.payload { return Err("Cannot reverse this upgrade.") }
+    let backup = if target == 2 { current.active } else { 0 }
+    Ok(Image(..current, active: target, payload: next, backup: backup))
+}
+
+pub fn checkpoint(journal: Journal) -> Journal {
+    let empty: List[Record] = []
+    Journal(..journal, base: journal.live, records: empty)
+}
+
+// Apply exactly one accepted command. A rejected migration or an update
+// impossible even under the fallback is an explicit terminal outcome.
+pub fn advance(journal: Journal) -> Result[Journal, String] {
+    if journal.inbox.len() == 0 { return Err("No pending packet.") }
+    let packet = journal.inbox.first()
+    let current = journal.live
+    if packet.seq - current.seq != 1 { return Err("Waiting for the next packet.") }
+    let kind = counter()
+    var next = current
+    var outcome = "rejected"
+    match packet.message {
+        SwitchTo(v) => {
+            match switch_version(current, v) {
+                Ok(state) => { next = state; outcome = "switched" }
+                Err(_) => { next = current }
+            }
+        }
+        Revert => {
+            match switch_version(current, current.backup) {
+                Ok(state) => { next = state; outcome = "reverted" }
+                Err(_) => { next = current }
+            }
+        }
+        Add(delta) => {
+            if accepts(kind, current.active, current.payload, delta) {
+                next = Image(..current, payload: receive(kind, current.active, current.payload, delta))
+                outcome = "applied"
+            } else if current.backup != 0 {
+                let older = switch_version(current, current.backup)?
+                if accepts(kind, older.active, older.payload, delta) {
+                    next = Image(..older, payload: receive(kind, older.active, older.payload, delta))
+                    outcome = "fallback"
+                }
+            }
+        }
+        AddBatch(items) => { return Err("Batch on the wire.") }
+    }
+    if not valid(kind, next.active, next.payload) { return Err("Invalid transition.") }
+    let saved = if journal.records.len() == 512 { checkpoint(journal) } else { journal }
+    let records = saved.records.push(Record(packet: packet, outcome: outcome))
+    var queue: List[Packet] = []
+    for i in 1 until saved.inbox.len() { queue = queue.push(saved.inbox.at(i)) }
+    Ok(Journal(..saved, live: Image(..next, seq: packet.seq), records: records, inbox: queue))
+}
+
+pub fn drain(journal: Journal) -> Result[Journal, String] {
+    var result = journal
+    while result.inbox.len() > 0 { result = advance(result)? }
+    Ok(result)
+}
+
+fn refused(result: Result[Journal, String]) -> Bool {
+    match result { Ok(_) => false, Err(_) => true }
+}
+
+pub fn stream_check() -> Result[Int, String] {
+    var leader = start_stream(12, 0, 8)?
+    var replica = leader
+    let changes = [Add(7), SwitchTo(2), Add(5), SwitchTo(99), Revert, Add(-2), SwitchTo(2), Add(2147483647)]
+    var log: List[Packet] = []
+    for command in changes {
+        let p = Packet(channel: 12, seq: log.len() + 1, message: command)
+        log = log.push(p)
+        leader = admit(leader, p)?
+        leader = advance(leader)?
+    }
+    // Follower reconnects after all eight writes. Its visible payload must
+    // not jump over a gap or apply a duplicate twice.
+    if replica.live.seq != 0 or leader.live.seq != 8 { return Err("Bad partition state.") }
+    for index in [7, 5, 1, 3, 2, 6, 4, 1, 7] { replica = admit(replica, log.at(index))? }
+    if not refused(advance(replica)) or replica.inbox.len() != 7 { return Err("Applied beyond a gap.") }
+    if not refused(admit(replica, Packet(channel: 12, seq: 9, message: Add(1)))) { return Err("Unbounded window.") }
+    replica = admit(replica, log.first())?
+    replica = drain(replica)?
+    for p in log { replica = admit(replica, p)? }
+    if replica.live.seq != 8 or replica.live.active != 1 or replica.inbox.len() != 0 or replica.live.payload != 2147483657 or
+        leader.live.payload != replica.live.payload or replica.records.at(3).outcome != "rejected" or
+        replica.records.last().outcome != "fallback" { return Err("Duplicate or incompatible upgrade changed the result.") }
+    if not refused(admit(replica, Packet(channel: 12, seq: 1, message: Add(99)))) { return Err("Conflicting duplicate.") }
+    if not refused(admit(replica, Packet(channel: 13, seq: 1, message: Add(7)))) { return Err("Foreign channel.") }
+    if not refused(admit(checkpoint(replica), log.last())) { return Err("Duplicate survived compaction.") }
+    for i in 9 to 518 {
+        replica = advance(admit(replica, Packet(channel: 12, seq: i, message: Add(1)))?)?
+    }
+    if replica.base.seq != 512 or replica.records.len() != 6 or replica.live.payload != 2147484167 {
+        return Err("Lost a checkpoint.")
+    }
+    Ok(0)
+}
+
+test "single writer converges after gaps, reorder, duplicates and live upgrades" {
+    match stream_check() {
+        Ok(n) => { assert n == 0 }
+        Err(problem) => { print(problem); assert false }
+    }
+}

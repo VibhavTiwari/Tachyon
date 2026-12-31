@@ -10,18 +10,54 @@ fn check(command: List[String]) {
     0
 }
 
+fn additions(temp: String) {
+    for mode in ["--dev","--production"] {
+        check(["./bin/tachyon","run","tests-native/host.ty",mode,"--",f"{temp}/io{mode}"])
+        for project in ["services","numerics","json"] {
+            check(["./bin/tachyon","test",f"experimental/{project}",mode])
+        }
+        let journal = f"{temp}/journal{mode}"
+        if not make_directory(journal) { quit(1) }
+        check(["./bin/tachyon","run","experimental/actors",mode,"--","recover",journal])
+    }
+    check(["./bin/tachyon","run","experimental/proofs/kernel","--production","--","bench"])
+    let kernel = f"{temp}/kernel"
+    check(["./bin/tachyon","experimental/proofs/kernel","--production","-o",kernel])
+    check(["./bin/tachyon","run","experimental/proofs/compare.ty","--production","--",kernel,"A and B -> B and A","experimental/proofs/exchange.proof"])
+    for name in ["add","subtract"] {
+        let source = f"experimental/proofs/{name}.ty"
+        let output = f"{temp}/{name}"
+        check(["./bin/tachyon",source,"--production","--target","linux-arm64","-o",output])
+        let cmd = ["./bin/tachyon","run","experimental/proofs/self","--production","--","image",source]
+        if run_files(cmd,output,"","") != 0 { print(f"Failed image validation for {source}."); quit(1) }
+    }
+    check(["./bin/tachyon","run","experimental/numerics","--production","--","check"])
+    for command in ["train","resume"] {
+        check(["./bin/tachyon","run","experimental/numerics","--production","--",command,f"{temp}/checkpoint"])
+    }
+    0
+}
+
 fn main() {
     let mac = match arg(0) {
         Ok(name) => name == "macos-arm64"
         Err(_) => { quit(2); false }
     }
+    let root = match arg(1) {
+        Ok(path) => path
+        Err(_) => { quit(2); "" }
+    }
+    let pid = process_id()
+    let temp = f"{root}/build/.tests-{pid}"
+    if pid <= 0 or textbyte(root,0) != 47 or not make_directory(temp) { quit(1) }
+    additions(temp)
     check(["./tests-native/hooks"])
-    check(["./tests-native/targets"])
+    check(["./bin/tachyon","run","tests-native/targets.ty","--production","--",f"{temp}/targets"])
     check(["./tools/test-incremental", "./bin/tachyon"])
     if not mac { check(["./tools/test-x86"]) }
     check(["./tests-native/run"])
     if mac { print("Apple signature checks passed for the compiler, examples and linker samples.") }
-    for group in ["owners", "collections", "backend", "differential", "projects", "files", "orders", "dev"] {
+    for group in ["owners", "backend", "differential", "files", "dev"] {
         check([f"./tests-native/{group}"])
     }
     for mode in ["--dev", "--production"] {
@@ -30,11 +66,13 @@ fn main() {
     }
     check(["./tests-native/hosts"])
     check(["./examples/mobile/check"])
-    check(["./tests-native/inference"])
+    for group in ["bootstrap","profile","buffers","projects","inference","collections","orders","stability"] {
+        check(["./bin/tachyon","run",f"tests-native/{group}.ty","--production","--",f"{temp}/{group}"])
+    }
+    check(["/bin/rm","-rf",temp])
     for mode in ["--dev", "--production"] {
         check(["./bin/tachyon", "test", "tools/evidence.ty", mode])
     }
-    check(["./tests-native/stability"])
     check(["./tools/upgrade-check", "."])
     check(["./experimental/tasks/test"])
     for mode in ["--dev", "--production"] {

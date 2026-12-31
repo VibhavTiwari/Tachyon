@@ -1,0 +1,49 @@
+# Numerical kernels and training
+
+The [numerics project](../experimental/numerics/src/main.ty) runs locally on the CPU. Its small, fixed networks test computations that a speech encoder would need. They have no vocabulary or speech training data.
+
+```text
+./bin/tachyon test experimental/numerics --dev
+./bin/tachyon test experimental/numerics --production
+./bin/tachyon run experimental/numerics --production -- check
+./bin/tachyon run experimental/numerics --production -- benchmark
+```
+
+## Packed matrices
+
+[pack_codes](../experimental/numerics/src/packed.ty) accepts signed INT4 or INT8 values in row-major order. The first INT4 value occupies the low nibble. Odd sizes leave the final high nibble unused. The logical count excludes padding. Column selections retain the backing bytes and use offsets and strides in cells. Use one scale and zero point per matrix or one pair per row. Scales must be within 10⁻¹² to 10¹². Quantisation divides by the scale, rounds ties to even, adds the zero point and rejects out-of-range codes.
+
+`project(a, b, bias, tile, divisor, max_cells)` calculates A times the transpose of B. It subtracts zero points before multiplying. Bias uses integer accumulator units. A zero divisor returns biased integers. A positive divisor folds ReLU, division with ties to even and saturation to 127 into the output store. Input and output matrices have at most 4,194,304 cells each. The additional output budget limits logical cells. Accumulation uses signed 64-bit arithmetic and checks the biased result against signed 32-bit bounds before activation. The result list stores machine words.
+
+Checks cover all 272 codes, strides, odd sizes, six output tile sizes and the boundary between 131,071 and 131,072 products of −128 by −128. Output tiling runs on scalar CPU code. SIMD selection, inner-axis blocking, device transfers and kernel tuning remain open.
+
+[Compressed sparse rows](../experimental/numerics/src/sparse.ty) require sorted unique column indices and nonzero integer values. A row can be empty. The example checks a 3 × 64 matrix against an independent dense dot product with multi-limb signed accumulation. Absolute error was zero. The sparse numerical payload uses 112 bytes including offsets, against 1,536 dense bytes, excluding object headers and the common input vector. The reference can return a decimal result larger than a machine word, including 2¹²⁸.
+
+## Differentiate and resume training
+
+[backward](../experimental/numerics/src/reverse.ty) differentiates the last scalar output with respect to the inputs. The tape accepts addition, subtraction, multiplication, ReLU and simulated INT8 clipping. Reused operands accumulate multiple contributions. ReLU uses derivative zero at zero. The INT8 surrogate passes gradients only inside its clip interval. At most 65,536 scalar slots are allowed. Inputs, results and accumulated gradients must stay within ±10¹².
+
+The 14 active and inactive branch comparisons against finite differences had maximum absolute error 6.30 × 10⁻¹⁰ or less on Linux x86-64. The test threshold is 10⁻⁷. The simulated quantiser uses a surrogate derivative and is excluded from the finite-difference comparison.
+
+Choose a fresh path in a private directory.
+
+```text
+./bin/tachyon run experimental/numerics --production -- train build/step32.txt
+./bin/tachyon run experimental/numerics --production -- resume build/step32.txt
+```
+
+[Training](../experimental/numerics/src/training.ty) fits 2x + 3y + 1 using a four-parameter network. Two local processes split each 16-example batch when supported. Each example contributes integer gradients in units of 2⁻²⁰. Only the parent updates momentum and weights after both workers finish. Unsupported hosts use serial computation. The file contains the parameters, momentum, random state, cursor, step and a checksum for accidental corruption. Use trusted files. The checksum does not authenticate a model.
+
+After a separate restart, updates 33 and 96 matched serial training exactly, including optimiser state. The prediction at (0.5, 0.75) was 4.2495618841 against 4.25. Arbitrary tensor differentiation, cross-device training, activation recomputation and speech accuracy remain untested.
+
+## Fixed binary frame service
+
+```text
+./bin/tachyon run experimental/numerics --production -- frames cpu <frames.bin >scores.bin
+```
+
+Each 16-byte frame holds signed INT8 values. The [service](../experimental/numerics/src/frame.ty) emits four unsigned bytes per frame. A partial frame exits with status 2 without emitting that frame. Metal and NVIDIA requests fail unless followed by `--allow-cpu`. Only the CPU is implemented.
+
+The fixed projection sizes are 16 → 8 → 8 → 4. The 144-byte workspace holds 112 bytes of packed weights and two 16-byte activation slots. The kernel reuses a slot only after its last read. It makes no per-frame heap allocations. The workspace excludes the executable, stack, process and I/O buffers.
+
+A Linux x86-64 production run processed 100,000 synthetic frames in 113,155 μs. The largest measured single kernel interval was 189 μs. The total includes frame generation, clock reads and score checks. External I/O was excluded. These measurements provide no hard latency guarantee. No GPU, matched Rust, recognition accuracy or M5 benchmark was run.

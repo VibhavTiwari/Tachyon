@@ -147,3 +147,61 @@ Run this separately on a machine with comfortably more than 2 GB of available me
 The Linux x86-64 production run held **1,000,000,000 live compact counters with one pending message each** before taking the first turn. It used 2,000,000,024 workspace bytes. It checked every turn and every final state, totaling 63,999,998,575. The run also checked overflow isolation and finished in 54.5 seconds on the test host.
 
 A single thread serviced these inboxes in sequence. The ordinary depth-one pool would need 120,000,000,072 bytes of workspace for a billion actors. The largest ordinary pool tested here held a million senders and their subscriber.
+
+## Typed messages and buffers
+
+The [message module](../experimental/actors/src/messages.ty) wraps integer handles with separate counter and peak types. Copy the four corresponding type and enum declarations from the [entry module](../experimental/actors/src/main.ty) when reusing these functions.
+
+```tachyon
+let total = new_counter(7)?
+let high = new_peak(0)?
+tell_counter(total, AddBatch([1, 2]))?
+tell_counter(total, SwitchTo(2))?
+tell_peak(high, Samples([1, 9, 4]))?
+```
+
+Use a depth of at least three here. Run `tick()` until idle to see 10 and 9. Sending `Sample(1)` to a counter is a type error. The receiver also checks the generation and handler kind at run time. The low-level integer API remains available. Typed handles are not access control.
+
+An empty batch, full inbox or reservation returns an error before admitting any part. Each message copies one signed integer. Later edits to the input list cannot alter accepted messages. A full batch takes one mailbox slot per item and one scheduler turn per item.
+
+## Bounded service scopes
+
+[Scheduler](../experimental/services/src/scheduler.ty) runs trusted requests in private processes. Use a Linux or macOS host.
+
+```text
+./bin/tachyon test experimental/services --dev
+./bin/tachyon test experimental/services --production
+./bin/tachyon run experimental/services --production -- read docs/actors.md
+./bin/tachyon run experimental/services --production -- bench
+```
+
+- `execute(jobs, plan(4))` takes 4 to 256 requests for four workers. Choose 1 to 32 workers, up to the job count. Each request has one logical actor. A central scheduler keeps FIFO order by home queue. An idle worker takes the oldest ready item from another queue. Each computational turn consumes at most the configured quantum and then yields. The limit is 256 slices per request. This policy applies to the fixed compute handler. It does not preempt arbitrary user functions.
+- A child publishes its result with a fresh turn number. The parent checks both the exit code and the number. It discards incomplete writes. On a crash, an isolated branch supervisor can restart that actor from its last completed slice. The root owns separate budgets for leaf retries per actor and supervisor replacements per scope. Exhaustion fails the affected request and preserves siblings. Ordinary application errors finish without a retry. The root itself is a single process.
+- A scope has a monotonic deadline of up to one minute. Expiry stops all outstanding workers and waits for them before returning an error. File reads use a private 4 KiB buffer with at most 4,096 lines and 4,096 bytes per line before LF. A final unterminated line counts. A Linux named pipe with a missing writer was cancelled and reaped in 250.8 ms with a 250 ms deadline. Process cancellation requires the default child signal disposition. An uninterruptible kernel operation can delay cleanup. The API does not yet include sockets or a remote cancellation protocol.
+- The report retains the queue high-water mark, first start and end times, final state, retries, steals and failures. Tracing stores at most 4,096 completed turns. Each has nine 64-bit fields, at most 288 KiB of field data plus allocation and container overhead. `replay(jobs, options, report)` rechecks the recorded worker order, tickets, arithmetic and retry transitions. It refuses a truncated trace or file reads without recorded input. The scheduler polls rather than sleeping. A process per turn makes short CPU jobs expensive.
+
+### Fairness and tracing measurements
+
+One production actor ran 4,000,000 recurrence steps in 40 turns while 16 small actors each ran 100 steps. Each row used two warm-ups and 20 measured pairs alternating `bench` and `bench-reverse` on shared x86-64 Linux. The clock includes process launch and collection. It excludes later trace replay. Start delay is the median of each run's longest delay among the small requests.
+
+| Workers | Untraced median | Traced median | Untraced steps/s | Small request start delay |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 52.63 ms | 53.16 ms | 76.0 million | 2.37 ms |
+| 2 | 52.01 ms | 52.06 ms | 76.9 million | 1.25 ms |
+| 4 | 52.65 ms | 52.35 ms | 76.0 million | 1.18 ms |
+
+Every request completed. The one long dependency chain limits throughput. Recording 56 events changed the medians by about −0.6% to +1.0%. These small differences can include host noise.
+
+## Replicated counter and crash recovery
+
+The [replica module](../experimental/actors/src/replica.ty) uses one writer per channel. Each command has one strictly increasing sequence number. Send `Add`, `SwitchTo` or `Revert` packets. Give every item in a batch a separate number. A follower can lag while disconnected and cannot publish beyond a gap. It buffers commands within a window of 1 to 256 positions. Identical duplicates within its history are harmless. Conflicting duplicates, foreign channels and requests older than the checkpoint fail. The tests disconnect a follower for eight commands, reorder and duplicate deliveries and check the resulting state and version. The protocol test supplies packets locally. It does not establish consensus, leader election, network transport or multi-host failover.
+
+The [journal](../experimental/actors/src/journal.ty) stores a checkpoint, up to 512 later decisions, the resulting state and the pending inbox. `accept_saved(path, journal, packet)?` returns after publication. Only then can the writer acknowledge the packet. `step_saved(path, journal)?` verifies and saves the next transition. Keep the returned journal for the next operation. A failed save does not grant permission to publish the in-memory candidate. After an uncertain response, reload and retry with the same sequence number. `restore(path)?` checks the format and checksum, replays committed transitions, validates the resulting state and reconstructs pending messages. Automatic compaction drops the old decisions after 512. A peer behind that checkpoint needs a fresh snapshot.
+
+Run the crash test with a new empty directory you control. It writes `counter.tyq` there. An interrupted writer may leave a separate temporary file. Run from a private directory with a single writer and trusted files. The checksum detects accidental damage and provides no authentication.
+
+```text
+./bin/tachyon run experimental/actors --production -- recover PATH_TO_EMPTY_DIRECTORY
+```
+
+Both Linux builds killed an active writer after 2 commits, restored 254 pending updates, reached sequence 256 and verified 32,896. The exact interruption point varies. The test reserves the last command for recovery, requires a signal exit (−2) and fails if the writer reaches its five-second deadline. Each published file replaces the prior generation after a file sync. Directory syncing and hardware power-loss tests remain open. The delivery contract covers this deterministic counter state only. It cannot make arbitrary external side effects exactly once.

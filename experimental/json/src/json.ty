@@ -1,0 +1,223 @@
+module json
+from strings import quoted
+
+fn blank(c) -> Bool { c == 32 or c == 9 or c == 10 or c == 13 }
+fn digit(c) -> Bool { c >= 48 and c <= 57 }
+fn skip(source: String, at) {
+    var p = at
+    while blank(textbyte(source, p)) { p = p + 1 }
+    p
+}
+
+fn literal(source: String, at, word: String) -> Result[Token, String] {
+    for i in 0 until textlen(word) {
+        if textbyte(source, at + i) != textbyte(word, i) { return Err(f"Expected {word} at byte {at}.") }
+    }
+    Ok(Token(wire: word, end: at + textlen(word)))
+}
+
+// Do not first convert to a binary float or a machine integer. The source
+// token, including its exponent, trailing zeros and sign, is the number.
+fn number(source: String, at) -> Result[Token, String] {
+    var p = at
+    if textbyte(source, p) == 45 { p = p + 1 }
+    if not digit(textbyte(source, p)) { return Err(f"Expected a digit at byte {p}.") }
+    if textbyte(source, p) == 48 {
+        p = p + 1
+        if digit(textbyte(source, p)) { return Err(f"Remove the leading zero at byte {at}.") }
+    } else {
+        while digit(textbyte(source, p)) { p = p + 1 }
+    }
+    if textbyte(source, p) == 46 {
+        p = p + 1
+        if not digit(textbyte(source, p)) { return Err(f"Expected a decimal digit at byte {p}.") }
+        while digit(textbyte(source, p)) { p = p + 1 }
+    }
+    let e = textbyte(source, p)
+    if e == 69 or e == 101 {
+        p = p + 1
+        let sign = textbyte(source, p)
+        if sign == 43 or sign == 45 { p = p + 1 }
+        if not digit(textbyte(source, p)) { return Err(f"Expected an exponent at byte {p}.") }
+        while digit(textbyte(source, p)) { p = p + 1 }
+    }
+    Ok(Token(wire: text_slice(source, at, p), end: p))
+}
+
+fn before(a: String, b: String) -> Bool {
+    var i = 0
+    while i < textlen(a) and i < textlen(b) {
+        let x = textbyte(a, i)
+        let y = textbyte(b, i)
+        if x != y { return x < y }
+        i = i + 1
+    }
+    textlen(a) < textlen(b)
+}
+
+fn container(source: String, at, depth, object: Bool) -> Result[Token, String] {
+    if depth >= 32 { return Err(f"More than 32 nested containers at byte {at}.") }
+    let stop = if object { 125 } else { 93 }
+    let start = if object { "{" } else { "[" }
+    let finish = if object { "}" } else { "]" }
+    var p = skip(source, at + 1)
+    if textbyte(source, p) == stop { return Ok(Token(wire: concat(start, finish), end: p + 1)) }
+    var words: List[String] = []
+    var fields: Map[String, String] = {}
+    while true {
+        if words.len() >= 256 { return Err(f"More than 256 items in the container at byte {at}.") }
+        var name = ""
+        if object {
+            let key = quoted(source, p)?
+            name = key.wire
+            if fields.has(name) { return Err(f"Duplicate object key at byte {p}.") }
+            p = skip(source, key.end)
+            if textbyte(source, p) != 58 { return Err(f"Expected ':' after the key at byte {p}.") }
+            p = skip(source, p + 1)
+        }
+        let item = parse(source, p, depth + 1)?
+        if object {
+            fields = fields.put(name, item.wire)
+            var i = words.len()
+            words = words.push(name)
+            while i > 0 and before(name, words.at(i - 1)) {
+                let previous = words.at(i - 1)
+                words = words.update(i, previous)
+                i = i - 1
+            }
+            words = words.update(i, name)
+        } else { words = words.push(item.wire) }
+        p = skip(source, item.end)
+        if textbyte(source, p) == stop { break }
+        if textbyte(source, p) != 44 { return Err(f"Expected a comma or {finish} at byte {p}.") }
+        p = skip(source, p + 1)
+    }
+    if object {
+        for i in 0 until words.len() {
+            let key = words.at(i)
+            let value = fields.at(key)
+            words = words.update(i, f"{key}:{value}")
+        }
+    }
+    let body = words.join(",")
+    Ok(Token(wire: f"{start}{body}{finish}", end: p + 1))
+}
+
+fn parse(source: String, at, depth) -> Result[Token, String] {
+    let c = textbyte(source, at)
+    if c == 34 { return quoted(source, at) }
+    if c == 123 or c == 91 { return container(source, at, depth, c == 123) }
+    if c == 110 { return literal(source, at, "null") }
+    if c == 116 { return literal(source, at, "true") }
+    if c == 102 { return literal(source, at, "false") }
+    if c == 45 or digit(c) { return number(source, at) }
+    Err(f"Expected a JSON value at byte {at}.")
+}
+
+pub fn canonical(source: String) -> Result[String, String] {
+    if textlen(source) > 65536 { return Err("The document exceeds 65,536 bytes.") }
+    let result = parse(source, skip(source, 0), 0)?
+    let p = skip(source, result.end)
+    if p != textlen(source) { return Err(f"Unexpected text after the value at byte {p}.") }
+    if textlen(result.wire) > 65536 { return Err("The encoded document exceeds 65,536 bytes.") }
+    Ok(result.wire)
+}
+
+// A selector is either a JSON string for an object field or a decimal
+// index for an array. Validate the complete document before returning
+// any field. Missing fields remain distinct from an explicit null.
+pub fn select(document: String, selector: String) -> Result[String, String] {
+    let wire = canonical(document)?
+    let first = textbyte(wire, 0)
+    let object = first == 123
+    if not object and first != 91 { return Err("Select a member of an object or array.") }
+    let key = canonical(selector)?
+    if object and textbyte(key, 0) != 34 { return Err("Quote the JSON object key.") }
+    if not object {
+        for i in 0 until textlen(key) {
+            if not digit(textbyte(key, i)) { return Err("Use a nonnegative integer array index.") }
+        }
+    }
+    var p = 1
+    var index = 0
+    while p < textlen(wire) - 1 {
+        var name = text_int(index)
+        if object {
+            let field = quoted(wire, p)?
+            name = field.wire
+            p = field.end + 1
+        }
+        let value = parse(wire, p, 1)?
+        if name == key { return Ok(value.wire) }
+        p = value.end + 1
+        index = index + 1
+    }
+    Err("The requested JSON member does not exist.")
+}
+
+fn rejected(s: String) -> Bool {
+    match canonical(s) { Ok(_) => false, Err(_) => true }
+}
+
+fn round_trip(s: String, expected: String) -> Bool {
+    match canonical(s) {
+        Ok(a) => {
+            if a != expected { return false }
+            match canonical(a) { Ok(b) => b == a, Err(_) => false }
+        }
+        Err(_) => false
+    }
+}
+
+test "objects sort recursively and number spellings survive round-trip" {
+    assert round_trip(" \n{\"z\": [true, false, null],\"a\":{\"x\":[],\"b\":{}}}\t", "{\"a\":{\"b\":{},\"x\":[]},\"z\":[true,false,null]}")
+    let precise = "[-0,10000000000000000000000000000000001,-2.10000E+99999999,0.001]"
+    assert round_trip(precise, precise)
+    assert round_trip("\"a\\/b\\n\\t\\f\\r\\b\\\\\\\"\"", "\"a/b\\u000a\\u0009\\u000c\\u000d\\u0008\\\\\\\"\"")
+}
+
+test "escaped and raw Unicode strings compare by decoded scalar" {
+    assert round_trip("\"A₹é\\uD834\\uDD1E\"", "\"A\\u20b9\\u00e9\\ud834\\udd1e\"")
+    assert round_trip("\"𝄞\"", "\"\\ud834\\udd1e\"")
+    assert round_trip("\"\\u0000\\u005B\\u0060\\u007E\"", "\"\\u0000[`~\"")
+    assert rejected("{\"a\":1,\"\\u0061\":2}")
+    assert rejected("{\"𝄞\":0,\"\\ud834\\udd1e\":1}")
+    assert rejected("{\"key\":1,\"key\":2}")
+}
+
+test "malformed grammar, Unicode, duplicate keys and trailing text are rejected" {
+    for s in ["", " ", "nan", "NaN", "--1", "0.", "-01", ".5", "1e", "1e-", "+1", "true false",
+        "[1,]", "[,1]", "{a:1}", "{\"a\":1,}", "[0 1]", "nullx", "\"abc", "\"\\x\"",
+        "\"\\uZZZZ\"", "\"\\uFF\"", "\"\\ud800\"", "\"\\ud800\\u0041\"", "\"\\udc00\"", "\"a\nb\""] {
+        assert rejected(s)
+    }
+}
+
+test "explicit container, nesting and byte budgets" {
+    var nested = "0"
+    for i in 0 until 32 { nested = f"[{nested}]" }
+    assert round_trip(nested, nested)
+    assert rejected(f"[{nested}]")
+    var many = "0"
+    for i in 1 until 256 { many = concat(many, ",0") }
+    assert round_trip(f"[{many}]", f"[{many}]")
+    assert rejected(f"[{many},0]")
+    var spaces = " "
+    for i in 0 until 16 { spaces = concat(spaces, spaces) }
+    assert rejected(concat(spaces, "0"))
+    var wide = "𝄞"
+    for i in 0 until 12 { wide = concat(wide, wide) }
+    assert rejected(f"\"{wide}𝄞\"")
+}
+
+test "selection validates trailing members and distinguishes missing keys from null" {
+    let document = "{\"z\":0,\"δ\":[1e+11,null],\"a\":true}"
+    let row = match select(document, "\"\\u03b4\"") { Ok(v) => v, Err(_) => "" }
+    assert row == "[1e+11,null]"
+    assert match select(row, "0") { Ok(v) => v == "1e+11", Err(_) => false }
+    assert match select(row, "1") { Ok(v) => v == "null", Err(_) => false }
+    assert match select(row, "2") { Ok(_) => false, Err(_) => true }
+    assert match select(row, "1.0") { Ok(_) => false, Err(_) => true }
+    assert match select("{\"a\":1,\"a\":2}", "\"a\"") { Ok(_) => false, Err(_) => true }
+    assert match select("[1,bad]", "0") { Ok(_) => false, Err(_) => true }
+}

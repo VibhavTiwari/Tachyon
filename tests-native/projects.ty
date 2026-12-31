@@ -1,0 +1,223 @@
+// The caller owns the private directory. All edits are made to disposable
+// project sources there, including attempts to overwrite an input file.
+fn command(argv: List[String]) -> Result[Int, String] {
+    if run_process(argv) != 0 { return Err(argv.join(" ")) }
+    Ok(0)
+}
+
+fn compare(file: String, other: String) -> Result[Int, String] {
+    command(["/usr/bin/cmp", file, other])
+}
+
+fn expected(path: String, text: String) -> Result[Int, String] {
+    write_file("expected", text)?
+    compare("expected", path)
+}
+
+fn lines(path: String) -> Result[String, String] {
+    let source = open_file(path)?
+    var parts: List[String] = []
+    while true {
+        match read_line(source) {
+            Ok(line) => { parts = parts.push(line) }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    Ok(parts.join("\n"))
+}
+
+fn invoke(tool: List[String], args: List[String]) {
+    var argv = tool
+    for value in args { argv = argv.push(value) }
+    argv
+}
+
+fn reject(tool: List[String], args: List[String], id: String, reasons: List[String]) -> Result[Int, String] {
+    let log = f"{id}.err"
+    let status = run_files(invoke(tool, args), "-", "-", log)
+    if status < 1 or status > 2 { return Err(f"Expected a diagnostic for {id}.") }
+    let output = lines(log)?
+    for reason in reasons {
+        if output.split(reason).len() < 2 { return Err(f"Expected {reason} in {log}.\n{output}") }
+    }
+    Ok(0)
+}
+
+fn check_output(tool: List[String], args: List[String], id: String, status: Int, text: String) -> Result[Int, String] {
+    let log = f"{id}.out"
+    if run_files(invoke(tool, args), "-", log, "") != status { return Err(f"Unexpected status for {id}.") }
+    expected(log, text)
+}
+
+// Look for a positive decimal count immediately before the label.
+fn reused(log: String) -> Bool {
+    let parts = log.split(" functions loaded")
+    for i in 0 until parts.len() - 1 {
+        let part = parts.at(i)
+        var end = textlen(part)
+        while end > 0 {
+            end = end - 1
+            let c = textbyte(part, end)
+            if c < 48 or c > 57 { break }
+            if c != 48 { return true }
+        }
+    }
+    false
+}
+
+fn same(tool: List[String], mode: String, value: Int) -> Result[Int, String] {
+    let id = f"build{mode}-{value}"
+    let stats = f"{id}.stats"
+    let cached = invoke(tool, [".", mode, "--incremental", "--stats", "-o", "cached"])
+    if run_files(cached, "-", "", stats) != 0 { return Err(lines(stats)?) }
+    command(invoke(tool, [".", mode, "-o", "clean"]))?
+    command(invoke(tool, [".", mode, "--jobs", "2", "-o", "parallel"]))?
+    compare("clean", "cached")?
+    compare("clean", "parallel")?
+    if value == 24 and not reused(lines(stats)?) { return Err("The edited build reused no functions.") }
+    let out = f"{id}.out"
+    if run_files(["./clean"], "-", out, "") != 0 { return Err(f"Could not run {id}.") }
+    expected(out, f"{value}\n")
+}
+
+fn app() {
+    join_text([
+        "module app\n",
+        "from left import total as l\n",
+        "from right import total as r\n",
+        "fn main() { l(3) + 4.r() }\n\n",
+        "test \"two sides\" {\n",
+        "    assert l(3) == 7\n",
+        "    assert r(4) == 10\n",
+        "}\n",
+        "test \"effects happen once\" {\n",
+        "    assert echo_value(7) == 7\n",
+        "}\n",
+        "fn echo_value(x) { print(x); x }\n"
+    ])
+}
+
+fn common() { "module common\npub fn twice(x) { x * 2 }\n" }
+
+fn create_project() -> Result[Int, String] {
+    if not make_directory("src") { return Err("Cannot create the source directory.") }
+    write_file("Tachyon.toml", "entry = \"app\"\n")?
+    write_file("src/app.ty", app())?
+    for side in ["left", "right"] {
+        let n = if side == "left" { 1 } else { 2 }
+        let imports = f"module {side}\nfrom common import twice\n"
+        let helper = f"fn helper(x) {{ x + {n} }}\n"
+        let total = "pub fn total(x) { helper(twice(x)) }\n"
+        write_file(f"src/{side}.ty", join_text([imports, helper, total]))?
+    }
+    write_file("src/common.ty", common())?
+    // A file outside the import graph must never be parsed.
+    write_file("src/unused.ty", "fn broken(\n")
+}
+
+fn exercise(tool: List[String], mode: String) -> Result[Int, String] {
+    same(tool, mode, 17)?
+    if not change_directory("..") { return Err("Cannot enter the parent directory.") }
+    command(invoke(tool, ["test project", mode, "-o", "test project/elsewhere"]))?
+    if not change_directory("test project") { return Err("Cannot re-enter the project.") }
+    compare("clean", "elsewhere")?
+    let all = "two sides\neffects happen once\n7\nTests passed.\n"
+    check_output(tool, ["test", ".", mode], f"all{mode}", 0, all)?
+    check_output(tool, ["test", ".", mode, "--filter", "two sides"], f"filter{mode}", 0, "two sides\nTests passed.\n")?
+    reject(tool, ["test", ".", "--filter", "missing"], f"missing{mode}", ["No matching tests"])?
+    write_file("src/app.ty", app().split("l(3) == 7").join("l(3) == 8"))?
+    let failure = "two sides\nsrc/app.ty:7\nExpected\n8\nActual\n7\n"
+    check_output(tool, ["test", ".", mode], f"failing{mode}", 1, failure)?
+    write_file("src/app.ty", app())?
+    write_file("src/common.ty", common().split("x * 2").join("x * 3"))?
+    same(tool, mode, 24)?
+    write_file("src/app.ty", app().split("left import").join("right import"))?
+    same(tool, mode, 25)?
+    write_file("src/app.ty", app())?
+    write_file("src/common.ty", "module common\npub fn twice(x: Bool) { if x { 1 } else { 2 } }\n")?
+    reject(tool, [".", mode, "--incremental", "-o", "cached"], f"bool{mode}", ["src/left.ty:"])?
+    compare("clean", "cached")?
+    command(["/bin/rm", "src/common.ty"])?
+    reject(tool, [".", "--incremental", "-o", "cached"], f"file{mode}", ["has no matching file"])?
+    compare("clean", "cached")?
+    write_file("src/common.ty", common())
+}
+
+fn diagnostics(tool: List[String]) -> Result[Int, String] {
+    let check = [".", "--check"]
+    write_file("src/common.ty", concat(common(), "fn unused() { missing_name }\n"))?
+    reject(tool, check, "unbound", ["src/common.ty:3:15", "missing_name", "let"])?
+    write_file("src/common.ty", common())?
+    write_file("src/app.ty", app().split("left import total").join("left import helper"))?
+    reject(tool, check, "private", ["is not exported"])?
+    write_file("src/app.ty", app().split("as r\n").join("as l\n"))?
+    reject(tool, check, "alias", ["already in scope"])?
+    write_file("src/app.ty", app())?
+    write_file("src/common.ty", concat(common(), "pub fn twice(x) { x }\n"))?
+    reject(tool, check, "duplicate", ["already in scope"])?
+    write_file("src/common.ty", "module common\nfrom left import total\npub fn twice(x) { x }\n")?
+    reject(tool, check, "cycle", ["app -> left -> common -> left"])?
+    write_file("src/common.ty", "module common\npub fn twice(x) { x\n")?
+    reject(tool, check, "truncated", ["end of this file"])?
+    write_file("src/common.ty", common())?
+    reject(tool, [".", "-o", "src/app.ty"], "overwrite-source", ["overwrite"])?
+    expected("src/app.ty", app())?
+    reject(tool, [".", "-o", "Tachyon.toml"], "overwrite-manifest", ["overwrite"])?
+    expected("Tachyon.toml", "entry = \"app\"\n")?
+    write_file("Tachyon.toml", "entry = \"../app\"\n")?
+    reject(tool, check, "manifest", ["Set the entry once"])?
+    standalone(tool)?
+    write_file("Tachyon.toml", "entry = \"app\"\n")?
+    write_file("src/common.ty", concat(common(), "pub fn unused() -> Bool { 1 }\n"))?
+    reject(tool, check, "unused", ["src/common.ty:3:"])
+}
+
+fn standalone(tool: List[String]) -> Result[Int, String] {
+    write_file("standalone.ty", "test \"standalone\" { assert 6 * 7 == 42 }\n")?
+    check_output(tool, ["test", "standalone.ty"], "single", 0, "standalone\nTests passed.\n")?
+    let first = "fn main() { 17 }\ntest \"precedence\" { assert false == true and false }\n"
+    write_file("my examples.ty", concat(first, "test \"relational\" { assert 3 > 1 }\n"))?
+    check_output(tool, ["run", "my examples.ty"], "run", 0, "17\n")?
+    for mode in ["--dev", "--production"] {
+        let log = f"precedence{mode}.out"
+        let cmd = invoke(tool, ["test", "my examples.ty", mode])
+        if run_files(cmd, "-", log, "") != 1 { return Err("Expected the precedence assertion to fail.") }
+        let text = lines(log)?
+        let padded = f"\n{text}\n"
+        if padded.split("\nmy examples.ty:2\n").len() < 2 { return Err("Missing test location.") }
+        let filtered = ["test", "my examples.ty", "--filter", "relational", mode]
+        check_output(tool, filtered, f"relation{mode}", 0, "relational\nTests passed.\n")?
+    }
+    write_file("negative.ty", "test \"not a check\" { false }\n")?
+    reject(tool, ["test", "negative.ty"], "assertion", ["assert"])?
+    write_file("negative.ty", "fn main(x) { x } test \"invalid\" { assert true }\n")?
+    reject(tool, ["test", "negative.ty"], "bad-main", ["main"])
+}
+
+fn run() -> Result[Int, String] {
+    let dir = arg(0)?
+    if dir == "" or textbyte(dir, 0) != 47 or not make_directory(dir) {
+        return Err("Supply a new absolute path inside a private test directory.")
+    }
+    let path = f"{dir}/root"
+    if run_files(["/bin/pwd", "-P"], "-", path, "") != 0 { return Err("Cannot locate the repository.") }
+    let root = lines(path)?
+    let project = f"{dir}/test project"
+    if not make_directory(project) or not change_directory(project) { return Err("Cannot enter the project.") }
+    let tool = ["/usr/bin/env", f"HOME={dir}", f"{root}/bin/tachyon"]
+    create_project()?
+    for mode in ["--dev", "--production"] { exercise(tool, mode)? }
+    diagnostics(tool)?
+    print("Project and user test checks passed.")
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

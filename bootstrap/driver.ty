@@ -1,0 +1,306 @@
+// Run from the root of a trusted checkout. The driver never evaluates
+// project code while listing modules. Each compiler stage has fresh files.
+fn message(s: String) {
+    for i in 0 until textlen(s) { setbyte(i,textbyte(s,i)) }
+    setbyte(textlen(s),10)
+    warn(0,textlen(s)+1)
+}
+
+fn bytes(at: Int, s: String) -> Int {
+    let n = textlen(s)
+    for i in 0 until n { setbyte(at+i,textbyte(s,i)) }
+    at+n
+}
+
+fn copy_source(file: String, at: Int) -> Result[Int, String] {
+    if path_kind(file) != 1 { return Err(f"Expected a regular file at {file}.") }
+    let source = open_file(file)?
+    var cursor = at
+    while true {
+        let space = workspace_size()-cursor
+        if space <= 0 { return Err("This source exceeds the build driver's 32 MiB input budget.") }
+        let n = read_block(source,cursor,space)
+        if n < 0 { return Err(f"Could not read {file}.") }
+        if n == 0 { break }
+        cursor = cursor+n
+    }
+    Ok(cursor)
+}
+
+fn earlier(a: String, b: String) -> Bool {
+    for i in 0 until textlen(a) {
+        let x = textbyte(a,i)
+        if i == textlen(b) { return false }
+        let y = textbyte(b,i)
+        if x != y { return x < y }
+    }
+    textlen(a) < textlen(b)
+}
+
+fn modules(dir: String, list: String) -> Result[List[String], String] {
+    if path_kind(dir) != 2 { return Err(f"Expected a directory at {dir}.") }
+    if run_files(["/bin/ls","-1q",dir],"-",list,"") != 0 { return Err("Cannot list compiler sources.") }
+    let source = open_file(list)?
+    var names: List[String] = []
+    while true {
+        match read_line(source) {
+            Ok(name) => {
+                let n = textlen(name)
+                if n < 4 or text_slice(name,n-3,n) != ".ty" { continue }
+                let id = text_slice(name,0,n-3)
+                for i in 0 until n-3 {
+                    let c = textbyte(id,i)
+                    if not (c == 95 or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+                        or (i > 0 and c >= 48 and c <= 57)) {
+                        return Err(f"Invalid source name {name}.")
+                    }
+                }
+                if names.len() == 1024 or names.contains(id) { return Err("Duplicate or excess module.") }
+                var i = names.len()
+                names = names.push(id)
+                while i > 0 and earlier(id,names.at(i-1)) {
+                    names = names.update(i,names.at(i-1))
+                    i = i-1
+                }
+                names = names.update(i,id)
+            }
+            Err(reason) => {
+                if reason != "eof" { return Err(reason) }
+                break
+            }
+        }
+    }
+    if names.len() == 0 { return Err("No source modules found.") }
+    Ok(names)
+}
+
+fn frame(dir: String, id: String, at: Int) -> Result[Int,String] {
+    if at > workspace_size()-textlen(id)-13 { return Err("Module header exceeds the build budget.") }
+    let start = bytes(at+10,f"{id}\n")
+    let end = copy_source(f"{dir}/{id}.ty",start)?
+    if end > workspace_size()-2 { return Err("Module input exceeds the build budget.") }
+    var size = end-start
+    for i in 0 until 10 {
+        setbyte(at+9-i,48+size%10)
+        size = size/10
+    }
+    setbyte(end,0)
+    setbyte(end+1,0)
+    Ok(end+2)
+}
+
+fn project_entry(project: String) -> Result[String,String] {
+    for file in ["dependencies.txt","Tachyon.lock"] {
+        if path_kind(f"{project}/{file}") != 0 { return Err("Use the package resolver for projects with dependencies.") }
+    }
+    let manifest = f"{project}/Tachyon.toml"
+    if path_kind(manifest) != 1 { return Err("Expected a regular Tachyon.toml.") }
+    let source = open_file(manifest)?
+    var entry = ""
+    while true {
+        match read_line(source) {
+            Ok(line) => {
+                let text = line.trim()
+                if text == "" or textbyte(text,0) == 35 { continue }
+                let pair = text.split("=")
+                if entry != "" or pair.len() != 2 or pair.at(0).trim() != "entry" { return Err("Expected one entry declaration.") }
+                let value = pair.at(1).trim()
+                let n = textlen(value)
+                if n < 3 or textbyte(value,0) != 34 or textbyte(value,n-1) != 34 { return Err("Quote the entry module name.") }
+                entry = text_slice(value,1,n-1)
+            }
+            Err(problem) => {
+                if problem != "eof" { return Err(problem) }
+                break
+            }
+        }
+    }
+    if entry == "" { return Err("Choose an entry module in Tachyon.toml.") }
+    Ok(entry)
+}
+
+fn project_input(tmp: String, path: String, tests: Bool) -> Result[Int,String] {
+    // Always prefix relative paths. Directory names cannot become options.
+    let dir = if textbyte(path,0) == 47 { path } else { f"./{path}" }
+    let entry = project_entry(dir)?
+    let src = f"{dir}/src"
+    let ids = modules(src,f"{tmp}/sources")?
+    if not ids.contains(entry) { return Err("The entry module is missing from src.") }
+    setbyte(1,0)
+    let at = bytes(2,if tests { "T\n" } else { "P\n" })
+    var end = frame(src,entry,at)?
+    for id in ids { if id != entry { end = frame(src,id,end)? } }
+    Ok(end)
+}
+
+fn native_mode() -> Int { if target_id() == 0 { 112 } else { 121 } }
+
+fn input_files(tmp: String) -> Result[Int,String] {
+    let names = modules("./compiler",f"{tmp}/modules")?
+    setbyte(0,native_mode())
+    var end = 1
+    for id in names { end = copy_source(f"./compiler/{id}.ty",end)? }
+    if target_id() == 0 { end = copy_source("./bootstrap/compat.ty",end)? }
+    write_block(f"{tmp}/first",0,end)?
+    setbyte(1,0)
+    end = bytes(2,"S\n")
+    for id in names { end = frame("./compiler",id,end)? }
+    write_block(f"{tmp}/input",0,end)
+}
+
+fn executable(path: String) -> Result[Int,String] {
+    if path_kind(path) != 1 or run_process(["/bin/chmod","755",path]) != 0 {
+        return Err(f"Cannot prepare {path} for execution.")
+    }
+    if target_id() == 0 and run_process(["/usr/bin/codesign","--verify","--strict",path]) != 0 {
+        return Err(f"Invalid Apple code signature on {path}.")
+    }
+    Ok(0)
+}
+
+fn digest(path: String, record: String) -> Result[String,String] {
+    let mac = target_id() == 0
+    let command = if mac { ["/usr/bin/openssl","dgst","-sha256",path] }
+        else { ["/usr/bin/sha256sum",path] }
+    if run_files(command,"-",record,"") != 0 { return Err("Could not calculate the file digest.") }
+    let source = open_file(record)?
+    let row = read_line(source)?
+    if textlen(row) < 64 { return Err("Incomplete digest.") }
+    let start = if mac { textlen(row)-64 } else { 0 }
+    let hash = text_slice(row,start,start+64)
+    for i in 0 until 64 {
+        let c = textbyte(hash,i)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) { return Err("Invalid digest.") }
+    }
+    Ok(hash)
+}
+
+fn stage(compiler: String, source: String, app: String) -> Result[Int,String] {
+    if run_files([compiler],source,app,"") != 0 { return Err(f"Build failed while creating {app}.") }
+    executable(app)
+}
+
+fn publish(app: String, destination: String) -> Result[Int,String] {
+    let kind = path_kind(destination)
+    if kind != 0 and kind != 1 { return Err(f"Choose a regular output file at {destination}.") }
+    if run_process(["/bin/mv","-f",app,destination]) != 0 { return Err(f"Cannot install {destination}.") }
+    Ok(0)
+}
+
+fn bootstrap(tmp: String, verify: Bool) -> Result[Int,String] {
+    let base = if target_id() == 0 { "./bootstrap/tachyon-arm64" } else { "./bootstrap/tachyon-linux-x86_64" }
+    let seed = f"{tmp}/seed"
+    let count = copy_source(base,0)?
+    write_block(seed,0,count)?
+    let record = open_file(concat(base,".sha256"))?
+    let pinned = read_line(record)?
+    let actual = digest(seed,f"{tmp}/digest")?
+    if actual != pinned { return Err("Bootstrap checksum mismatch. Check the seed and its digest.") }
+    executable(seed)?
+    input_files(tmp)?
+    stage(seed,f"{tmp}/first",f"{tmp}/stage1")?
+    stage(f"{tmp}/stage1",f"{tmp}/input",f"{tmp}/stage2")?
+    if verify {
+        stage(f"{tmp}/stage2",f"{tmp}/input",f"{tmp}/stage3")?
+        if run_process(["/usr/bin/cmp",f"{tmp}/stage2",f"{tmp}/stage3"]) != 0 {
+            return Err("The compiler produced different binaries on successive builds.")
+        }
+        let hash = digest(f"{tmp}/stage2",f"{tmp}/digest2")?
+        message(f"{actual}  {seed}")
+        message(f"{hash}  {tmp}/stage2")
+        message(f"{hash}  {tmp}/stage3")
+        if target_id() == 0 { message("Verified all four Apple code signatures.") }
+        message("The second and third compiler builds are byte-identical.")
+    }
+    publish(f"{tmp}/stage2","./build/tachyon")
+}
+
+fn missing(i: Int) -> Bool {
+    match arg(i) {
+        Ok(_) => false
+        Err(reason) => reason == "argument"
+    }
+}
+
+fn argument(i: Int) -> String {
+    match arg(i) {
+        Ok(value) => value
+        Err(problem) => { if problem != "argument" { quit(2) }; "" }
+    }
+}
+
+// This entry point also works on a host with no command interpreter.
+// Restrict build output to one new name beneath the build directory.
+fn direct(tmp: String, action: String) -> Result[Int,String] {
+    if action == "" or action == "--verify" {
+        if not missing(1) or (action == "" and not missing(0)) { return Err("Use --verify by itself.") }
+        return bootstrap(tmp,action == "--verify")
+    }
+    if action != "run" and action != "build" and action != "check" and action != "test" {
+        return Err("Use --verify, run, build, check or test.")
+    }
+    let source = arg(1)?
+    let mode = argument(2)
+    if mode != "" and mode != "--dev" and mode != "--production" { return Err("Select --dev or --production.") }
+    if (action == "check" or action == "build") and not missing(3) { return Err("Unexpected build arguments.") }
+    if path_kind("./build/tachyon") != 1 { bootstrap(tmp,true)? }
+    var code = native_mode()
+    if action == "check" { code = 99 } else if mode == "--dev" { code = code-1 }
+    setbyte(0,code)
+    var end = 1
+    if path_kind(source) == 2 {
+        end = project_input(tmp,source,action == "test")?
+    } else if action == "test" {
+        setbyte(1,0)
+        let n = textlen(source)
+        if n <= 3 or text_slice(source,n-3,n) != ".ty" { return Err("Test a .ty source file.") }
+        end = bytes(2,"U\n0000000000sample\n")
+        let start = end
+        end = copy_source(source,start)?
+        var size = end-start
+        for i in 0 until 10 {
+            setbyte(13-i,48+size%10)
+            size = size/10
+        }
+        if end > workspace_size()-2 { return Err("Test input exceeds the build budget.") }
+        setbyte(end,0)
+        setbyte(end+1,0)
+        end = end+2
+    } else { end = copy_source(source,1)? }
+    write_block(f"{tmp}/input",0,end)?
+    if action == "check" { return Ok(run_files(["./build/tachyon"],f"{tmp}/input","-","")) }
+    let app = f"{tmp}/app"
+    stage("./build/tachyon",f"{tmp}/input",app)?
+    if action == "build" {
+        if path_kind("./build/app") != 0 { return Err("Choose a clean build directory. build/app already exists.") }
+        return Ok(run_process(["/bin/ln",app,"./build/app"]))
+    }
+    var command = [app]
+    var i = 3
+    while true {
+        match arg(i) {
+            Ok(value) => { command = command.push(value); i = i+1 }
+            Err(problem) => {
+                if problem != "argument" { return Err(problem) }
+                break
+            }
+        }
+    }
+    Ok(run_process(command))
+}
+
+fn main() {
+    workspace(4194304)
+    if target_id() != 0 and target_id() != 2 { message("Unsupported compiler host."); quit(2) }
+    if path_kind("./build") == 0 { make_directory("./build") }
+    if path_kind("./build") != 2 { message("Expected a local build directory."); quit(1) }
+    let pid = process_id()
+    let tmp = f"./build/.native-{pid}"
+    if pid <= 0 or not make_directory(tmp) { message("Cannot reserve a private build directory."); quit(1) }
+    let result = direct(tmp,argument(0))
+    if run_process(["/bin/rm","-rf",tmp]) != 0 { message("Could not clean the private build directory."); quit(1) }
+    match result {
+        Ok(code) => { if code < 0 { quit(1) }; quit(code) }
+        Err(problem) => { message(problem); quit(1) }
+    }
+}

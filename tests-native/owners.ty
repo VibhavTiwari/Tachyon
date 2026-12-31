@@ -176,6 +176,21 @@ fn verify_exits() {
     0
 }
 
+fn append_growth() {
+    let before = allocations()
+    var xs: List[Int] = []
+    for i in 1 to 131072 { xs = xs.push(i) }
+    if allocations()-before > 18 { quit(1) }
+    if xs.len() != 131072 or xs.sum() != 8590000128 { quit(1) }
+    let old = xs
+    let end = xs.slice(131070,131072)
+    xs = xs.push(-1)
+    if old.len() != 131072 or old.at(131071) != 131072 { quit(1) }
+    if end.len() != 2 or end.at(1) != 131072 { quit(1) }
+    if xs.len() != 131073 or xs.at(131072) != -1 { quit(1) }
+    0
+}
+
 fn main() {
     print(live_blocks())
     print(change())
@@ -186,6 +201,8 @@ fn main() {
     print(live_blocks())
     for i in 1 to 3000 { check_result(i) }
     let baseline = live_blocks()
+    append_growth()
+    if live_blocks() != baseline { quit(1) }
     last_use()
     transfer_checks()
     views()

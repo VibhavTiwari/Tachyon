@@ -159,7 +159,7 @@ fn expr(minimum,joined,hint) -> Int {
                 left = generic_call(mem(id+3),left,mem(3)-4,hint)
             } else if token() == 40 and (joined == 1 or not newline()) {
                 left = callvalue(id,left,hint)
-            } else { left = recordfield(left,id) }
+            } else { left = recordfield(left,field_spelling(id)) }
         } else if token() == 91 and (joined == 1 or not newline()) {
             left = subscript(left)
         } else if token() == 63 and not newline() {

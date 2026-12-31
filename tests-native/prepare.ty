@@ -1,0 +1,228 @@
+// Generate a private, byte-exact corpus for native and emulated test runs.
+// The runner owns this directory and cleans it up after both build modes.
+fn lines(path: String) -> Result[List[String], String] {
+    let source = open_file(path)?
+    var rows: List[String] = []
+    while true {
+        match read_line(source) {
+            Ok(row) => { rows = rows.push(row) }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(f"Cannot read {path}.")
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn identifier(s: String) -> Bool {
+    if textlen(s) == 0 { return false }
+    for i in 0 until textlen(s) {
+        let c = textbyte(s, i)
+        if c == 45 or c == 95 or (c >= 48 and c <= 57) { continue }
+        if (c < 65 or c > 90) and (c < 97 or c > 122) { return false }
+    }
+    true
+}
+
+fn files(dir: String, suffix: String, list: String) -> Result[List[String], String] {
+    let argv = ["/usr/bin/env", "LC_ALL=C", "/bin/ls", "-1q", dir]
+    if run_files(argv, "-", list, "") != 0 { return Err(f"Cannot list {dir}.") }
+    var names: List[String] = []
+    for name in lines(list)? {
+        let n = textlen(name)
+        let end = n - textlen(suffix)
+        if end < 0 or text_slice(name, end, n) != suffix { continue }
+        if not identifier(text_slice(name, 0, end)) or path_kind(f"{dir}/{name}") != 1 {
+            return Err(f"Invalid source {name}.")
+        }
+        names = names.push(name)
+    }
+    if names.len() == 0 { return Err(f"No sources in {dir}.") }
+    Ok(names)
+}
+
+fn decimal(s: String) -> Result[Int, String] {
+    if textlen(s) == 0 { return Err("Missing line count.") }
+    var value = 0
+    for i in 0 until textlen(s) {
+        let d = textbyte(s, i) - 48
+        if d < 0 or d > 9 or value > (9223372036854775807 - d) / 10 { return Err("Invalid line count.") }
+        value = value * 10 + d
+    }
+    Ok(value)
+}
+
+// fixtures.ty emits a header and exactly N lines for each file. Check all
+// paths before opening them and preserve both empty lines and whitespace.
+fn unpack(path: String) -> Result[Int, String] {
+    let source = open_file(path)?
+    while true {
+        match read_line(source) {
+            Ok(header) => {
+                let parts = header.split("\t")
+                if parts.len() != 2 { return Err("Missing fixture header.") }
+                let name = parts.first()
+                let pair = name.split(".")
+                if pair.len() != 2 or not identifier(pair.first()) or not ["ty", "in", "out", "err"].contains(pair.last()) {
+                    return Err(f"Invalid fixture name {name}.")
+                }
+                let count = decimal(parts.last())?
+                var body: List[String] = []
+                for i in 0 until count { body = body.push(read_line(source)?) }
+                let text = if count == 0 { "" } else { body.push("").join("\n") }
+                write_scratch(name, text)?
+            }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    Ok(0)
+}
+
+// Case headers encode newlines and arbitrary bytes (including NUL) as
+// escapes. Each octal escape is a zero followed by up to three digits.
+fn escaped(path: String, s: String) -> Result[Int, String] {
+    let n = textlen(s)
+    if n > workspace_size() { return Err(f"Expected output too large for {path}.") }
+    var i = 0
+    var size = 0
+    while i < n {
+        var c = textbyte(s, i)
+        i = i + 1
+        if c == 92 and i < n {
+            let letter = textbyte(s, i)
+            i = i + 1
+            if letter == 48 {
+                c = 0
+                for j in 0 until 3 {
+                    if i == n { break }
+                    let d = textbyte(s, i) - 48
+                    if d < 0 or d > 7 { break }
+                    c = c * 8 + d
+                    i = i + 1
+                }
+                if c > 255 { return Err(f"Invalid octal byte in {path}.") }
+            } else if letter == 110 { c = 10 }
+            else if letter == 114 { c = 13 }
+            else if letter == 116 { c = 9 }
+            else if letter == 92 { c = 92 }
+            else if letter == 97 { c = 7 }
+            else if letter == 98 { c = 8 }
+            else if letter == 102 { c = 12 }
+            else if letter == 118 { c = 11 }
+            else if letter == 99 { break }
+            else { i = i - 1 }
+        }
+        setbyte(size, c)
+        size = size + 1
+    }
+    write_block(path, 0, size)
+}
+
+fn binary_cases() -> Result[Int, String] {
+    escaped("input-line-endings.in", "\\r\\nA\\0000B\\r\\nend")?
+    let invalid = "\\0355\\0240\\0200"
+    escaped("input-invalid-utf8.in", invalid)?
+    escaped("recover-invalid-utf8.in", concat(invalid, "\\nnext\\n"))?
+    escaped("invalid-utf8-literal.ty", join_text(["fn main() { \"", invalid, "\" }\\n"]))?
+    escaped("invalid-utf8-comment.ty", "fn main() { 0 } // \\0300\\0200\\n")
+}
+
+// Create empty files in groups. These temporary fixtures need no file
+// sync. Prefix every name so a case starting with '-' stays a path.
+fn create_empty(names: List[String]) -> Result[Int, String] {
+    var command = ["/usr/bin/touch"]
+    for i in 0 until names.len() {
+        let path = names.at(i)
+        command = command.push(f"./{path}")
+        if command.len() == 128 or i + 1 == names.len() {
+            if run_files(command, "-", "", "") != 0 { return Err("Cannot create empty fixtures.") }
+            command = ["/usr/bin/touch"]
+        }
+    }
+    Ok(0)
+}
+
+fn complete(manifest: List[String]) -> Result[Int, String] {
+    var empty: List[String] = []
+    for row in manifest {
+        let parts = row.split("\t")
+        if parts.len() != 2 or not identifier(parts.first()) { return Err("Invalid manifest.") }
+        let id = parts.first()
+        let source = open_file(f"{id}.ty")?
+        if read_block(source, 0, 1) != 1 or path_kind(f"{id}.out") != 1 {
+            return Err(f"Incomplete case {id}.")
+        }
+        for suffix in ["err", "in"] {
+            let path = f"{id}.{suffix}"
+            let kind = path_kind(path)
+            if kind == 0 { empty = empty.push(path) }
+            else if kind != 1 { return Err(f"Invalid fixture {path}.") }
+        }
+    }
+    create_empty(empty)
+}
+
+fn prepare(root: String, dest: String) -> Result[Int, String] {
+    if textlen(root) == 0 or textlen(dest) == 0 or textbyte(root, 0) != 47 or textbyte(dest, 0) != 47 {
+        return Err("Use absolute paths for the checkout and new directory.")
+    }
+    if not make_directory(dest) or not change_directory(dest) { return Err("Need a fresh test directory.") }
+    workspace(131072)
+    let tests = f"{root}/tests-native"
+    var argv = [f"{root}/bin/tachyon", "run", f"{tests}/fixtures.ty", "--production", "--", root]
+    for name in files(tests, ".cases", "cases.tmp")? { argv = argv.push(f"{tests}/{name}") }
+    if run_files(argv, "-", "sources.tmp", "") != 0 {
+        let rows = lines("sources.tmp")?
+        if rows.len() > 0 { return Err(rows.last()) }
+        return Err("Fixture generation failed.")
+    }
+    unpack("sources.tmp")?
+    binary_cases()?
+    let folder = f"{root}/examples"
+    let examples = files(folder, ".ty", "examples.tmp")?
+    for name in examples {
+        if run_files(["/bin/cat", f"{folder}/{name}"], "-", f"example-{name}", "") != 0 {
+            return Err(f"Cannot copy {name}.")
+        }
+    }
+    var manifest = lines("manifest.tsv")?
+    var empty: List[String] = []
+    for row in lines("expected.tsv")? {
+        let parts = row.split("\t")
+        if parts.len() < 2 or parts.len() > 3 or not identifier(parts.first()) { return Err("Invalid expected output.") }
+        let id = parts.first()
+        let status = parts.at(1)
+        let output = parts.get_or(2, "")
+        if output == "" { empty = empty.push(f"{id}.out") }
+        else { escaped(f"{id}.out", output)? }
+        manifest = manifest.push(f"{id}\t{status}")
+    }
+    create_empty(empty)?
+    for name in examples {
+        let stem = text_slice(name, 0, textlen(name) - 3)
+        if path_kind(f"example-{stem}.out") != 1 { return Err(f"Missing output for {name}.") }
+    }
+    complete(manifest)?
+    write_file("manifest.tsv", manifest.push("").join("\n"))?
+    if run_process(["/bin/rm", "cases.tmp", "examples.tmp", "sources.tmp"]) != 0 { return Err("Cannot remove staging files.") }
+    Ok(0)
+}
+
+fn run() -> Result[Int, String] {
+    match arg(2) {
+        Ok(_) => { return Err("Pass the checkout and a new directory.") }
+        Err(problem) => { if problem != "argument" { return Err(problem) } }
+    }
+    prepare(arg(0)?, arg(1)?)
+}
+
+fn main() {
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

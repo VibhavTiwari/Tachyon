@@ -1200,6 +1200,28 @@ fn main() {
 20
 ```
 
+### Build a long list
+
+```tachyon
+fn main() {
+    var scores: List[Int] = []
+    for i in 1 to 10000 { scores = scores.push(i) }
+    let old = scores
+    scores = scores.push(0)
+    print(old.len())
+    scores.len()
+}
+```
+
+**Output**
+
+```text
+10000
+10001
+```
+
+Tachyon can reserve extra space as an integer list grows. If the next change would affect a saved copy or a slice, Tachyon keeps the old data intact.
+
 ### Fixed-size array
 
 Update replaces the first item in a new array. Both arrays still have three items.
@@ -3011,9 +3033,35 @@ Both commands check the same 4,096 counters after 16,777,216 turns. The first us
 
 Use `run_batch(2, counter(), [10, 20], [3, -2], 1)?` in the [actor project](actors.md). It sends 3 to the first counter and −2 to the second, once. The result is `[13, 18]`. Use `compact` for small counters with a single pending message. The optional `billion` check needs over 2 GB free and uses one thread.
 
+### Limit a program to standard streams
+
+```text
+./bin/tachyon run examples/chains.ty --production --stdio-only
+```
+
+This prints `110`. The compiler rejects file, argument, worker and process operations in checked code, including imported calls. You can still use `input()` and `print()`. The option checks source code. Running an untrusted binary still requires operating system isolation.
+
 ### Start a process
 
 `run_process(["./bin/tachyon", "--list-targets"])` starts that executable, waits and returns its exit code. Each string stays one argument, including any spaces. Pass an absolute path or a path beginning with `./`. Use only trusted programs. A child inherits the environment, standard streams and access to the user's files. See [host processes](files.md#host-processes) for errors and limits.
+
+### Keep a worker from blocking the parent
+
+`worker_poll(2)` checks slot 2 without waiting. A result of −3 means the child is still running. Measure elapsed time with `monotonic_us()`. If the deadline passes, `worker_cancel(2)` asks the operating system to kill that child and collects its status. A signal gives −2. A completed child can still return its own exit code. Check for −1 before reusing the slot.
+
+`run_files(["/bin/cat"], "in.bin", "out.bin", "errors.txt")` copies the input bytes to a new output file. Each output name must be new. `read_block` and `write_block` handle raw data in a checked workspace. See [binary files and directories](files.md#binary-files-and-directories) for the exact arguments and failure behaviour.
+
+### Exchange binary data with another program
+
+The [buffer example](development.md#variable-length-buffers) accepts one array of 1, 2, 4 or 8 byte values over standard input. It can copy them or reverse their order. Each process owns its own copy. It rejects requests with extra bytes, missing data or an unsupported layout.
+
+### Read a JSON field
+
+```text
+./bin/tachyon run experimental/json --production -- '{"paid":true,"amount":12.50}' '"amount"'
+```
+
+This returns `12.50`. The [JSON module](json.md) checks the entire document before returning a field. Duplicate names and invalid Unicode are errors.
 
 ### Send work to several processes
 
@@ -3024,6 +3072,14 @@ Run the [worker example](../experimental/tasks/example/src/main.ty) with the exa
 ```
 
 The coordinator calls `spawn(9)?` to start a job. It can send two messages to a counter while that job runs. `parallel_map(moved)?` sends the numbers 3, 1 and 2 to workers, then returns their squares in the same order. `await(task)?` returns 81. The two counter replies are 7 and 12. The question mark forwards a failure to the caller. Read-only borrows cannot outlive a job's caller. Use owned inputs.
+
+### Recover after a worker stops
+
+In an empty directory, run `./bin/tachyon run experimental/actors --production -- recover DIRECTORY`. The test interrupts a writer, reads the saved work and finishes the remaining messages. The [actor guide](actors.md) explains which failures the log can handle.
+
+### Check a training step
+
+Run `./bin/tachyon run experimental/numerics --production -- check`. This [CPU example](numerics.md) checks that changing a model weight by a tiny amount changes the answer by the predicted amount. Use `train build/step.txt` and then `resume build/step.txt` in place of `check` to save and replay a training run.
 
 ### Train and reload a small model
 
@@ -3057,6 +3113,8 @@ The first proof covers every natural number by induction. The second says that i
 ```
 
 Tachyon reads the optimiser's source and checks the rules for addition, subtraction and six comparisons across every pair of signed 64-bit integers. A symbolic proof covers many values at once. It also checks when a calculation must report overflow. The [proof guide](proofs.md) lists the assumptions and the parts of the compiler that remain unverified.
+
+To check the generated binary too, follow the [ARM64 example](proofs.md). The checker reads the machine instructions and checks the result and overflow path for two small arithmetic programs. This covers a narrow part of the compiler.
 
 ### Check a slice
 

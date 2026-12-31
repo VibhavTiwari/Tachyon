@@ -11,7 +11,7 @@ mkdir local-install
 tar -xzf dist/tachyon-*.tar.gz -C local-install
 cd local-install/tachyon
 ./tools/digest -c MANIFEST.sha256
-./tools/bootstrap --verify
+./bin/tachyon bootstrap --verify
 ./tools/digest -c MANIFEST.sha256
 ./bin/tachyon test examples/report
 ./bin/tachyon run examples/report -- examples/report/orders.csv daily.csv

@@ -1,0 +1,62 @@
+module main
+from packed import packed_checks
+from sparse import sparse_checks
+from training import launch_training
+from training import checkpoint_checks
+from reverse import gradient_error
+from frame import frame_checks
+from frame import frame_service
+from frame import frame_benchmark
+
+type Model { steps: Int, seed: Int, cursor: Int, weights: List[Int], velocity: List[Int] }
+type Op { kind: Int, left: Int, right: Int }
+type Trace { values: List[Float64], gradients: List[Float64] }
+type CSR { columns: Int, starts: List[Int], indices: List[Int], values: List[Int] }
+
+type Packed {
+    bits: Int,
+    count: Int,
+    data: Bytes,
+    rows: Int,
+    cols: Int,
+    offset: Int,
+    pitch: Int,
+    stride: Int,
+    scales: List[Float64],
+    zeros: List[Int]
+}
+
+fn check_all() -> Result[Int, String] {
+    if not packed_checks() { return Err("Packed matrix checks failed.") }
+    if not sparse_checks() { return Err("The sparse result disagrees with the exact reference.") }
+    let worst = gradient_error()?
+    if worst >= 0.0000001 { return Err("A gradient disagrees with the finite difference.") }
+    if not checkpoint_checks()? { return Err("The saved training state diverged from the serial run.") }
+    if not frame_checks()? { return Err("The fixed encoder disagrees with the packed reference.") }
+    print("Maximum absolute gradient error")
+    print(worst)
+    print("Packed codes, sparse rows, gradients, checkpoint replay and fixed CPU frames passed.")
+    Ok(0)
+}
+
+fn run() -> Result[Int, String] {
+    let operation = match arg(0) {
+        Ok(name) => name
+        Err(problem) => {
+            if problem != "argument" { return Err(problem) }
+            "check"
+        }
+    }
+    if operation == "train" or operation == "resume" { return launch_training(operation) }
+    if operation == "frames" { return Ok(frame_service()) }
+    if operation == "benchmark" { frame_benchmark()?; return Ok(0) }
+    if operation == "check" { return check_all() }
+    Err("Choose check, train, resume, frames or benchmark.")
+}
+
+fn main() {
+    match run() {
+        Ok(code) => quit(code)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

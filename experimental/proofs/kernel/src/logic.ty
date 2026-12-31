@@ -2,7 +2,7 @@ module logic
 
 // A well-formed prefix expression has exactly one parse. After an equality
 // both pending terms must finish before another proposition can begin.
-fn end_of(s: String, start: Int, term: Bool) -> Int {
+pub fn end_of(s: String, start: Int, term: Bool) -> Int {
     var props = 1
     var terms = 0
     if term { props = 0
@@ -28,7 +28,7 @@ fn end_of(s: String, start: Int, term: Bool) -> Int {
     -1
 }
 
-fn formula(s: String) -> Bool {
+pub fn formula(s: String) -> Bool {
     textlen(s) <= 256 and end_of(s, 0, false) == textlen(s)
 }
 
@@ -36,11 +36,11 @@ fn natural(s: String) -> Bool {
     textlen(s) <= 256 and end_of(s, 0, true) == textlen(s)
 }
 
-fn first_part(s: String) -> String {
+pub fn first_part(s: String) -> String {
     text_slice(s, 1, end_of(s, 1, textbyte(s, 0) == 61))
 }
 
-fn last_part(s: String) -> String {
+pub fn last_part(s: String) -> String {
     text_slice(s, end_of(s, 1, textbyte(s, 0) == 61), textlen(s))
 }
 

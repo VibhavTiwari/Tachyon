@@ -1,0 +1,139 @@
+module protocol
+
+// Local: the producer sends sequence numbers 1 and 2 to a one-slot
+// mailbox. A and B are independent receivers. Exactly one may own the
+// outstanding turn. Remote: A and B are volatile reorder-buffer bits.
+// prefix encodes the actual committed sequence, never just its length.
+fn state(sent, prefix, a, b, phase) -> Flow {
+    Flow(sent: sent, prefix: prefix, a: a, b: b, phase: phase)
+}
+
+fn delivered(s: Flow) -> Int { if s.prefix == 12 { 2 } else { s.prefix } }
+
+fn key(s: Flow) -> Int {
+    // Mixed radix. Every valid state has phase 0..3, sent 0..2,
+    // committed length 0..2 and two bits. Every legal transition must
+    // strictly increase this number. A phase change can drop both bits.
+    (((s.phase*3+s.sent)*3 + delivered(s))*2 + s.a)*2 + s.b
+}
+
+fn local(s: Flow, action: Int, fault: String) -> Flow {
+    let count = delivered(s)
+    if action == 0 and s.sent < 2 and s.sent == count {
+        return state(s.sent+1, s.prefix, s.a, s.b, 0)
+    }
+    let can_take = s.sent > count and (fault == "race" or s.a + s.b == 0)
+    if action == 1 and can_take and s.a == 0 { return state(s.sent, s.prefix, 1, s.b, 0) }
+    if action == 2 and can_take and s.b == 0 { return state(s.sent, s.prefix, s.a, 1, 0) }
+    if action == 3 and s.a + s.b == 1 and (fault != "deadlock" or s.sent == 2) {
+        return state(s.sent, 10*s.prefix + s.sent, 0, 0, 0)
+    }
+    s
+}
+
+// An immutable primary appends two ordered writes. A partition can start
+// at any point. Recovery clears volatile state, preserves durable writes
+// and permits replay in either order. Upgrade only at a caught-up prefix.
+fn remote(s: Flow, action: Int, fault: String) -> Flow {
+    let count = delivered(s)
+    if action == 0 and s.sent < 2 { return state(s.sent+1, s.prefix, s.a, s.b, s.phase) }
+    if action == 1 and s.phase == 0 { return state(s.sent, s.prefix, s.a, s.b, 1) }
+    if action == 2 and s.phase == 1 { return state(s.sent, s.prefix, 0, 0, 2) }
+    if action == 3 and s.phase == 2 and count == s.sent { return state(s.sent, s.prefix, 0, 0, 3) }
+    if s.phase == 1 { return s }
+    if action == 4 and s.sent >= 1 and count == 0 and s.a == 0 {
+        return state(s.sent, s.prefix, 1, s.b, s.phase)
+    }
+    if action == 5 and s.sent == 2 and count < 2 and s.b == 0 {
+        return state(s.sent, s.prefix, s.a, 1, s.phase)
+    }
+    if action == 6 and s.a == 1 and count == 0 { return state(s.sent, 1, 0, s.b, s.phase) }
+    if action == 7 and s.b == 1 and (count == 1 or (fault == "reorder" and s.phase == 2)) {
+        return state(s.sent, 10*s.prefix + 2, s.a, 0, s.phase)
+    }
+    s
+}
+
+fn same(x: Flow, y: Flow) -> Bool {
+    x.phase == y.phase and x.sent == y.sent and x.prefix == y.prefix and x.a == y.a and x.b == y.b
+}
+
+fn violation(s: Flow, network: Bool) -> String {
+    if s.prefix != 0 and s.prefix != 1 and s.prefix != 12 { return "commit out of order" }
+    let count = delivered(s)
+    if count > s.sent or s.sent > 2 { return "uncommitted data" }
+    if not network {
+        if s.a + s.b > 1 { return "two writers own the same turn" }
+        if s.sent - count > 1 or s.a + s.b > s.sent - count { return "invalid mailbox depth" }
+    } else {
+        if s.a == 1 and (count > 0 or s.sent == 0) { return "replayed first write" }
+        if s.b == 1 and (count == 2 or s.sent < 2) { return "replayed second write" }
+    }
+    ""
+}
+
+// Explore each reachable state once in breadth-first order. Check every
+// edge even if another path has previously reached its destination.
+pub fn explore(mode: String) -> Result[String, String] {
+    let network = mode == "replica" or mode == "reorder"
+    if not network and mode != "mailbox" and mode != "race" and mode != "deadlock" {
+        return Err("Choose mailbox, replica, race, deadlock or reorder.")
+    }
+    let actions = if network {
+        ["write", "partition", "recover", "upgrade", "receive 1", "receive 2", "commit 1", "commit 2"]
+    } else {
+        ["send", "claim A", "claim B", "commit"]
+    }
+    var states = [state(0, 0, 0, 0, 0)]
+    var traces = ["start"]
+    var visited = set([0])
+    var cursor = 0
+    var edges = 0
+    var complete = 0
+    while cursor < states.len() {
+        let current = states.at(cursor)
+        let trace = traces.at(cursor)
+        let before = edges
+        for action in 0 until actions.len() {
+            let next = if network { remote(current, action, mode) } else { local(current, action, mode) }
+            if same(current, next) { continue }
+            let path = f"{trace} / {actions.at(action)}"
+            let error = violation(next, network)
+            if error != "" { return Err(f"{error}. Trace {path}") }
+            let id = key(next)
+            if id <= key(current) or id >= 144 { return Err(f"Invalid progress rank. Trace {path}") }
+            edges = edges + 1
+            if not visited.contains(id) {
+                states = states.push(next)
+                traces = traces.push(path)
+                visited = visited.insert(id)
+            }
+        }
+        if edges == before {
+            if current.prefix != 12 or (network and current.phase != 3) { return Err(f"Deadlock. Trace {trace}") }
+            complete = complete + 1
+        }
+        cursor = cursor + 1
+    }
+    if complete != 1 { return Err("Expected exactly one quiescent state.") }
+    Ok(f"{mode} verified. {cursor} reachable states, {edges} transitions, one complete state.")
+}
+
+test "check progress, exclusive ownership and durable ordering across all bounded schedules" {
+    for mode in ["mailbox", "replica"] {
+        match explore(mode) {
+            Ok(_) => { assert true }
+            Err(_) => { assert false }
+        }
+    }
+    for mode in ["deadlock", "race", "reorder"] {
+        match explore(mode) {
+            Ok(_) => { assert false }
+            Err(trace) => {
+                if mode == "deadlock" { assert trace == "Deadlock. Trace start / send / claim A" }
+                if mode == "race" { assert trace == "two writers own the same turn. Trace start / send / claim A / claim B" }
+                if mode == "reorder" { assert trace == "commit out of order. Trace start / write / write / partition / recover / receive 2 / commit 2" }
+            }
+        }
+    }
+}

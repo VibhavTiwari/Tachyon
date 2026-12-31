@@ -1,0 +1,79 @@
+module vector
+
+// Check a function of type Vec[Int, n] -> Vec[Int, n]. Its empty case
+// is [] and its nonempty case starts at length k + 1 for arbitrary k.
+// A symbolic offset d represents length k + d. No sampling is involved.
+pub fn vector(script: String) -> Result[String, String] {
+    if textlen(script) > 128 { return Err("Unresolved. Shorten the vector program.") }
+    var d = 1
+    for step in script.split(" ") {
+        if step == "tail" {
+            if d == 0 { return Err("tail can fail at k = 0. The current vector can be empty.") }
+            d = d - 1
+        } else if step == "recur" {
+            if d >= 1 { return Err("The recursive call needs a strictly shorter vector.") }
+            // The induction hypothesis returns exactly k elements.
+        } else if step == "zero" or step == "head" {
+            // Push 0 or the head of the original nonempty argument.
+            d = d + 1
+        } else if step == "same" {
+            if d != 1 { return Err("The vector lengths differ. At k = 0 the input has length 1.") }
+        } else if step == "true" { return Err("Expected an integer element, received a Boolean.") }
+        else { return Err("Unresolved. Unknown vector operation.") }
+    }
+    if d != 1 { return Err(f"Length mismatch. A one-element input would produce {d} elements.") }
+    Ok("Verified Vec[Int, n] to Vec[Int, n] for every natural n. Recursive calls strictly decrease.")
+}
+
+// A small executable interpreter. A resource bound on concrete examples is
+// separate from the symbolic termination argument. Execution only starts
+// after checking the complete program.
+fn execute(script: List[String], source: List[Int]) -> List[Int] {
+    if source.len() == 0 { return [] }
+    var xs = source
+    for step in script {
+        if step == "tail" {
+            var rest: List[Int] = []
+            for i in 1 until xs.len() { rest = rest.push(xs.at(i)) }
+            xs = rest
+        } else if step == "recur" { xs = execute(script, xs) }
+        else if step == "zero" { xs = xs.push(0) }
+        else if step == "head" { xs = xs.push(source.first()) }
+    }
+    xs
+}
+
+pub fn run_vector(program: String, data: List[Int]) -> Result[List[Int], String] {
+    vector(program)?
+    if data.len() > 64 { return Err("The demonstration interpreter takes at most 64 items.") }
+    var calls = 0
+    for step in program.split(" ") {
+        if step == "recur" { calls = calls + 1 }
+    }
+    if calls > 1 { return Err("Use at most one recursive call in a concrete example.") }
+    Ok(execute(program.split(" "), data))
+}
+
+test "dependent vector length, type and termination" {
+    for program in ["tail recur head same", "tail recur zero", "same", "head tail"] {
+        for n in 0 to 16 {
+            var xs: List[Int] = []
+            for i in 0 until n { xs = xs.push(i) }
+            match run_vector(program, xs) {
+                Ok(ys) => {
+                    assert ys.len() == n
+                    if program == "tail recur head same" {
+                        for i in 0 until n { assert ys.at(i) == n - 1 - i }
+                    }
+                }
+                Err(_) => { assert false }
+            }
+        }
+    }
+    for program in ["tail tail head head", "recur", "tail head recur", "tail true", "tail same head", "head", "unknown"] {
+        match vector(program) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+}

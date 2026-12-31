@@ -1,0 +1,389 @@
+module scheduler
+
+// This is one structured task scope. At most 32 child slots exist.
+// Words 1..64 store (result, generation) pairs. All other data is private.
+pub fn plan(workers: Int) -> Plan {
+    Plan(workers: workers, quantum: 50000, deadline: 5000000, retries: 2, managers: 1, trace: 256)
+}
+
+fn prepare(jobs: List[Work], options: Plan) -> Result[List[Task], String] {
+    if jobs.len() == 0 or jobs.len() > 256 { return Err("Submit 1 to 256 requests.") }
+    if options.workers < 1 or options.workers > 32 or options.workers > jobs.len() {
+        return Err("Choose 1 to 32 workers, up to the number of requests.")
+    }
+    if options.quantum <= 0 or options.quantum > 1000000 or options.deadline <= 0 or options.deadline > 60000000 {
+        return Err("A turn needs 1 to 1000000 steps. The scope deadline must be within one minute.")
+    }
+    if options.retries < 0 or options.retries > 8 or options.managers < 0 or options.managers > 8 {
+        return Err("Use a restart budget from 0 to 8.")
+    }
+    if options.trace < 0 or options.trace > 4096 { return Err("Capture at most 4096 turns.") }
+    var tasks: List[Task] = []
+    for job in jobs {
+        var initial = 0
+        var count = 1
+        match job {
+            Compute(loop) => {
+                if loop.seed < 0 or loop.seed >= 2147483647 or loop.steps < 1 or loop.steps > options.quantum * 256 {
+                    return Err("Invalid seed or more than 256 computation slices.")
+                }
+                initial = loop.seed
+                count = loop.steps
+            }
+            WaitMicros(us) => {
+                if us < 0 or us > 1000000 { return Err("Wait up to one second.") }
+            }
+            CountLines(path) => {
+                if textlen(path) == 0 { return Err("Choose a file.") }
+            }
+        }
+        tasks = tasks.push(Task(value: initial, left: count, wake: tasks.len() + 1, attempts: 0, first: -1, finished: -1, failed: false))
+    }
+    Ok(tasks)
+}
+
+// FIFO order within a worker's queue. An idle worker steals the oldest
+// item among the other queues. Returning actors join the back of the queue.
+fn pick(read tasks: List[Task], slot: Int, width: Int) -> Int {
+    var local = -1
+    var other = -1
+    var oldest = 9223372036854775807
+    var waiting = 9223372036854775807
+    for i in 0 until tasks.len() {
+        let stamp = tasks.at(i).wake
+        if stamp == 0 { continue }
+        if i % width == slot {
+            if stamp < oldest { oldest = stamp; local = i }
+        } else if stamp < waiting {
+            waiting = stamp
+            other = i
+        }
+    }
+    if local >= 0 { local } else { other }
+}
+
+fn step(seed: Int, steps: Int) -> Int {
+    var n = seed
+    for i in 0 until steps { n = (n * 48271 + 1) % 2147483647 }
+    n
+}
+
+// Read at most 4096 bytes at once in the private worker. A service can
+// bound an input line without buffering that whole line in the reader.
+fn count_lines(path: String) -> Result[Int, String] {
+    let file = open_file(path)?
+    if workspace_size() == 0 { workspace(512) }
+    if workspace_size() < 4096 { return Err("Need 4096 private bytes.") }
+    var rows = 0
+    var column = 0
+    while true {
+        let size = read_block(file, 0, 4096)
+        if size < 0 { return Err("Read failed.") }
+        if size == 0 { break }
+        for i in 0 until size {
+            if rows == 4096 { return Err("Input has too many lines.") }
+            if octet(i) == 10 {
+                column = 0
+                rows = rows + 1
+            } else {
+                column = column + 1
+                if column > 4096 { return Err("Input line too long.") }
+            }
+        }
+    }
+    if column > 0 { rows = rows + 1 }
+    Ok(rows)
+}
+
+fn slice_size(task: Task, quantum: Int) -> Int {
+    if task.left > quantum { quantum } else { task.left }
+}
+
+fn perform(work: Work, task: Task, quantum: Int) -> Result[Int, String] {
+    match work {
+        Compute(loop) => Ok(step(task.value, slice_size(task, quantum)))
+        CountLines(path) => count_lines(path)
+        WaitMicros(us) => {
+            let start = monotonic_us()
+            if start < 0 { return Err("Clock unavailable.") }
+            while true {
+                let now = monotonic_us()
+                if now < start { return Err("Clock failed.") }
+                if now - start >= us { break }
+            }
+            Ok(us)
+        }
+    }
+}
+
+fn issue(slot: Int, ticket: Int, work: Work, task: Task, quantum: Int, crash: Bool) -> Bool {
+    let base = slot * 2 + 1
+    shared_store(base + 1, 0)
+    let pid = worker_fork(slot)
+    if pid == 0 {
+        if crash { shared_store(base, -1); quit(23) }
+        match perform(work, task, quantum) {
+            Ok(value) => {
+                shared_store(base, value)
+                shared_store(base + 1, ticket)
+                quit(0)
+            }
+            Err(problem) => quit(17)
+        }
+    }
+    pid > 0
+}
+
+fn cancel_all(read live: List[Int]) -> Bool {
+    var reaped = true
+    for slot in 0 until live.len() {
+        if live.at(slot) >= 0 and worker_cancel(slot) == -1 { reaped = false }
+    }
+    reaped
+}
+
+// A root owns the restart budgets. A short-lived branch supervisor
+// evaluates each worker failure in isolation. A failed supervisor can
+// be retried without losing the child's previous failure count.
+fn decide(slot: Int, retries: Int, budget: Int, deadline: Int, crash: Bool) -> Int {
+    let pid = worker_fork(slot)
+    if pid == 0 {
+        if crash { quit(23) }
+        if retries >= budget { quit(17) }
+        quit(0)
+    }
+    if pid < 0 { return -1 }
+    while true {
+        let status = worker_poll(slot)
+        if status != -3 { return status }
+        let now = monotonic_us()
+        if now < 0 or now >= deadline {
+            worker_cancel(slot)
+            return -1
+        }
+    }
+    -1
+}
+
+fn schedule(jobs: List[Work], options: Plan, faults: Faults) -> Result[Report, String] {
+    var tasks = prepare(jobs, options)?
+    let width = options.workers
+    if not workers_supported() { return Err("No process support on this target.") }
+    if shared_words(0) == 0 {
+        if shared_words(65) != 65 { return Err("Cannot allocate results.") }
+        shared_store(0, -71001)
+    }
+    if shared_words(0) != 65 or shared_load(0) != -71001 { return Err("Shared words are already in use.") }
+    var live: List[Int] = []
+    var tickets: List[Int] = []
+    var issued: List[Int] = []
+    for slot in 0 until width {
+        live = live.push(-1)
+        tickets = tickets.push(0)
+        issued = issued.push(0)
+    }
+    var trace: List[Turn] = []
+    var generation = 0
+    var stamp = jobs.len()
+    var done = 0
+    var stolen = 0
+    var restarts = 0
+    var escalated = 0
+    var manager_faults = faults.managers
+    var problem = ""
+    let start = monotonic_us()
+    if start < 0 or start > 9223372036854775807 - options.deadline { return Err("Clock unavailable.") }
+    let deadline = start + options.deadline
+    while done < jobs.len() and problem == "" {
+        for slot in 0 until width {
+            let now = monotonic_us()
+            if now < start or now >= deadline { problem = "Scope deadline expired."; break }
+            let previous = live.at(slot)
+            if previous >= 0 {
+                let code = worker_poll(slot)
+                if code == -3 { continue }
+                live = live.update(slot, -1)
+                if code == -1 { problem = "Could not collect a worker."; break }
+                let old = tasks.at(previous)
+                let base = 1 + slot * 2
+                let ticket = tickets.at(slot)
+                var updated = old
+                var terminal = false
+                if code == 0 and shared_load(base + 1) == ticket {
+                    updated = Task(..old, value: shared_load(base), left: old.left - slice_size(old, options.quantum))
+                    terminal = updated.left == 0
+                } else {
+                    var decision = 17
+                    if code != 17 {
+                        while true {
+                            decision = decide(slot, old.attempts, options.retries, deadline, manager_faults > 0)
+                            if manager_faults > 0 { manager_faults = manager_faults - 1 }
+                            if decision == 0 or decision == 17 { break }
+                            if decision == -1 { problem = "Lost a supervisor or its deadline."; break }
+                            if escalated == options.managers { break }
+                            escalated = escalated + 1
+                        }
+                    }
+                    if problem != "" { break }
+                    if decision == 0 {
+                        restarts = restarts + 1
+                        updated = Task(..old, attempts: old.attempts + 1)
+                    } else {
+                        terminal = true
+                        updated = Task(..old, failed: true)
+                    }
+                }
+                let end = monotonic_us()
+                if end < now or end >= deadline { problem = "Scope deadline expired."; break }
+                if terminal {
+                    done = done + 1
+                    updated = Task(..updated, finished: end - start)
+                } else {
+                    stamp = stamp + 1
+                    updated = Task(..updated, wake: stamp)
+                }
+                tasks = tasks.update(previous, updated)
+                if trace.len() < options.trace {
+                    trace = trace.push(Turn(actor: previous, slot: slot, ticket: ticket, start: issued.at(slot),
+                        end: end - start, status: code, remaining: updated.left, value: updated.value, attempts: updated.attempts))
+                }
+            }
+            let index = pick(tasks, slot, width)
+            if index < 0 { continue }
+            let task = tasks.at(index)
+            if index % width != slot { stolen = stolen + 1 }
+            let launched = monotonic_us()
+            if launched < start or launched >= deadline { problem = "Scope deadline expired."; break }
+            generation = generation + 1
+            let inject = index == 0 and task.attempts < faults.leaves
+            if not issue(slot, generation, jobs.at(index), task, options.quantum, inject) {
+                problem = "Could not start a worker."
+                break
+            }
+            let first = if task.first < 0 { launched - start } else { task.first }
+            tasks = tasks.update(index, Task(..task, wake: 0, first: first))
+            live = live.update(slot, index)
+            tickets = tickets.update(slot, generation)
+            issued = issued.update(slot, launched - start)
+        }
+    }
+    if problem != "" {
+        if not cancel_all(live) { return Err("Could not confirm cancellation.") }
+        return Err(problem)
+    }
+    let elapsed = monotonic_us() - start
+    if elapsed <= 0 { return Err("Clock unavailable.") }
+    Ok(Report(tasks: tasks, trace: trace, turns: generation, stolen: stolen, restarts: restarts,
+        escalated: escalated, elapsed: elapsed, peak: (jobs.len() + width - 1) / width))
+}
+
+pub fn execute(jobs: List[Work], options: Plan) -> Result[Report, String] {
+    schedule(jobs, options, Faults(leaves: 0, managers: 0))
+}
+
+pub fn replay(jobs: List[Work], options: Plan, report: Report) -> Result[Int, String] {
+    var tasks = prepare(jobs, options)?
+    if report.turns != report.trace.len() or report.tasks.len() != tasks.len() { return Err("Incomplete trace.") }
+    var seen: Set[Int] = set()
+    var slots: List[Int] = []
+    for slot in 0 until options.workers { slots = slots.push(0) }
+    var latest = 0
+    var restarted = 0
+    var steals = 0
+    for row in report.trace {
+        if row.actor < 0 or row.actor >= tasks.len() or row.slot < 0 or row.slot >= options.workers { return Err("Unknown worker.") }
+        if row.ticket < 1 or row.ticket > report.turns or seen.contains(row.ticket) { return Err("Stale ticket.") }
+        seen = seen.insert(row.ticket)
+        if row.status == -1 or row.status < -2 or row.status > 255 { return Err("Impossible exit status.") }
+        if row.actor % options.workers != row.slot { steals = steals + 1 }
+        let old = tasks.at(row.actor)
+        if row.start < slots.at(row.slot) or row.start < old.finished or row.end < row.start or row.end < latest or row.end > report.elapsed {
+            return Err("Invalid scheduling history.")
+        }
+        slots = slots.update(row.slot, row.end)
+        latest = row.end
+        if old.failed or old.left == 0 { return Err("Turn after completion.") }
+        var task = Task(..old, finished: row.end)
+        if row.status == 0 {
+            match jobs.at(row.actor) {
+                Compute(loop) => {
+                    let steps = slice_size(old, options.quantum)
+                    task = Task(..task, value: step(old.value, steps), left: old.left - steps)
+                }
+                WaitMicros(us) => { task = Task(..task, value: us, left: 0) }
+                CountLines(path) => { return Err("File reads need a recorded input.") }
+            }
+        } else if row.attempts > old.attempts {
+            if row.status == 17 or old.attempts >= options.retries { return Err("Invalid retry.") }
+            restarted = restarted + 1
+            task = Task(..task, attempts: old.attempts + 1)
+        } else {
+            task = Task(..task, failed: true)
+        }
+        if row.value != task.value or row.remaining != task.left or row.attempts != task.attempts { return Err("Trace divergence.") }
+        tasks = tasks.update(row.actor, task)
+    }
+    for i in 0 until tasks.len() {
+        let found = tasks.at(i)
+        let expected = report.tasks.at(i)
+        if (found.left > 0 and not found.failed) or found.failed != expected.failed or found.value != expected.value or
+            found.finished != expected.finished or found.left != expected.left or found.attempts != expected.attempts {
+            return Err("Final state mismatch.")
+        }
+    }
+    if report.restarts != restarted or report.stolen != steals { return Err("Inconsistent scheduler counters.") }
+    Ok(report.turns)
+}
+
+fn is_error(result: Result[Int, String]) -> Bool {
+    match result {
+        Ok(n) => false
+        Err(_) => true
+    }
+}
+
+pub fn run_checks() -> Result[Int, String] {
+    let options = Plan(..plan(2), quantum: 10000)
+    let jobs = [Compute(Loop(seed: 3, steps: 50000)), Compute(Loop(seed: 7, steps: 10)), Compute(Loop(seed: 2, steps: 10))]
+    let healthy = execute(jobs, options)?
+    if healthy.turns != 7 or healthy.tasks.first().value != step(3, 50000) { return Err("Bad fair scheduling.") }
+    replay(jobs, options, healthy)?
+    let single = execute(jobs, Plan(..options, workers: 1))?
+    if single.trace.at(1).actor != 1 or single.trace.at(2).actor != 2 { return Err("A short request starved.") }
+    // Test stealing without relying on OS wakeup order or a timing race.
+    let ready = prepare(jobs, options)?
+    let busy = ready.update(1, Task(..ready.at(1), wake: 0))
+    if pick(busy, 1, 2) != 0 { return Err("Idle worker did not steal.") }
+    let next = busy.update(0, Task(..busy.first(), wake: 4))
+    if pick(next, 1, 2) != 2 { return Err("Thief skipped an older turn.") }
+    let recovered = schedule(jobs, options, Faults(leaves: 1, managers: 1))?
+    if recovered.restarts != 1 or recovered.escalated != 1 or recovered.tasks.first().value != step(3, 50000) {
+        return Err("Manager did not recover.")
+    }
+    replay(jobs, options, recovered)?
+    let failed = schedule(jobs, options, Faults(leaves: 3, managers: 0))?
+    if not failed.tasks.first().failed or failed.restarts != 2 or failed.tasks.at(1).value != step(7, 10) {
+        return Err("Bad restart budget or sibling isolation.")
+    }
+    replay(jobs, options, failed)?
+    let manager = schedule(jobs, options, Faults(leaves: 1, managers: 2))?
+    if not manager.tasks.first().failed or manager.escalated != 1 or manager.tasks.last().value != step(2, 10) {
+        return Err("Root failed to isolate a bad supervisor.")
+    }
+    let rows = healthy.trace
+    let stale = Turn(..rows.first(), ticket: rows.last().ticket)
+    if not is_error(replay(jobs, options, Report(..healthy, trace: rows.update(0, stale)))) { return Err("Stale ticket accepted.") }
+    let wrong = Turn(..rows.first(), value: -1)
+    if not is_error(replay(jobs, options, Report(..healthy, trace: rows.update(0, wrong)))) { return Err("Corruption not detected.") }
+    let bounded = execute(jobs, Plan(..options, trace: 1))?
+    if bounded.trace.len() != 1 or not is_error(replay(jobs, options, bounded)) { return Err("Trace exceeded capacity.") }
+    let stalled = [WaitMicros(500000), WaitMicros(500000)]
+    match execute(stalled, Plan(..options, deadline: 30000)) {
+        Ok(_) => { return Err("Ignored scope deadline.") }
+        Err(reason) => { if reason != "Scope deadline expired." { return Err(reason) } }
+    }
+    let reused = execute(jobs, options)?
+    if reused.turns != 7 { return Err("Unreaped workers.") }
+    print("Verified stealing, bounded slices, child and manager failures, sibling isolation, replay and cancellation.")
+    Ok(0)
+}

@@ -13,5 +13,5 @@ done
 if [ "${1-}" = --check ]; then exit 0; fi
 unset TACHYON RUNNER
 echo "Native test host: $(uname -srm)"
-./tools/bootstrap --verify
-exec ./bin/tachyon run tools/suite.ty --production -- linux-x86_64
+./bin/tachyon bootstrap --verify
+exec ./bin/tachyon run tools/suite.ty --production -- linux-x86_64 "$PWD"

@@ -1,5 +1,10 @@
 module main
 from batches import run_batch
+from journal import recovery_check
+from messages import new_counter
+from messages import new_peak
+from messages import tell_counter
+from messages import tell_peak
 from compact import open_counters
 from compact import send_delta
 from compact import read_counter
@@ -21,6 +26,17 @@ from actors import version
 from actors import pending
 from behavior import counter
 from behavior import peak
+
+type CounterRef { id: Int }
+type PeakRef { id: Int }
+enum CounterMessage { Add(Int), AddBatch(List[Int]), SwitchTo(Int), Revert }
+enum PeakMessage { Sample(Int), Samples(List[Int]) }
+
+// The wire sequence is assigned by one writer per stream.
+type Packet { channel: Int, seq: Int, message: CounterMessage }
+type Image { channel: Int, seq: Int, active: Int, backup: Int, payload: Int }
+type Record { packet: Packet, outcome: String }
+type Journal { base: Image, live: Image, records: List[Record], inbox: List[Packet], capacity: Int }
 
 fn demo() -> Result[Int, String] {
     start(2, 5)?
@@ -175,6 +191,7 @@ fn batch_scale(workers: Int) -> Result[Int, String] {
 fn run() -> Result[Int, String] {
     match arg(0) {
         Ok(option) => {
+            if option == "recover" { return recovery_check(arg(1)?) }
             if option == "serial" { return batch_scale(1) }
             if option == "parallel" { return batch_scale(4) }
             if option == "compact" { return compact_scale(4099) }
@@ -182,7 +199,7 @@ fn run() -> Result[Int, String] {
             if option == "million" { return scale(1000000) }
             if option == "stream" { return stream() }
             if option == "fanin" { return fan_in(1000000) }
-            Err("Run with no arguments or choose 'million', 'stream', 'fanin', 'serial', 'parallel', 'compact' or 'billion'.")
+            Err("Run with no arguments or choose 'million', 'stream', 'fanin', 'serial', 'parallel', 'compact', 'billion' or 'recover NEW_DIRECTORY'.")
         }
         Err(reason) => demo()
     }
@@ -473,4 +490,32 @@ test "bounded queues, actor failures, migration and slot reuse" {
     assert value(state(replacement)) == 17
     assert value(pending(replacement)) == 0
     assert tick() == 0
+
+    // The peak's typed mailbox accepts the complete block or nothing.
+    value(stop(replacement))
+    let total = match new_counter(7) { Ok(handle) => handle, Err(_) => CounterRef(id: 0) }
+    let high = match new_peak(-1) { Ok(handle) => handle, Err(_) => PeakRef(id: 0) }
+    assert total.id > 0 and high.id > 0
+    assert failure(tell_counter(CounterRef(id: high.id), Add(1))) == "This is not a counter."
+    assert failure(tell_peak(PeakRef(id: total.id), Sample(1))) == "This is not a peak tracker."
+    var samples = [1, 9, 4]
+    assert value(tell_peak(high, Samples(samples))) == 3
+    samples = samples.update(1, 99)
+    assert value(tell_counter(total, AddBatch([1, 2]))) == 2
+    assert failure(tell_counter(total, AddBatch([3, 4]))) == "Mailbox full."
+    assert value(pending(total.id)) == 2
+    assert value(tell_counter(total, SwitchTo(2))) == 3
+    for i in 1 to 3 {
+        turn(high.id, "applied")
+        turn(total.id, if i == 3 { "switched" } else { "applied" })
+    }
+    assert value(state(high.id)) == 9 and samples.at(1) == 99
+    assert value(tell_counter(total, Add(5))) == 1
+    assert value(tell_counter(total, Revert)) == 2
+    turn(total.id, "applied")
+    turn(total.id, "switched")
+    assert value(state(total.id)) == 15 and value(version(total.id)) == 1
+    value(stop(total.id))
+    assert failure(tell_counter(total, Add(1))) == "Unknown actor."
+    assert value(stop(high.id)) == 0
 }

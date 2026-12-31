@@ -20,7 +20,8 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/tachyon-tests.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 ulimit -t 120
-"$root/tests-native/prepare" "$tmp/cases"
+tmp=$(CDPATH= cd -P "$tmp" && pwd)
+"$root/bin/tachyon" run "$root/tests-native/prepare.ty" --production -- "$root" "$tmp/cases"
 
 fail() { echo "Failed $mode $id. $*" >&2; exit 1; }
 compare() {

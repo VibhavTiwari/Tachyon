@@ -155,6 +155,10 @@ fn namederror(id, message: String) -> Int {
 // Track runtime groups per function so unreachable bodies can be
 // checked without adding their dependencies to production executables.
 fn require_runtime(group) {
+    if mem(158) != 0 {
+        if group == 34 or group == 53 { fail("This build only allows standard streams. Pass data through input() instead of file paths or arguments.") }
+        if group == 46 or group == 47 { fail("This build only allows standard streams. Remove the worker or process call.") }
+    }
     let f = mem(7)
     if f != 0 { poke(f+25,bor(mem(f+25),shl(1,group-28))) }
     else { poke(group,1) }

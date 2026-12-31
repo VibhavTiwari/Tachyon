@@ -19,7 +19,20 @@ fn process_environment() {
 // a command line or expose process IDs to the caller. The child builds argv
 // on a new private mapping, never by modifying borrowed Tachyon strings.
 fn runtime_process() {
+    if mem(157) > 2 {
+        r_label("rt_run_files")
+        r_str(1,27,720)
+        r_str(2,27,728)
+        r_str(3,27,736)
+        r_b(".process.start")
+    }
     r_label("rt_run_process")
+    if mem(157) > 2 {
+        r_str(31,27,720)
+        r_str(31,27,728)
+        r_str(31,27,736)
+        r_label(".process.start")
+    }
     r_ldr(9,0,0)
     r_sub_imm(9,9,1)
     r_mov_imm(10,128)
@@ -55,6 +68,13 @@ fn runtime_process() {
     r_b("rt_worker_join")
 
     r_label(".process.prepare")
+    if mem(157) > 2 {
+        for fd in 0 until 3 {
+            r_ldr(0,27,720+8*fd)
+            r_mov_imm(1,fd)
+            r_bl(".redirect")
+        }
+    }
     r_mov_imm(0,0)
     r_mov_imm(1,131072)
     r_mov_imm(2,3)
@@ -132,5 +152,94 @@ fn process_time() {
         }
         r_add(0,0,9)
     }
+    r_ret()
+}
+
+// Set up one stream only in the child. A blank name inherits the stream.
+// '-' is the null device. Other outputs are private, exclusive new files.
+// Exit on any failure. The OS releases all temporary paths and handles
+// when the child exits or successfully replaces its image.
+fn process_redirect() {
+    r_label(".redirect")
+    r_cmp(0,31)
+    r_b_cond(0,".redirect.keep")
+    r_ldr(9,0,0)
+    r_mov_imm(10,1)
+    r_cmp(9,10)
+    r_b_cond(0,".redirect.keep")
+    input_frame(224)
+    r_str(1,31,8)
+    r_bl(".file.path")
+    r_cmp(0,31)
+    r_b_cond(0,".process.reject")
+    r_ldrb(9,0,0)
+    r_mov_imm(10,45)
+    r_cmp(9,10)
+    r_b_cond(1,".redirect.named")
+    r_ldrb(9,0,1)
+    r_cmp(9,31)
+    r_b_cond(1,".redirect.named")
+    let path = "/dev/null"
+    for i in 0 until 9 {
+        r_mov_imm(9,textbyte(path,i))
+        r_strb(9,0,i)
+    }
+    r_strb(31,0,9)
+    r_ldr(9,31,8)
+    r_cmp(9,31)
+    r_b_cond(0,".redirect.input")
+    r_mov_imm(1,1)
+    r_b(".redirect.open")
+    r_label(".redirect.named")
+    r_ldr(9,31,8)
+    r_cmp(9,31)
+    r_b_cond(0,".redirect.source")
+    r_mov_imm(1,if mem(40) == 0 {2561} else {193})
+    r_b(".redirect.open")
+    r_label(".redirect.source")
+    r_mov_imm(1,if mem(40) == 0 {260} else {133120}) // O_NOFOLLOW | O_NONBLOCK
+    r_b(".redirect.open")
+    r_label(".redirect.input")
+    r_mov_imm(1,0)
+    r_label(".redirect.open")
+    r_str(1,31,24)
+    if file_at() {
+        r_mov(2,1)
+        r_mov(1,0)
+        r_mov_imm(0,-100)
+        r_mov_imm(3,384)
+    } else { r_mov_imm(2,384) }
+    host_syscall(5)
+    r_b_cond(2,".process.reject")
+    r_str(0,31,16)
+    r_ldr(9,31,24)
+    r_mov_imm(10,if mem(40) == 0 {260} else {133120})
+    r_cmp(9,10)
+    r_b_cond(1,".redirect.dup")
+    r_add_imm(1,31,32)
+    host_syscall(339)
+    r_b_cond(2,".process.reject")
+    let offset = if mem(40) == 0 {4} else if mem(40) == 2 {24} else {16}
+    r_ldrb(9,31,33+offset)
+    r_mov_imm(10,128)
+    r_cmp(9,10)
+    r_b_cond(3,".process.reject")
+    r_mov_imm(10,144)
+    r_cmp(9,10)
+    r_b_cond(2,".process.reject")
+    r_label(".redirect.dup")
+    r_ldr(0,31,16)
+    r_ldr(1,31,8)
+    r_cmp(0,1)
+    r_b_cond(0,".redirect.done")
+    r_mov_imm(2,0)
+    host_syscall(90)
+    r_b_cond(2,".process.reject")
+    r_ldr(0,31,16)
+    host_syscall(6)
+    r_b_cond(2,".process.reject")
+    r_label(".redirect.done")
+    input_leave(224)
+    r_label(".redirect.keep")
     r_ret()
 }

@@ -2,7 +2,7 @@
 // Registers x23 and x26 hold the bounds and base of a checked word workspace.
 // x27 and x28 hold the heap metadata and the stack limit.
 
-fn runtime_frame_size() { if mem(157) == 2 {720} else if mem(157) != 0 {560} else if mem(156) != 0 {528} else if mem(34) != 0 {208} else if mem(41) == 1 {176} else {160} }
+fn runtime_frame_size() { if mem(157) > 2 {752} else if mem(157) == 2 {720} else if mem(157) != 0 {560} else if mem(156) != 0 {528} else if mem(34) != 0 {208} else if mem(41) == 1 {176} else {160} }
 
 fn runtime_base_0() {
 
@@ -2490,7 +2490,10 @@ fn runtime() {
     }
     if band(groups,524288) != 0 { poke(157,1) }
     if band(groups,1048576) != 0 { poke(157,2) }
+    if band(groups,2097152) != 0 { poke(157,mem(157)+4) }
     if band(groups,262144) != 0 and worker_host() { poke(156,1) }
+    if band(groups,16777216) != 0 { poke(39,2) }
+    if band(groups,67108864) != 0 { poke(39,mem(39)+4) }
     if band(groups,32768) != 0 { poke(151,1) }
     if mem(41) == 1 { poke(28,1) }
     runtime_base_0()
@@ -2533,10 +2536,72 @@ fn runtime() {
     if mem(35) != 0 { runtime_text_ops() }
     if band(groups,262144) != 0 { runtime_workers() }
     if mem(157) != 0 { runtime_process() }
-    if mem(157) == 2 { process_time() }
+    if band(mem(157),2) != 0 { process_time() }
+    if mem(157) > 2 or band(groups,33554432) != 0 {
+        if mem(38) == 0 and mem(39) == 0 { file_path() }
+    }
+    if mem(157) > 2 { process_redirect() }
+    if band(groups,33554432) != 0 { file_metadata() }
+    if band(groups,4194304) != 0 { read_file_block() }
+    if band(groups,8388608) != 0 { runtime_grow_push() }
     if band(groups,65536) != 0 { runtime_sort() }
     if band(groups,131072) != 0 { runtime_take() }
     if mem(151) == 1 { index_storage() }
     if band(groups,16384) != 0 { string_runtime() }
     r_resolve()
+}
+
+// Only xs = xs.push(scalar) reaches this routine. A rebound slot,
+// independent alias, view or non-inline representation must copy.
+// The allocator clears header word -16. It holds capacity only on a
+// plain, inline list with no owned children. Length remains public.
+fn runtime_grow_push() {
+    r_label("rt_grow_push")
+    r_cmp(0,3)
+    r_b_cond(1,"rt_push")
+    r_sub_imm(9,0,32)
+    r_ldr(10,9,0)
+    r_cmp(10,2)
+    r_b_cond(1,"rt_push")
+    r_ldr(10,9,8)
+    r_cmp(10,31)
+    r_b_cond(1,"rt_push")
+    r_ldr(4,0,8)
+    r_add_imm(10,0,24)
+    r_cmp(4,10)
+    r_b_cond(1,"rt_push")
+    r_ldr(6,0,0)
+    r_ldr(10,9,16)
+    r_cmp(6,10)
+    r_b_cond(2,".grow.more")
+    r_mov_imm(9,8)
+    r_mul(9,6,9)
+    r_add(9,4,9)
+    r_str(1,9,0)
+    r_add_imm(6,6,1)
+    r_str(6,0,0)
+    // The caller still owns the old binding until assignment commits.
+    r_b("rt_retain")
+    r_label(".grow.more")
+    r_mov_imm(9,576460752303422000)
+    r_cmp(6,9)
+    r_b_cond(8,"rt_push")
+    r_mov(13,30)
+    r_add(2,6,6)
+    r_add_imm(2,2,4)
+    r_mov_imm(9,8)
+    r_mul(0,2,9)
+    r_add_imm(0,0,24)
+    r_bl("rt_alloc")
+    r_sub_imm(9,0,16)
+    r_str(2,9,0)
+    r_add_imm(9,6,1)
+    r_str(9,0,0)
+    r_add_imm(5,0,24)
+    r_str(5,0,8)
+    r_str(31,0,16)
+    r_bl(".seq.copy")
+    r_str(1,5,0)
+    r_mov(30,13)
+    r_ret()
 }

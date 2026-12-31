@@ -23,33 +23,36 @@ root=$work/tachyon
 for directory in bin bootstrap compiler docs examples examples/mobile examples/report \
     examples/report/src tests-native tools experimental/data/src \
     experimental/tasks/example/src experimental/live experimental/accelerators \
-    experimental/actors/src experimental/proofs/self/src experimental/proofs/kernel/src experimental/distributed experimental/training/app/src \
+    experimental/actors/src experimental/services/src experimental/numerics/src experimental/json/src \
+    experimental/proofs/self/src experimental/proofs/kernel/src experimental/distributed experimental/training/app/src \
     experimental/training/learn/src experimental/training/network/src; do
     [ -d "$directory" ] && [ ! -L "$directory" ] || fail "Expected a directory at $directory."
     mkdir -p "$root/$directory"
 done
 # Avoid sweeping local logs, profiles or trial records into a distribution.
-for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty \
+for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty bootstrap/driver.ty \
+    bootstrap/native-linux-x86_64 bootstrap/native-linux-x86_64.sha256 \
+    bootstrap/native-macos-arm64 bootstrap/native-macos-arm64.sha256 \
     bootstrap/tachyon-arm64 bootstrap/tachyon-linux-x86_64 \
     bootstrap/tachyon-arm64.sha256 bootstrap/tachyon-linux-x86_64.sha256 \
     compiler/*.ty docs/*.md examples/*.ty examples/report/Tachyon.toml \
     examples/report/orders.csv examples/report/expected.csv examples/report/src/*.ty \
     tests-native/README.md tests-native/*.cases tests-native/internals.ty tests-native/fixtures.ty tests-native/probes.ty tests-native/owners.ty tests-native/metrics.ty tests-native/editor.ty \
-    tests-native/examples.tsv tests-native/traps.tsv tests-native/prepare tests-native/run \
-    tests-native/differential tests-native/files tests-native/hooks tests-native/orders \
-    tests-native/owners tests-native/package tests-native/projects tests-native/targets \
-    tests-native/backend tests-native/collections tests-native/dev tests-native/hosts \
+    tests-native/examples.tsv tests-native/traps.tsv tests-native/prepare.ty tests-native/run \
+    tests-native/differential tests-native/files tests-native/hooks tests-native/orders.ty \
+    tests-native/owners tests-native/package tests-native/projects.ty tests-native/targets.ty \
+    tests-native/backend tests-native/collections.ty tests-native/dev tests-native/hosts \
     tools/dev tools/dev-tools.ty tools/dev-edges tools/dev-edges.txt \
     tools/dev-lsp tools/dev-lsp.ty tools/dev-observe tools/dev-probes.ty \
     examples/mobile/README.md examples/mobile/pass.ty examples/mobile/fail.ty examples/mobile/prepare \
     examples/mobile/check examples/mobile/build-android examples/mobile/AndroidManifest.xml \
     examples/mobile/Probe.java examples/mobile/Probe.swift examples/mobile/project.pbxproj \
     tools/compare-builds tools/target-kit tools/verify-host tools/verify-host.cmd tools/verify-windows.ty tools/bench-common tools/bench-workers \
-    tools/compare-rust.ty tools/suite.ty tests-native/process.ty tools/bench tools/timing.ty tools/workloads.ty tools/bootstrap tools/evidence.ty tools/digest \
+    tools/compare-rust.ty tools/suite.ty tests-native/process.ty tools/bench tools/timing.ty tools/workloads.ty tests-native/host.ty tests-native/profile.ty tests-native/buffers.ty experimental/buffers.ty tests-native/bootstrap.ty tools/evidence.ty tools/digest \
     tools/incremental tools/package tools/pre-push tools/project tools/rehearse \
     tools/release-check tools/rollback tools/setup-mac tools/test-incremental \
-    tools/stable-check tools/stable-manifest tools/soak-check tools/upgrade-check \
-    tests-native/stability tests-native/inference tests-native/soak tests-native/soak-mac tools/soak-mac \
+    tools/stable-check tools/stable-manifest tools/upgrade-check \
+    tests-native/stability.ty tests-native/inference.ty tests-native/soak tests-native/soak-mac tools/soak-mac \
     experimental/data/Tachyon.toml experimental/data/src/*.ty experimental/data/*.csv \
     experimental/data/repl experimental/data/replay experimental/data/test \
     experimental/tasks/Counter.pm experimental/tasks/Tasks.pm experimental/tasks/Soak.pm experimental/tasks/check \
@@ -58,6 +61,10 @@ for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty \
     experimental/tasks/example/src/*.ty experimental/tasks/measure experimental/tasks/run \
     experimental/tasks/soak experimental/tasks/square.ty experimental/tasks/test \
     experimental/actors/Tachyon.toml experimental/actors/src/*.ty \
+    experimental/services/Tachyon.toml experimental/services/src/*.ty \
+    experimental/numerics/Tachyon.toml experimental/numerics/src/*.ty \
+    experimental/json/Tachyon.toml experimental/json/src/*.ty \
+    experimental/proofs/add.ty experimental/proofs/subtract.ty experimental/proofs/compare.ty experimental/proofs/exchange.proof \
     experimental/proofs/self/Tachyon.toml experimental/proofs/self/src/*.ty \
     experimental/proofs/kernel/Tachyon.toml experimental/proofs/kernel/src/*.ty \
     experimental/proofs/run experimental/proofs/call.ty experimental/proofs/prefix.tyc experimental/proofs/prefix.proof \
@@ -81,8 +88,8 @@ for file in README.md bin/tachyon bootstrap/README.md bootstrap/compat.ty \
 done
 (
     cd "$root"
-    ./tools/bootstrap --verify >&2
-    ./tools/digest build/tachyon bootstrap/tachyon-arm64 bootstrap/tachyon-linux-x86_64 >MANIFEST.sha256
+    ./bin/tachyon bootstrap --verify >&2
+    ./tools/digest build/tachyon bootstrap/tachyon-arm64 bootstrap/tachyon-linux-x86_64 bootstrap/native-linux-x86_64 bootstrap/native-macos-arm64 >MANIFEST.sha256
     ./tools/digest -c MANIFEST.sha256 >&2
 )
 archive=tachyon-$host.tar.gz

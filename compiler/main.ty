@@ -1,7 +1,16 @@
 // Control records can only be supplied by the private build driver.
 // Ordinary source always follows a mode byte, even with embedded NULs.
 fn checked_program(mode) {
-    targetmode(mode)
+    // A '%' selector requests the checked standard-stream profile.
+    // Apply it before resolving any user functions, including imports.
+    var selected = mode
+    if mode == 37 {
+        if mem(2) >= mem(12) { fail("Choose a compiler mode after the standard-stream flag.") }
+        poke(158,1)
+        selected = octet(mem(2))
+        poke(2,mem(2)+1)
+    }
+    targetmode(selected)
     project_sources()
     declarations()
     resolve_all()
@@ -12,7 +21,7 @@ fn checked_program(mode) {
     if mem(11) == 99 { quit(0) }
     let production = mem(11) == 112
     if production { optimize() }
-    mode
+    selected
 }
 
 fn main() {

@@ -1,4 +1,10 @@
 module main
+from library import library
+from vector import vector
+from vector import run_vector
+from protocol import explore
+from search import search
+from search import benchmark
 from logic import replay
 from contract import certificate
 from contract import translate
@@ -7,15 +13,28 @@ from notation import instruction
 
 // Never run user-supplied code while deciding a claim. These are all the
 // terms in this fragment. Source, caller and digest come from one snapshot.
+type Flow { sent: Int, prefix: Int, a: Int, b: Int, phase: Int }
 type Contract {
     name: String, minimum: Int, strict: Int, start: Int,
     delta: Int, expected: Int, pre: String, post: String, body: String
 }
 fn verify() -> Result[String, String] {
     let cmd = arg(0)?
+    if cmd == "ready" { return Ok("") }
+    if cmd == "quiet-search" { search(arg(1)?)?; return Ok("") }
+    if cmd == "library" { return library() }
+    if cmd == "vector" { return vector(arg(1)?) }
+    if cmd == "example" {
+        let values = run_vector(arg(1)?, [3, 5, 8])?
+        for x in values { print(x) }
+        return Ok("")
+    }
+    if cmd == "model" { return explore(arg(1)?) }
+    if cmd == "search" { return search(arg(1)?) }
+    if cmd == "bench" { return benchmark() }
     if cmd == "prove" or cmd == "check" { return certificate(cmd, arg(1)?, arg(2)?, arg(3)?, arg(4)?) }
     if cmd == "translate" { return translate(arg(1)?, arg(2)?, arg(3)?, arg(4)?, arg(5)?, arg(6)?) }
-    if cmd != "theorem" { return Err("Expecting a theorem or contract.") }
+    if cmd != "theorem" and cmd != "quiet-replay" { return Err("Expecting a theorem or contract.") }
     let goal = arg(1)?
     let expression = canonical(goal)
     if expression == "" { return Err("Check the statement syntax.") }
@@ -39,13 +58,16 @@ fn verify() -> Result[String, String] {
     if n == -1 { return Err("Check the statement's syntax.") }
     if n > lines.len() { return Err("Expected one proof of the requested statement with no open assumptions.") }
     if n > 0 { return Err(f"Check proof step {n}.") }
+    if cmd == "quiet-replay" { return Ok("") }
     Ok(concat("Verified ", goal))
 }
 
 fn main() {
+    let quiet = match arg(0) { Ok(mode) => mode == "quiet-replay" or mode == "quiet-search", Err(_) => false }
     match verify() {
         Ok(message) => { if message != "" { print(message) } }
         Err(message) => {
+            if quiet { quit(1) }
             let s = concat(message, "\n")
             workspace(1024)
             for i in 0 until textlen(s) {

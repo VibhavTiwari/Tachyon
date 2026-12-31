@@ -1,0 +1,156 @@
+module lowering
+from checks import reference
+from circuit import binary
+from circuit import integer
+from circuit import operand
+
+// A reserved tail of the proof workspace holds the ELF input. No addresses
+// or instructions from the file are executed. Offsets count bytes.
+fn base() { 2359296 * 8 }
+fn word(i: Int) -> Int {
+    let n = base() + i
+    octet(n) + octet(n+1)*256 + octet(n+2)*65536 + octet(n+3)*16777216
+}
+
+fn matches(at: Int, limit: Int, words: List[Int]) -> Bool {
+    if at < 0 or at > limit - 4*words.len() or at % 4 != 0 { return false }
+    for i in 0 until words.len() {
+        if word(at + i*4) != words.at(i) { return false }
+    }
+    true
+}
+
+fn displacement(n: Int, sign: Int) -> Int {
+    let low = n % (2*sign)
+    if low >= sign { low - 2*sign } else { low }
+}
+
+fn call(pc: Int) -> Int {
+    let op = word(pc)
+    if op / 67108864 != 37 { return -1 }
+    pc + 4*displacement(op, 33554432)
+}
+
+// Decode the conditional branch, its target, stderr message and the fixed
+// Linux write/exit sequence. A jump to another error does not qualify.
+fn trap(pc: Int, size: Int) -> Bool {
+    let branch = word(pc)
+    if band(branch, 4278190111) != 1409286150 { return false }
+    let handler = pc + 4*displacement(branch / 32, 262144)
+    if handler < 4096 or handler > pc - 16 { return false }
+    if not matches(handler+4, size, [3531607086, 3531604047]) { return false }
+    let adr = word(handler)
+    if band(adr, 2667577375) != 268435469 { return false }
+    let text = handler + 4*displacement(adr / 32, 262144) + band(adr / 536870912, 3)
+    let message = "The result is out of range. Keep each step between -9223372036854775808 and 9223372036854775807.\n"
+    if text < 4096 or text > size - textlen(message) { return false }
+    for i in 0 until textlen(message) {
+        if octet(base()+text+i) != textbyte(message, i) { return false }
+    }
+    let jump = word(handler+12)
+    if jump / 67108864 != 5 { return false }
+    let writer = handler + 12 + 4*displacement(jump, 33554432)
+    if writer < 4096 { return false }
+    // Verify the descriptor, retry loop, EINTR path and exit(1).
+    matches(writer, size, [
+        2853110752, 2852979681, 2853045218, 2852652016, 3531606024, 3556769793,
+        2853176296, 2973760543, 1409286211, 3405775840, 1409286498, 3944677407,
+        1409286541, 2332033453, 3942646222, 1426062881, 3531604041, 3943236095,
+        1409286336, 3531603968, 3596551104, 3531604105, 3943235615, 1426062624,
+        3531604000, 2852652016, 3531606952, 3556769793
+    ])
+}
+
+fn source(path: String) -> Result[String, String] {
+    let file = open_file(path)?
+    var lines: List[String] = []
+    for i in 0 until 5 {
+        let line = read_line(file)?
+        lines = lines.push(line.trim())
+    }
+    match read_line(file) {
+        Ok(_) => { return Err("Unexpected code after the checked function.") }
+        Err(problem) => { if problem != "eof" { return Err(problem) } }
+    }
+    if lines.at(0) != "fn main() {" or lines.at(1) != "let a = input[Int]()" or
+        lines.at(2) != "let b = input[Int]()" or lines.at(4) != "}" {
+        return Err("Expected the two-input checked arithmetic example.")
+    }
+    if lines.at(3) == "(a + 0) + b" { return Ok("+") }
+    if lines.at(3) == "(a + 0) - b" { return Ok("-") }
+    Err("Unresolved. Expected a checked sum or difference after adding zero.")
+}
+
+// Recognize the complete straight-line main body and its two calls to
+// the same trusted input routine. We prove the computation between input
+// and return, assuming successful entry, stack reservation and input.
+fn body(size: Int) -> Int {
+    if size < 4300 or size % 4 != 0 { return -1 }
+    if not matches(0, size, [
+        1179403647, 65794, 0, 0, 11993091, 1, 4096, 0, 64, 0, 0, 0, 0, 3670080, 2, 0,
+        1, 5, 0, 0, 0, 0, 0, 0, size, 0, size, 0, 65536, 0,
+        1685382481, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0
+    ]) { return -1 }
+    if not matches(4096, size, [
+        3506619391, 2432697339, 4177548159, 4177549183, 4177531775,
+        4177532799, 4177533823, 4177534847, 4177535871, 4177536895,
+        4177537919, 4177538943, 4177539967, 3533701513, 3406365564
+    ]) { return -1 }
+    let entry = call(4156)
+    if entry < 4172 or entry != size - 80 { return -1 }
+    if not matches(entry, size, [3506455529, 3506454825, 3944481087]) { return -1 }
+    if band(word(entry+12), 4278190111) != 1409286147 { return -1 }
+    if not matches(entry+16, size, [2847898621, 2432697341, 3506455551, 3531603968]) { return -1 }
+    let input = call(entry+32)
+    if input < 4172 or input >= entry - 32 or input != call(entry+44) { return -1 }
+    if not matches(input, size, [3506455529, 3944481087]) { return -1 }
+    if not matches(entry+36, size, [4177527776, 3531603968]) { return -1 }
+    // str x0,[sp,#8], ldr x9,[sp], ldr x0,[sp,#8].
+    if not matches(entry+48, size, [4177528800, 4181722089, 4181723104]) { return -1 }
+    if not trap(entry+64, size) { return -1 }
+    if not matches(entry+68, size, [2432713727, 2831252477, 3596551104]) { return -1 }
+    entry+60
+}
+
+fn equivalent(pc: Int, op: String) -> Bool {
+    // ADDS or SUBS x0,x9,x0. The decoded operation and overflow branch
+    // implement the independent signed specification in checks.ty.
+    let opcode = word(pc)
+    if opcode != 2868904224 and opcode != 3942646048 { return false }
+    let a = operand(0)
+    let b = operand(1)
+    let original = binary(op, binary("+", a, integer(0)), b)
+    let actual = reference(if opcode == 2868904224 {43} else {45}, a, b)
+    if actual.valid != original.valid or original.bits.len() != 64 { return false }
+    for i in 0 until 64 {
+        if original.bits.at(i) != actual.bits.at(i) { return false }
+    }
+    true
+}
+
+// Check that removing the overflow condition or swapping an operation
+// would fail the very same checker on this particular executable.
+pub fn image(path: String) -> Result[String, String] {
+    let op = source(path)?
+    var size = 0
+    while size < 65536 {
+        let n = readin(base() + size, 65536 - size)
+        if n == 0 { break }
+        size = size + n
+    }
+    if size == 65536 { return Err("Input is too large for this checker.") }
+    let pc = body(size)
+    if pc < 0 { return Err("Unknown ELF layout, input sequence or overflow path.") }
+    if not equivalent(pc, op) { return Err("The checked source and the binary arithmetic disagree.") }
+    let old = octet(base() + pc + 4)
+    setbyte(base() + pc + 4, bxor(old, 1))
+    let missed = body(size) >= 0
+    setbyte(base() + pc + 4, old)
+    if missed { return Err("A corrupted overflow branch was accepted.") }
+    let byte = octet(base() + pc + 3)
+    setbyte(base() + pc + 3, bxor(byte, 64))
+    let wrong = equivalent(pc, op)
+    setbyte(base() + pc + 3, byte)
+    if wrong { return Err("A changed arithmetic instruction was accepted.") }
+    Ok(f"Verified (a + 0) {op} b against the Linux ARM64 arithmetic and overflow branch for all Int inputs.")
+}

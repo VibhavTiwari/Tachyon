@@ -1,0 +1,37 @@
+module messages
+from actors import actor_kind
+from actors import spawn
+from actors import post
+from actors import post_many
+from actors import upgrade
+from actors import rollback
+from behavior import counter
+from behavior import peak
+
+pub fn new_counter(initial: Int) -> Result[CounterRef, String] {
+    let id = spawn(counter(), initial, 0)?
+    Ok(CounterRef(id: id))
+}
+
+pub fn new_peak(initial: Int) -> Result[PeakRef, String] {
+    let id = spawn(peak(), initial, 0)?
+    Ok(PeakRef(id: id))
+}
+
+pub fn tell_counter(actor: CounterRef, message: CounterMessage) -> Result[Int, String] {
+    if actor_kind(actor.id)? != counter() { return Err("This is not a counter.") }
+    match message {
+        Add(n) => post(actor.id, n)
+        AddBatch(items) => post_many(actor.id, items)
+        SwitchTo(v) => upgrade(actor.id, v)
+        Revert => rollback(actor.id)
+    }
+}
+
+pub fn tell_peak(actor: PeakRef, message: PeakMessage) -> Result[Int, String] {
+    if actor_kind(actor.id)? != peak() { return Err("This is not a peak tracker.") }
+    match message {
+        Sample(n) => post(actor.id, n)
+        Samples(items) => post_many(actor.id, items)
+    }
+}

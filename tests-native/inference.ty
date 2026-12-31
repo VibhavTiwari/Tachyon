@@ -1,0 +1,176 @@
+// The caller owns the parent directory and cleans up the entire fixture.
+// Create a new private home so a user's cache cannot influence the result.
+fn fill(file: File, at: Int) -> Result[Int, String] {
+    var total = 0
+    while total < 4096 {
+        let n = read_block(file, at + total, 4096 - total)
+        if n < 0 { return Err("Could not read a test artifact.") }
+        if n == 0 { break }
+        total = total + n
+    }
+    Ok(total)
+}
+
+fn compare(first: String, second: String) -> Result[Int, String] {
+    let left = open_file(first)?
+    let right = open_file(second)?
+    var total = 0
+    while true {
+        let n = fill(left, 0)?
+        if n != fill(right, 4096)? { return Err("Lengths differ.") }
+        for i in 0 until n / 8 {
+            if mem(i) != mem(i + 512) { return Err("Contents differ.") }
+        }
+        for i in n / 8 * 8 until n {
+            if octet(i) != octet(i + 4096) { return Err("Final bytes differ.") }
+        }
+        total = total + n
+        if n < 4096 { break }
+    }
+    if total == 0 { return Err("Empty test artifact.") }
+    Ok(total)
+}
+
+fn rejected(result: Result[Int, String]) -> Bool {
+    match result { Ok(_) => false, Err(_) => true }
+}
+
+fn byte_checks(dir: String) -> Result[Int, String] {
+    let first = f"{dir}/first.bin"
+    let second = f"{dir}/second.bin"
+    for i in 0 until 4100 { setbyte(i, i % 256) }
+    write_block(first, 0, 4099)?
+    write_block(second, 0, 4099)?
+    compare(first, second)?
+    for i in [0, 4095, 4096, 4098] {
+        for j in 0 until 4100 { setbyte(j, j % 256) }
+        setbyte(i, (i + 1) % 256)
+        write_block(second, 0, 4099)?
+        if not rejected(compare(first, second)) { return Err("Missed a differing byte.") }
+    }
+    for i in 0 until 4100 { setbyte(i, i % 256) }
+    write_block(second, 0, 4096)?
+    if not rejected(compare(first, second)) { return Err("Missed a truncated binary.") }
+    Ok(0)
+}
+
+fn contains_line(path: String, fragment: String) -> Result[Bool, String] {
+    let source = open_file(path)?
+    while true {
+        match read_line(source) {
+            Ok(line) => {
+                if line.split(fragment).len() > 1 { return Ok(true) }
+            }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn build(home: String, source: String, mode: String, dest: String) -> Result[Int, String] {
+    let argv = ["/usr/bin/env", home, "./bin/tachyon", source, mode, "-o", dest]
+    if run_process(argv) != 0 { return Err(f"Build failed for {source}.") }
+    Ok(0)
+}
+
+fn execute(app: String, output: String, expected: String) -> Result[Int, String] {
+    if run_files([app], "-", output, "") != 0 { return Err(f"Could not run {app}.") }
+    compare(output, expected)
+}
+
+fn signatures(dir: String, home: String) -> Result[Int, String] {
+    let suffix = "fn main() { print(trim_name(\"  Ada \")); square(1.5) }\n"
+    let simple = "fn square(x) { x*x }\nfn trim_name(x) { x.trim() }\n"
+    let typed = "fn square(x: Float64) { x*x }\nfn trim_name(x: String) { x.trim() }\n"
+    let original = f"{dir}/auto.ty"
+    let explicit = f"{dir}/fixed.ty"
+    write_file(original, concat(simple, suffix))?
+    write_file(explicit, concat(typed, suffix))?
+    let expected = f"{dir}/expected"
+    write_file(expected, "Ada\n2.25\n")?
+    for mode in ["--dev", "--production"] {
+        let a = f"{dir}/auto{mode}"
+        let b = f"{dir}/fixed{mode}"
+        build(home, original, mode, a)?
+        build(home, explicit, mode, b)?
+        compare(a, b)?
+        execute(a, f"{a}.out", expected)?
+    }
+    Ok(0)
+}
+
+fn specializations(dir: String, home: String) -> Result[Int, String] {
+    let source = f"{dir}/source.ty"
+    var pass = 0
+    for item in ["a", "b", "a"] {
+        pass = pass + 1
+        let prefix = f"{dir}/edit{pass}"
+        let clean = f"{prefix}.clean"
+        let jobs = f"{prefix}.jobs"
+        let stats = f"{prefix}.stats"
+        let text = f"fn keep(x) {{ x }}\nfn main() {{ print(keep(4)); print(keep([3, 6]).sum()); keep(\"{item}\") }}\n"
+        write_file(source, text)?
+        build(home, source, "--production", clean)?
+        let argv = ["/usr/bin/env", home, "./bin/tachyon", source, "--production", "--stats", "--jobs", "4", "-o", jobs]
+        if run_files(argv, "-", "", stats) != 0 { return Err("Parallel build failed.") }
+        if not contains_line(stats, "Parsed and checked once for all workers.")? or
+            not contains_line(stats, "functions loaded, 0 lowered by the linker process")? {
+            return Err("The parallel build did not use its workers.")
+        }
+        compare(clean, jobs)?
+        let expected = f"{prefix}.expected"
+        write_file(expected, f"4\n9\n{item}\n")?
+        execute(jobs, f"{prefix}.out", expected)?
+    }
+    compare(f"{dir}/edit1.jobs", f"{dir}/edit3.jobs")
+}
+
+// A function in the entry module must not rename a record's field.
+fn field_names(dir: String, home: String) -> Result[Int, String] {
+    let project = f"{dir}/project"
+    let src = f"{project}/src"
+    if not make_directory(project) or not make_directory(src) { return Err("Cannot create a test project.") }
+    write_file(f"{project}/Tachyon.toml", "entry = \"main\"\n")?
+    write_file(f"{src}/main.ty", "module main\nfrom lib import extract\ntype Box { value: Int }\nfn value(n: Int) { n }\nfn main() { extract(Box(value: 7)) }\n")?
+    write_file(f"{src}/lib.ty", "module lib\npub fn extract(item: Box) { item.value }\n")?
+    let expected = f"{dir}/expected-field"
+    write_file(expected, "7\n")?
+    for mode in ["--dev", "--production"] {
+        let app = f"{dir}/field{mode}"
+        build(home, project, mode, app)?
+        execute(app, f"{app}.out", expected)?
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int, String] {
+    let dir = arg(0)?
+    if textbyte(dir, 0) != 47 or not make_directory(dir) {
+        return Err("Supply a new absolute path inside a private test directory.")
+    }
+    let folder = f"{dir}/home"
+    if not make_directory(folder) { return Err("Cannot create a private cache.") }
+    let home = f"HOME={folder}"
+    byte_checks(dir)?
+    signatures(dir, home)?
+    specializations(dir, home)?
+    field_names(dir, home)?
+    let bad = f"{dir}/bad.ty"
+    let errors = f"{dir}/diagnostic"
+    write_file(bad, "fn main() {\n    var n = 1\n    n = \"wrong\"\n    n\n}\n")?
+    if run_files(["/usr/bin/env", home, "./bin/tachyon", bad, "--check"], "-", "", errors) != 1 or
+        not contains_line(errors, "n = \"wrong\"")? { return Err("Expected a type error showing the assignment.") }
+    print("Inferred and explicit builds matched. Parallel specializations, diagnostics and field names passed.")
+    Ok(0)
+}
+
+fn main() {
+    workspace(1024)
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

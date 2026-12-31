@@ -24,6 +24,8 @@ cd Tachyon
 
 The first build runs the [compiler included in the repository](bootstrap/README.md) to build the compiler from source. The launcher caches it in `build/tachyon`. Subsequent builds and tests work offline.
 
+For a [direct build](bootstrap/README.md#native-driver) from the repository root, use `./bootstrap/native-linux-x86_64 --verify` on x86-64 Linux or `./bootstrap/native-macos-arm64 --verify` on Apple Silicon. The same driver can run a source file or test a project with no external packages.
+
 ## Build a project
 
 The [orders report](docs/projects.md) reads a CSV file, totals paid orders by date and reports invalid rows. Run its tests and try it in a fresh directory.
@@ -95,6 +97,8 @@ The [syntax guide](docs/syntax.md) pairs each program with its expected output.
 - [Tensor shapes](docs/syntax.md#tensors-and-shapes), [numeric types](docs/syntax.md#typed-tensors) and [matrix multiplication](examples/tensor.ty)
 
 ## Experiments
+
+Try [JSON field selection](docs/json.md), [worker deadlines and recovery](docs/actors.md) or [training with checkpoint replay](docs/numerics.md).
 
 Run [actor batches](docs/actors.md) across four processes, check [Vulcan's integer rules](docs/proofs.md) or try [a small CPU model](docs/data.md). The separate [task pool](docs/tasks.md) uses a Perl adapter.
 

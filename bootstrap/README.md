@@ -10,15 +10,37 @@ The compiler is written in Tachyon. A fresh checkout starts with a small native 
 ## Rebuild
 
 ```sh
-./tools/bootstrap --verify
+./bin/tachyon bootstrap --verify
 ```
 
-1. The script copies the host seed to a fresh directory and checks its digest. On macOS it also verifies the ad hoc signature of the seed and each compiler build.
-2. The pinned seeds accept one source file. Only for this first step, the script combines `compiler/*.ty` in bytewise filename order under `LC_ALL=C`. The first input byte selects the native production target.
+1. The driver copies the host seed to a fresh directory and checks its digest. On macOS it also verifies the ad hoc signature of the seed and each compiler build.
+2. The pinned seeds accept one source file. Only for this first step, the driver combines `compiler/*.ty` in bytewise filename order under `LC_ALL=C`. The first input byte selects the native production target.
 3. The seed builds stage one. Only the original Mac seed needs [compat.ty](compat.ty) appended to its input. This selects portable hashing until the new compiler can recognise the hardware instruction.
-4. Stage one builds stage two from individual compiler modules in a shared namespace. The [project reader](../tools/project) sends a separate frame for each file. Each file has its own lexer boundaries and source locations. With `--verify`, stage two builds stage three from the same frames. The script compares stages two and three byte for byte, including signatures, and logs their hashes before installing stage two in `build/tachyon`.
+4. Stage one builds stage two from individual compiler modules in a shared namespace. The [driver](driver.ty) sends a separate frame for each file. Each file has its own lexer boundaries and source locations. With `--verify`, stage two builds stage three from the same frames. The driver compares stages two and three byte for byte, including signatures, and logs their hashes before installing stage two in `build/tachyon`.
 
-The launcher rebuilds when a compiler source, seed or build script is newer than the cached compiler. After deleting a module or switching to an older checkout, run `./tools/bootstrap --verify` explicitly. The bundled seeds stay pinned across source changes.
+The launcher rebuilds when a compiler source, seed or build script is newer than the cached compiler. After deleting a module or switching to an older checkout, run `./bin/tachyon bootstrap --verify` explicitly. The bundled seeds stay pinned across source changes.
+
+## Native driver
+
+[driver.ty](driver.ty) is a separate Tachyon program. The repository includes a compiled copy for each supported host because the older seeds lack the file and process operations that it needs. Check the pinned SHA-256 from a trusted revision before running a driver directly. The general launcher checks this automatically and verifies the Apple code signature on macOS.
+
+From the repository root on Linux, run the following commands. On Apple Silicon use `native-macos-arm64` in place of `native-linux-x86_64`.
+
+```text
+./bootstrap/native-linux-x86_64 --verify
+./bootstrap/native-linux-x86_64 check examples/chains.ty
+./bootstrap/native-linux-x86_64 run examples/chains.ty --dev
+./bootstrap/native-linux-x86_64 test examples/report --production
+./bootstrap/native-linux-x86_64 build examples/chains.ty --production
+```
+
+The last command creates `build/app` and refuses to replace an existing file. Put program arguments immediately after the mode. The default is production. Rebuild explicitly with `--verify` after a compiler change. The direct commands accept a source file or a project with a single `entry` declaration and no external dependencies. They reject lockfiles and dependency lists. The driver uses native system utilities for listing files, permissions, comparison, hashing, installation and cleanup. It does not invoke a command interpreter.
+
+`bin/tachyon` still provides automatic rebuilds, cross-compilation, incremental builds, package resolution, the complete test suite and other tools. To reproduce a driver from this revision, run the following command for each target, changing the target and output name as needed. [The bootstrap tests](../tests-native/bootstrap.ty) compare both images byte for byte.
+
+```text
+./bin/tachyon bootstrap/driver.ty --production --target linux-x86_64 -o build/rebuilt-driver
+```
 
 ## Seed provenance
 
@@ -27,7 +49,7 @@ The [first self-hosted revision](https://github.com/VibhavTiwari/Tachyon/commit/
 The first Linux seed was cross-compiled by the rebuilt Mac compiler under ARM64 emulation. The Linux compiler reproduced itself on x86-64 Linux and reproduced the Mac compiler byte for byte. To check a Linux seed at the revision that introduced it, run these commands on either supported host.
 
 ```sh
-./tools/bootstrap --verify
+./bin/tachyon bootstrap --verify
 export LC_ALL=C
 (printf y; cat compiler/*.ty) | build/tachyon >build/linux-seed
 cmp bootstrap/tachyon-linux-x86_64 build/linux-seed

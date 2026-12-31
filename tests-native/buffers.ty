@@ -1,0 +1,82 @@
+fn verify(dir: String, adapter: String, index: Int, length: Int, valid: Bool) -> Result[Int,String] {
+    let file = f"{dir}/request"
+    let output = f"{dir}/response-{index}"
+    write_block(file,0,length)?
+    let status = run_files([adapter],file,output,"")
+    let result = open_file(output)?
+    if not valid {
+        if status != 2 or read_block(result,0,1) != 0 { return Err("Malformed request was processed.") }
+        return Ok(0)
+    }
+    if status != 0 { return Err("Rejected valid data.") }
+    let width = octet(4)
+    let reverse = octet(5) == 1
+    let offset = 1048600
+    var size = 0
+    while size < length {
+        let n = read_block(result,offset+size,length-size)
+        if n <= 0 { return Err("Missing data.") }
+        size = size+n
+    }
+    if read_block(result,offset+length,1) != 0 { return Err("Extra data.") }
+    for i in 0 until length {
+        var expected = octet(i)
+        if i == 5 { expected = expected+128 }
+        if i >= 16 and reverse {
+            expected = octet(length-width-(i-16)/width*width+(i-16)%width)
+        }
+        if octet(offset+i) != expected { return Err(f"Unexpected byte {i}.") }
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let dir = arg(0)?
+    if not make_directory(dir) { return Err("Use a fresh directory.") }
+    workspace(262150)
+    var index = 0
+    for mode in ["--dev","--production"] {
+        let adapter = f"{dir}/{mode}"
+        if run_process(["./bin/tachyon","experimental/buffers.ty","--stdio-only",mode,"-o",adapter]) != 0 {
+            return Err("Cannot build the buffer adapter.")
+        }
+        for i in 16 until 1048592 { setbyte(i,(i*7)%251) }
+        for width in [1,2,4,8] {
+            for op in 0 to 1 {
+                for count in [0,1,13,1048576/width] {
+                    poke(0,0)
+                    setbyte(0,84)
+                    setbyte(1,89)
+                    setbyte(2,66)
+                    setbyte(3,49)
+                    setbyte(4,width)
+                    setbyte(5,op)
+                    poke(1,4294967296+count)
+                    verify(dir,adapter,index,16+width*count,true)?
+                    index = index+1
+                }
+            }
+        }
+        poke(1,4294967297)
+        for len in [0,15,16,23,25] {
+            verify(dir,adapter,index,len,false)?
+            index = index+1
+        }
+        for pos in [0,3,4,5,6,7,11,12] {
+            let old = octet(pos)
+            setbyte(pos,if pos == 12 { 0 } else { 255 })
+            verify(dir,adapter,index,24,false)?
+            setbyte(pos,old)
+            index = index+1
+        }
+    }
+    print(f"{index} buffer round trips and rejection cases passed.")
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(code) => quit(code)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

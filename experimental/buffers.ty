@@ -1,0 +1,54 @@
+// A bounded byte protocol for independent processes. One request per
+// invocation. The input is private and no borrowed addresses cross the pipe.
+const LIMIT = 1048576
+
+fn little(at: Int) {
+    octet(at)+256*(octet(at+1)+256*(octet(at+2)+256*octet(at+3)))
+}
+
+fn payload_size() {
+    // TYB1, element width, operation, two reserved bytes, count, request ID.
+    if octet(0) != 84 or octet(1) != 89 or octet(2) != 66 or octet(3) != 49 { return -1 }
+    let width = octet(4)
+    if width != 1 and width != 2 and width != 4 and width != 8 { return -1 }
+    if octet(5) > 1 or octet(6) != 0 or octet(7) != 0 or little(12) == 0 { return -1 }
+    let items = little(8)
+    if items > LIMIT/width { return -1 }
+    items*width
+}
+
+fn receive(start: Int, end: Int) -> Bool {
+    var cursor = start
+    while cursor < end {
+        let size = readin(cursor,end-cursor)
+        if size == 0 { return false }
+        cursor = cursor+size
+    }
+    true
+}
+
+fn reverse_elements(bytes: Int, width: Int) {
+    var left = 16
+    var right = 16+bytes-width
+    while left < right {
+        for j in 0 until width {
+            let value = octet(left+j)
+            setbyte(left+j,octet(right+j))
+            setbyte(right+j,value)
+        }
+        left = left+width
+        right = right-width
+    }
+    0
+}
+
+fn main() {
+    workspace((LIMIT+24)/8)
+    if not receive(0,16) { quit(2) }
+    let size = payload_size()
+    if size < 0 or not receive(16,16+size) or readin(16+size,1) != 0 { quit(2) }
+    if octet(5) == 1 { reverse_elements(size,octet(4)) }
+    setbyte(5,128+octet(5))
+    send(0,16+size)
+    quit(0)
+}

@@ -1,0 +1,57 @@
+// The compiler checks resolved calls. Identical output is required when
+// the input only uses standard streams and ordinary data operations.
+fn compile(file: String, output: String, mode: String) -> Result[Int,String] {
+    let args = ["./bin/tachyon",file,mode,"--stdio-only","-o",output]
+    let log = f"{output}.log"
+    if run_files(args,"-","-",log) != 1 { return Err(f"Expected the stream profile to reject {file}.") }
+    let source = open_file(log)?
+    while true {
+        match read_line(source) {
+            Ok(line) => {
+                if textlen(line) >= 15 and text_slice(line,0,15) == "This build only" { break }
+            }
+            Err(_) => { return Err(f"Expected a profile diagnostic in {log}.") }
+        }
+    }
+    if path_kind(output) != 0 { return Err("Published a forbidden program.") }
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let dir = arg(0)?
+    if not make_directory(dir) or not make_directory(f"{dir}/src") { return Err("Expected a fresh test directory.") }
+    write_file(f"{dir}/Tachyon.toml","entry = \"app\"\n")?
+    write_file(f"{dir}/src/app.ty","module app\nfrom helper import read_kind\nfn main() { read_kind() }\n")?
+    write_file(f"{dir}/src/helper.ty","module helper\npub fn read_kind() { path_kind(\".\") }\n")?
+    let file = f"{dir}/selected.ty"
+    for mode in ["--check","--dev","--production"] {
+        compile(dir,f"{dir}/{mode}-import",mode)?
+        var n = 0
+        for expr in ["path_kind(\".\")","arg(0)","write_file(\"bad\",\"\")","open_file(\".\")",
+            "make_directory(\"bad\")","change_directory(\".\")","worker_fork(0)","worker_poll(0)",
+            "run_process([\"/bin/true\"])","run_files([\"/bin/true\"],\"\",\"\",\"\")","shared_words(1)","write_scratch(\"bad\",\"\")"] {
+            write_file(file,f"fn main() {{ let forbidden = {expr}; 1 }}\n")?
+            compile(file,f"{dir}/{mode}-{n}",mode)?
+            n = n+1
+        }
+        write_file(file,"fn main() { let name = \"open_file\"; print(name); input[Int]() + 2 }\n")?
+        let plain = f"{dir}/ordinary{mode}"
+        let checked = f"{dir}/checked{mode}"
+        if run_process(["./bin/tachyon",file,mode,"-o",plain]) != 0 or
+            run_process(["./bin/tachyon",file,mode,"--stdio-only","-o",checked]) != 0 {
+            return Err("Rejected a stream-only program.")
+        }
+        if mode != "--check" and run_process(["/usr/bin/cmp",plain,checked]) != 0 {
+            return Err("Profile changed the executable.")
+        }
+    }
+    print("Standard-stream profile rejected direct and imported host calls. Accepted binaries matched.")
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(code) => quit(code)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

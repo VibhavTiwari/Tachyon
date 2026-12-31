@@ -1,0 +1,92 @@
+module library
+from search import search
+from search import checked
+
+// Every subset of a three-point space is a 3-bit mask. A family of
+// subsets is an 8-bit mask. Check the exact finite topology axioms.
+fn has(family: Int, value: Int) -> Bool { band(family, shl(1, value)) != 0 }
+fn topology(family: Int) -> Bool {
+    if not has(family, 0) or not has(family, 7) { return false }
+    for x in 0 until 8 {
+        for y in 0 until 8 {
+            if has(family, x) and has(family, y) {
+                if not has(family, band(x, y)) or not has(family, bor(x, y)) { return false }
+            }
+        }
+    }
+    true
+}
+
+pub fn interior(family: Int, s: Int) -> Int {
+    var result = 0
+    for x in 0 until 8 {
+        if has(family, x) and band(x, s) == x { result = bor(result, x) }
+    }
+    result
+}
+
+pub fn weight(s: Int, weights: List[Int]) -> Int {
+    var result = 0
+    for i in 0 until weights.len() {
+        if has(s, i) { result = result + weights.at(i) }
+    }
+    result
+}
+
+pub fn distance(a: Int, b: Int) -> Int {
+    let x = a % 5 - b % 5
+    let y = a / 5 - b / 5
+    (if x < 0 { -x } else { x }) + (if y < 0 { -y } else { y })
+}
+
+fn theorem(goal: String) -> Bool {
+    match search(goal) {
+        Ok(steps) => checked(goal, steps.split("\n"))
+        Err(_) => false
+    }
+}
+
+pub fn library() -> Result[String, String] {
+    if not theorem("0 + n = n") or not theorem("0 * n = 0") { return Err("Natural-number identity failed.") }
+    // f(n)=x+n. For every x,n the forward step obeys f(n+1)=f(n)+1.
+    if not theorem("x + succ(n) = succ(x + n)") { return Err("Discrete difference failed.") }
+    var count = 0
+    for family in 0 until 256 {
+        if not topology(family) { continue }
+        count = count + 1
+        for s in 0 until 8 {
+            let open = interior(family, s)
+            if not has(family, open) or band(open, s) != open or interior(family, open) != open {
+                return Err(f"Interior failed at family {family}, subset {s}.")
+            }
+        }
+    }
+    if count != 29 { return Err("Expected all 29 labelled three-point topologies.") }
+    let weights = [1, 2, 3, 4]
+    for a in 0 until 16 {
+        for b in 0 until 16 {
+            if weight(bor(a, b), weights) + weight(band(a, b), weights) != weight(a, weights) + weight(b, weights) {
+                return Err("Probability inclusion and exclusion failed.")
+            }
+        }
+    }
+    for a in 0 until 25 {
+        for b in 0 until 25 {
+            for c in 0 until 25 {
+                if distance(a, c) > distance(a, b) + distance(b, c) { return Err("Triangle inequality failed.") }
+            }
+        }
+    }
+    Ok("Replayed 3 natural-number proofs. Checked 29 topologies, 256 event pairs and 15625 point triples.")
+}
+
+test "the theorem library declares exact finite domains" {
+    match library() {
+        Ok(_) => { assert true }
+        Err(_) => { assert false }
+    }
+    assert weight(5, [1, 2, 3, 4]) == 4
+    assert distance(0, 24) == 8
+    assert interior(129, 5) == 0
+    assert interior(255, 5) == 5
+}

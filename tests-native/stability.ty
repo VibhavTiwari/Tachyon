@@ -1,0 +1,113 @@
+// Synthetic fixtures only. A compiler failure or launch error cannot
+// stand in for rejecting a bad record. Check the verifier's exact exit.
+fn run_case(argv: List[String], expected: Int) -> Bool {
+    run_files(argv, "-", "-", "") == expected
+}
+
+fn review_rows(commit: String) -> List[String] {
+    var rows: List[String] = []
+    for key in ["memory-safety", "wrong-code", "soak", "macos-arm64", "linux-x86_64", "api", "upgrade", "rollback", "support", "F07"] {
+        let status = if key == "memory-safety" or key == "wrong-code" { "0" }
+            else if key == "soak" { "86400" } else { "passed" }
+        rows = rows.push(f"{key}\t{commit}\t{status}\tfixture")
+    }
+    rows
+}
+
+fn review_checks(exe: String, dir: String) -> Result[Int, String] {
+    let id = "1111111111111111111111111111111111111111"
+    let path = f"{dir}/review"
+    let argv = [exe, "review", id, path]
+    let good = review_rows(id)
+    write_file(path, concat(good.join("\n"), "\n"))?
+    if not run_case(argv, 0) { return Err("Valid release review was rejected.") }
+    let old = ["\t0\t", "\t0\t", "86400", "", "111", "upgrade", "fixture", "passed"]
+    let changes = ["\t1\t", "\t1\t", "86399", "", "112", "api", " ", "pending"]
+    let positions = [0, 1, 2, 3, 4, 6, 7, 8]
+    for i in 0 until positions.len() {
+        var lines: List[String] = []
+        for j in 0 until good.len() {
+            let row = good.at(j)
+            if j != positions.at(i) { lines = lines.push(row) }
+            else if old.at(i) != "" { lines = lines.push(row.split(old.at(i)).join(changes.at(i))) }
+        }
+        write_file(path, concat(lines.join("\n"), "\n"))?
+        if not run_case(argv, 1) { return Err(f"Review change {i} was not rejected.") }
+    }
+    print("Stable review rejected unsafe, missing and stale evidence.")
+    Ok(0)
+}
+
+fn reliability(exe: String, dir: String, days: Int) -> Result[Int, String] {
+    let stamp = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let seconds = days * 86400
+    let end = 100 + seconds
+    let faults = 7 * days
+    let rounds = 24 * days
+    let minutes = 1440 * days
+    let line = [
+        f"tachyon_soak=1 status=passed duration={days}d seconds={seconds}.012 started_unix=100",
+        f"updated_unix={end} compiler_sha256={stamp} p99_us_at_most=3000 rss_kib_start=10",
+        f"rss_kib_end=11 rss_kib_peak=12 accepted=10 replies=10 faults={faults} lost=0",
+        f"pending=0 stress_rounds={rounds} minutes_saved={minutes}"
+    ].join(" ")
+    let record = f"{dir}/status"
+    let manifest = f"{dir}/manifest"
+    let argv = [exe, "soak", text_int(seconds), record, manifest]
+    let valid = concat(line, "\n")
+    let hash = f"{stamp}  build/tachyon"
+    write_file(manifest, f"{hash}\nanother entry\n")?
+    write_file(record, valid)?
+    if not run_case(argv, 0) { return Err("Valid reliability record was rejected.") }
+    if not run_case(argv.update(2, "86399"), 1) { return Err("Accepted a short review.") }
+    let keys = [" p99_us_at_most=3000", "rss_kib_peak=12", "lost=0", "status=passed",
+        "accepted=10", "pending=0", f"minutes_saved={minutes}", f"stress_rounds={rounds}", f"faults={faults}",
+        f"duration={days}d", "compiler_sha256=a", "lost=0"]
+    let changes = ["", "rss_kib_peak=10", "lost=0 reason=TERM", "status=interrupted",
+        "accepted=11", "pending=1", "minutes_saved=0", "stress_rounds=0", "faults=0",
+        "duration=forever", "compiler_sha256=b", "lost=0 lost=1"]
+    for i in 0 until keys.len() {
+        let bad = valid.split(keys.at(i)).join(changes.at(i))
+        write_file(record, bad)?
+        if not run_case(argv, 1) { return Err(f"Reliability change {i} was not rejected.") }
+    }
+    // Corrupt just the leading digit, leaving every field width unchanged.
+    for i in 6 to 8 {
+        let field = keys.at(i)
+        let tail = text_slice(field, textlen(changes.at(i)), textlen(field))
+        write_file(record, valid.split(field).join(concat(changes.at(i), tail)))?
+        if not run_case(argv, 1) { return Err(f"Accepted a reduced count in {field}.") }
+    }
+    var large = "a"
+    for i in 0 until 12 { large = concat(large, large) }
+    for broken in [line, f"{line}\n\n", f"{line}\r\n", f"{line} UPPER=1\n", f"{line} bad=_\n", f"{line} extra={large}\n"] {
+        write_file(record, broken)?
+        if not run_case(argv, 1) { return Err("Accepted invalid status framing.") }
+    }
+    write_file(record, valid)?
+    for broken in [hash, f"{large}\n", f"x{hash}\n"] {
+        write_file(manifest, broken)?
+        if not run_case(argv, 1) { return Err("Accepted invalid manifest framing.") }
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int, String] {
+    let dir = arg(0)?
+    if textbyte(dir, 0) != 47 or not make_directory(dir) { return Err("Supply a new absolute test directory.") }
+    let exe = f"{dir}/evidence"
+    if run_process(["./bin/tachyon", "tools/evidence.ty", "--production", "-o", exe]) != 0 {
+        return Err("Failed to build evidence checker.")
+    }
+    review_checks(exe, dir)?
+    for days in [1, 7, 30] { reliability(exe, dir, days)? }
+    print("Release review requires one completed run with the matching compiler.")
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

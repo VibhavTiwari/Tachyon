@@ -29,7 +29,62 @@ fn systemcall(id, args, at) {
 }
 
 fn builtin(id, args, hint, at) {
-    if isname(id,"run_process") or isname(id,"time_process") {
+    if isname(id,"target_id") {
+        seq_check(args,0)
+        num(mem(40))
+    } else if isname(id,"path_kind") or isname(id,"make_directory") or isname(id,"change_directory") {
+        if not worker_host() { fail("Use filesystem metadata on macOS or Linux.") }
+        seq_check(args,1)
+        need(typ(args),3)
+        require_runtime(28)
+        require_runtime(53)
+        if isname(id,"path_kind") { native("rt_path_kind",args,1,0) }
+        else if isname(id,"change_directory") { native("rt_change_directory",args,2,0) }
+        else { native("rt_make_directory",args,2,0) }
+    } else if isname(id,"run_files") {
+        if not worker_host() { fail("Redirect processes on a macOS or Linux target.") }
+        seq_check(args,4)
+        need(typ(args),type2(20,3,0))
+        var path = mem(args+5)
+        while path != 0 { need(typ(path),3); path = mem(path+5) }
+        require_runtime(28)
+        require_runtime(46)
+        require_runtime(47)
+        require_runtime(49)
+        native("rt_run_files",args,1,0)
+    } else if isname(id,"write_scratch") {
+        if not worker_host() { fail("Use write_scratch on macOS or Linux.") }
+        seq_check(args,2)
+        need(typ(args),3)
+        need(typ(mem(args+5)),3)
+        require_runtime(34)
+        require_runtime(39)
+        require_runtime(54)
+        native("rt_write_scratch",args,type2(29,1,3),0)
+    } else if isname(id,"write_block") {
+        if not worker_host() { fail("Use write_block on macOS or Linux.") }
+        seq_check(args,3)
+        need(typ(args),3)
+        need(typ(mem(args+5)),1)
+        need(typ(mem(mem(args+5)+5)),1)
+        require_runtime(29)
+        require_runtime(34)
+        require_runtime(39)
+        require_runtime(52)
+        native("rt_write_block",args,type2(29,1,3),0)
+    } else if isname(id,"read_block") {
+        if not worker_host() { fail("Use read_block on macOS or Linux.") }
+        seq_check(args,3)
+        need(typ(args),16)
+        need(typ(mem(args+5)),1)
+        need(typ(mem(mem(args+5)+5)),1)
+        require_runtime(29)
+        require_runtime(34)
+        require_runtime(36)
+        require_runtime(38)
+        require_runtime(50)
+        native("rt_read_block",args,1,0)
+    } else if isname(id,"run_process") or isname(id,"time_process") {
         if not worker_host() { fail("Run processes on a macOS or Linux target.") }
         seq_check(args,1)
         need(typ(args),type2(20,3,0))

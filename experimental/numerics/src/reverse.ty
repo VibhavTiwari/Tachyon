@@ -1,0 +1,140 @@
+module reverse
+
+// Instructions refer only to inputs or earlier results. Reusing an index
+// expresses a shared parameter. Derivatives flow back from the last result.
+pub fn plus(a: Int, b: Int) { Op(kind: 0, left: a, right: b) }
+pub fn times(a: Int, b: Int) { Op(kind: 1, left: a, right: b) }
+pub fn minus(a: Int, b: Int) { Op(kind: 2, left: a, right: b) }
+pub fn positive(a: Int) { Op(kind: 3, left: a, right: a) }
+pub fn fake_i8(a: Int) { Op(kind: 4, left: a, right: a) }
+
+fn bounded(x: Float64) -> Bool { x >= -1000000000000.0 and x <= 1000000000000.0 }
+
+// Signed INT8 with scale 1/16. Straight-through derivatives are used only
+// strictly inside the clip interval. Rounding is nearest, ties to even.
+fn rounded_i8(x: Float64) {
+    if x <= -8.0 { return -8.0 }
+    if x >= 7.9375 { return 7.9375 }
+    let value = (if x < 0.0 { -x } else { x }) * 16.0
+    var n = Int(value)
+    let rem = value - Float64(n)
+    if rem > 0.5 or (rem == 0.5 and n % 2 == 1) { n = n + 1 }
+    Float64(if x < 0.0 { -n } else { n }) / 16.0
+}
+
+pub fn backward(inputs: List[Float64], ops: List[Op], max_slots: Int) -> Result[Trace, String] {
+    let base = inputs.len()
+    if base == 0 or base > 65536 or ops.len() > 65536 - base or base + ops.len() > max_slots {
+        return Err("Choose a non-empty graph that fits the tape budget.")
+    }
+    for i in 0 until ops.len() {
+        let op = ops.at(i)
+        if op.kind < 0 or op.kind > 4 or op.left < 0 or op.right < 0 or op.left >= base + i or op.right >= base + i {
+            return Err("Each operation must use inputs or earlier results.")
+        }
+        if op.kind >= 3 and op.left != op.right { return Err("Unary operations need one source.") }
+    }
+    let size = base + ops.len()
+    var values = fill(0.0, [size]).flatten()
+    var gradients = fill(0.0, [size]).flatten()
+    for i in 0 until base {
+        if not bounded(inputs.at(i)) { return Err("An input is outside the supported numerical range.") }
+        values = values.update(i, inputs.at(i))
+    }
+    for i in 0 until ops.len() {
+        let op = ops.at(i)
+        let x = values.at(op.left)
+        let y = values.at(op.right)
+        let v = if op.kind == 0 { x + y }
+            else if op.kind == 1 { x * y }
+            else if op.kind == 2 { x - y }
+            else if op.kind == 3 { if x > 0.0 { x } else { 0.0 } }
+            else { rounded_i8(x) }
+        if not bounded(v) { return Err("A forward value is outside the supported numerical range.") }
+        values = values.update(base + i, v)
+    }
+    gradients = gradients.update(size - 1, 1.0)
+    var i = ops.len()
+    while i > 0 {
+        i = i - 1
+        let op = ops.at(i)
+        let incoming = gradients.at(base + i)
+        let x = values.at(op.left)
+        let left = if op.kind == 1 { incoming * values.at(op.right) }
+            else if op.kind == 3 and x <= 0.0 { 0.0 }
+            else if op.kind == 4 and (x <= -8.0 or x >= 7.9375) { 0.0 }
+            else { incoming }
+        let next = gradients.at(op.left) + left
+        if not bounded(next) { return Err("A gradient is outside the supported numerical range.") }
+        gradients = gradients.update(op.left, next)
+        if op.kind < 3 {
+            let right = if op.kind == 1 { incoming * x } else if op.kind == 2 { -incoming } else { incoming }
+            // Read again after updating the left operand. Both can be the same.
+            let other = gradients.at(op.right) + right
+            if not bounded(other) { return Err("A gradient is outside the supported numerical range.") }
+            gradients = gradients.update(op.right, other)
+        }
+    }
+    Ok(Trace(values: values, gradients: gradients))
+}
+
+// Four trainable parameters followed by x, y and the target. The operation
+// list is independent of the sample so all workers can reuse the same graph.
+pub fn dense_loss() -> List[Op] {
+    [times(0, 4), times(1, 5), plus(7, 8), plus(9, 2), positive(10), times(11, 3), minus(12, 6), times(13, 13)]
+}
+
+pub fn predict(inputs: List[Float64]) -> Float64 {
+    let h = inputs.at(0) * inputs.at(4) + inputs.at(1) * inputs.at(5) + inputs.at(2)
+    if h > 0.0 { inputs.at(3) * h } else { 0.0 }
+}
+
+fn loss(inputs: List[Float64]) {
+    let error = predict(inputs) - inputs.at(6)
+    error * error
+}
+
+pub fn gradient_error() -> Result[Float64, String] {
+    let ops = dense_loss()
+    let eps = 0.000001
+    var worst = 0.0
+    for bias in [-1.5, 0.375] {
+        let values = [0.25, 0.875, bias, 1.5, 0.5, 0.125, 2.25]
+        let trace = backward(values, ops, 15)?
+        if trace.values.last() != loss(values) { return Err("Incorrect network output.") }
+        for i in 0 until values.len() {
+            let up = values.update(i, values.at(i) + eps)
+            let down = values.update(i, values.at(i) - eps)
+            let estimate = (loss(up) - loss(down)) / (2.0 * eps)
+            let delta = trace.gradients.at(i) - estimate
+            let error = if delta < 0.0 { -delta } else { delta }
+            if error > worst { worst = error }
+        }
+    }
+    Ok(worst)
+}
+
+pub fn gradient_checks() -> Bool {
+    match gradient_error() { Ok(worst) => worst < 0.0000001, Err(_) => false }
+}
+
+fn invalid(r: Result[Trace, String]) -> Bool { match r { Ok(_) => false, Err(_) => true } }
+
+fn fanout() -> Result[Bool, String] {
+    let fan = backward([3.0], [times(0, 0), plus(1, 1), plus(0, 2)], 4)?
+    if fan.values.last() != 21.0 or fan.gradients.first() != 13.0 { return Ok(false) }
+    let inactive = backward([0.0], [positive(0)], 2)?
+    if inactive.gradients.first() != 0.0 { return Ok(false) }
+    let clipped = backward([-9.0, 0.15625, 9.0], [fake_i8(0), fake_i8(1), fake_i8(2), plus(3, 4), plus(5, 6)], 8)?
+    Ok(clipped.gradients.first() == 0.0 and clipped.gradients.at(1) == 1.0 and clipped.gradients.at(2) == 0.0 and
+        clipped.values.at(3) == -8.0 and clipped.values.at(4) == 0.125 and clipped.values.at(5) == 7.9375)
+}
+
+test "reverse mode matches finite differences across both dense-layer branches" {
+    assert gradient_checks()
+    assert match fanout() { Ok(ok) => ok, Err(_) => false }
+    assert invalid(backward([1.0], [plus(0, 1)], 2))
+    assert invalid(backward([1.0], [plus(0, -1)], 2))
+    assert invalid(backward([1.0], [plus(0, 0)], 1))
+    assert invalid(backward([1000000000000.0], [times(0, 0)], 2))
+}

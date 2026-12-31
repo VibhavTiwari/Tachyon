@@ -39,7 +39,7 @@ host_checks() (
     [ -s "$work/compiled" ]
     compiler=$("$root/tools/digest" <"$work/compiled")
     printf '%s  build/tachyon\n' "${compiler%% *}" >"$work/expected"
-    for seed in tachyon-arm64 tachyon-linux-x86_64; do
+    for seed in tachyon-arm64 tachyon-linux-x86_64 native-linux-x86_64 native-macos-arm64; do
         file=bootstrap/$seed
         tar -xzOf "$archive" "tachyon/$file" >"$work/seed"
         git -C "$root" show "$commit:$file" >"$work/tagged"

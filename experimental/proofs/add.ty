@@ -1,0 +1,5 @@
+fn main() {
+    let a = input[Int]()
+    let b = input[Int]()
+    (a + 0) + b
+}

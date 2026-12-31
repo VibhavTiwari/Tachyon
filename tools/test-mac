@@ -16,10 +16,10 @@ fi
 for program in git cmp diff mktemp tar shasum; do
     command -v "$program" >/dev/null || { echo "Missing $program." >&2; exit 1; }
 done
-for file in bootstrap/tachyon-arm64 bootstrap/tachyon-arm64.sha256 compiler/main.ty; do
+for file in bootstrap/tachyon-arm64 bootstrap/tachyon-arm64.sha256 compiler/main.ty tests-native/prepare.ty; do
     [ -s "$file" ] || { echo "Missing $file." >&2; exit 1; }
 done
-for file in bin/tachyon tools/bootstrap tests-native/prepare tests-native/hooks tests-native/run; do
+for file in bin/tachyon bootstrap/native-macos-arm64 tests-native/hooks tests-native/run; do
     [ -x "$file" ] || { echo "Missing executable $file." >&2; exit 1; }
 done
 if [ "${1-}" = --check ]; then exit 0; fi
@@ -27,5 +27,5 @@ if [ "${1-}" = --check ]; then exit 0; fi
 # The push gate always uses this snapshot and Apple's native loader.
 unset TACHYON RUNNER
 echo "Native test host: $(uname -srm), $(sysctl -n machdep.cpu.brand_string)"
-./tools/bootstrap --verify
-exec ./bin/tachyon run tools/suite.ty --production -- macos-arm64
+./bin/tachyon bootstrap --verify
+exec ./bin/tachyon run tools/suite.ty --production -- macos-arm64 "$PWD"
