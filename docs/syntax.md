@@ -214,7 +214,7 @@ demo.ty:3:5
 'prcie' isn't defined here. Did you mean 'price'?
 ```
 
-The first line points to line 3, column 5. The carets mark the name. Correct the spelling and run the check again. Errors that occur while the program runs, such as division by zero, currently omit the source location.
+The first line points to line 3, column 5. Columns count UTF-8 bytes from 1. The carets mark the name. If a character could change the alignment, the compiler marks the expression in place, like `>>>3?<<<`. Correct the spelling and run the check again. Errors that occur while the program runs, such as division by zero, currently omit the source location.
 
 ### Read standard input
 

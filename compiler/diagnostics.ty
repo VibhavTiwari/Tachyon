@@ -52,9 +52,14 @@ fn excerpt(start, p, end, highlight_end) {
         i = i-1
         prefix = prefix + (if octet(i) == 9 { 4 } else { 1 })
     }
-    if i > start { report("...") }
+    if i > start {
+        while i < p and band(octet(i),192) == 128 { i = i+1 }
+        report("...")
+    }
     let first = i
-    let scratch = 1280
+    // Leave room for report() to print the inline markers.
+    let scratch = 1296
+    var inline_mark = false
     var column = 0
     var mark = 0
     var width = 1
@@ -67,6 +72,20 @@ fn excerpt(start, p, end, highlight_end) {
                 setbyte(scratch+column,32)
                 column = column+1
             }
+        } else if c >= 128 {
+            let next = utf8_end(i,end)
+            if next == 0 {
+                setbyte(scratch+column,63)
+                column = column+1
+            } else {
+                if i <= p or i < highlight_end { inline_mark = true }
+                if i <= p and p < next { mark = column; width = next-i }
+                for j in i until next {
+                    setbyte(scratch+column,octet(j))
+                    column = column+1
+                }
+                i = next-1
+            }
         } else {
             setbyte(scratch+column,if c < 32 or c == 127 {63} else {c})
             column = column+1
@@ -75,19 +94,28 @@ fn excerpt(start, p, end, highlight_end) {
         i = i+1
     }
     if p >= i { mark = column }
-    if column > 0 { warn(scratch,column) }
-    if i < end { report("...") }
-    report("\n")
-    if first != start { mark = mark+3 }
     if highlight_end == 0 and p < end and alpha(octet(p)) {
         while width < 32 and p+width < end and (alpha(octet(p+width)) or digit(octet(p+width))) {
             width = width+1
         }
     }
-    for j in 0 until mark { setbyte(scratch+j,32) }
-    for j in 0 until width { setbyte(scratch+mark+j,94) }
-    setbyte(scratch+mark+width,10)
-    warn(scratch,mark+width+1)
+    // Terminal widths vary. Mark the value in place when alignment is uncertain.
+    if inline_mark {
+        if mark > 0 { warn(scratch,mark) }
+        report(">>>")
+        if mark < column { warn(scratch+mark,width) }
+        report("<<<")
+        if mark+width < column { warn(scratch+mark+width,column-mark-width) }
+    } else if column > 0 { warn(scratch,column) }
+    if i < end { report("...") }
+    report("\n")
+    if not inline_mark {
+        if first != start { mark = mark+3 }
+        for j in 0 until mark { setbyte(scratch+j,32) }
+        for j in 0 until width { setbyte(scratch+mark+j,94) }
+        setbyte(scratch+mark+width,10)
+        warn(scratch,mark+width+1)
+    }
     i
 }
 

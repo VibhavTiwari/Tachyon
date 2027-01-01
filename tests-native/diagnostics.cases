@@ -80,6 +80,12 @@ fn wrap() -> Result[Int, Bool] {
 }
 fn main() { 0 }
 
+// case diagnostics-question-wide reject
+fn main() { let x = "測"; 3? }
+
+// case diagnostics-question-clipped reject
+fn main() { let x = "ééééééééééééééééééééééééééééééééééééééééééééé"; 4? }
+
 // case diagnostics-question-multiline reject
 fn parse(n: Int) -> Result[Int, String] { Ok(n) }
 fn wrap() -> Result[Int, Bool] {

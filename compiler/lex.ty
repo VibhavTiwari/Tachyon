@@ -62,10 +62,10 @@ fn encodepoint(p, v) {
 // Validate raw UTF-8 while scanning. Escaped Unicode goes through
 // encodepoint separately. Reject overlong forms, surrogates and values
 // above U+10FFFF before a literal can become an interned String.
-fn lex_utf8(start, slot) {
+fn utf8_end(start, limit) {
     let c = octet(start)
     let end = start + (if c < 224 { 2 } else if c < 240 { 3 } else { 4 })
-    var valid = c >= 194 and c <= 244 and end <= mem(12)
+    var valid = c >= 194 and c <= 244 and end <= limit
     var i = start + 1
     while valid and i < end {
         let b = octet(i)
@@ -76,7 +76,12 @@ fn lex_utf8(start, slot) {
         }
         i = i + 1
     }
-    if not valid {
+    if valid { end } else { 0 }
+}
+
+fn lex_utf8(start, slot) {
+    let end = utf8_end(start,mem(12))
+    if end == 0 {
         poke(3, slot)
         poke(slot + 2, start)
         fail("This file contains invalid text. Save it as UTF-8 and try again.")
