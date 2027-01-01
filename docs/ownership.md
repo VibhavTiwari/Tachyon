@@ -2,6 +2,18 @@
 
 The compiler inserts cleanup on ordinary exits, early returns, loop exits, cancellation and error propagation. Shared heap storage uses deterministic owner counts. Releasing the last owner frees the block. There is no background collector or cycle scan.
 
+## Give recursive types a stopping point
+
+A node with a required `Tensor[Node, 2]` field would always need two more nodes. The compiler rejects that definition. A tree can stop at a leaf.
+
+```tachyon
+enum Tree { Branch(Tensor[Tree, 2]), Leaf(Int) }
+```
+
+The check follows nested, fixed-size tensors whose dimensions are all positive. A dynamic shape such as `Tensor[Node]` can be empty. A zero dimension such as `Tensor[Node, 2, 0]` means the tensor has no elements. Either allows a finite node.
+
+The [allocation checks](../tests-native/owners.ty) alternate between building a tree with a shared branch and calling `cancel()` partway through its construction. After each result leaves scope, the live allocation count must return to its starting value. These checks cover cooperative cancellation inside the function. Terminating a worker process externally does not exercise this cleanup.
+
 ## Finish using a view
 
 ```tachyon
