@@ -8,9 +8,32 @@ fn x86_byte(v) {
     setbyte(mem(70)+p,v)
     poke(73,p+1)
 }
-fn x86_2(a,b) { x86_byte(a); x86_byte(b) }
-fn x86_3(a,b,c) { x86_2(a,b); x86_byte(c) }
-fn x86_4(a,b,c,d) { x86_2(a,b); x86_2(c,d) }
+// Check the entire contiguous instruction fragment before its first
+// write. Keep the cursor local instead of advancing it for every byte.
+fn x86_reserve(width) {
+    let p = mem(73)
+    if p < 0 or p > mem(74)-width { fail("This x86-64 executable is too large.") }
+    poke(73,p+width)
+    mem(70)+p
+}
+fn x86_2(a,b) {
+    let at = x86_reserve(2)
+    setbyte(at,a)
+    setbyte(at+1,b)
+}
+fn x86_3(a,b,c) {
+    let at = x86_reserve(3)
+    setbyte(at,a)
+    setbyte(at+1,b)
+    setbyte(at+2,c)
+}
+fn x86_4(a,b,c,d) {
+    let at = x86_reserve(4)
+    setbyte(at,a)
+    setbyte(at+1,b)
+    setbyte(at+2,c)
+    setbyte(at+3,d)
+}
 fn x86_u32(v) { x86_4(v,shr(v,8),shr(v,16),shr(v,24)) }
 
 // Keep the common arguments, integer temporaries and all five scalar frame
