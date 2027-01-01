@@ -144,6 +144,7 @@ The idle test used 117,248 KiB peak resident memory under a 192 MiB address-spac
 
 ```text
 ./bin/tachyon run experimental/actors --production -- trace
+./bin/tachyon run experimental/actors --production -- trace-values
 ./bin/tachyon run experimental/actors --production -- trace-bench
 ```
 
@@ -153,9 +154,11 @@ The idle test used 117,248 KiB peak resident memory under a 192 MiB address-spac
 - Exhaustion promotes the failed branch to its parent. Budgets do not refill. Stale generations fail before any live state changes. Replacements are fresh version-one counters with new handles and no subscriptions. Pending messages in stopped live actors count towards `dropped`. A terminal turn reports its own losses via `discarded()`. Durable applications must recover those requests separately.
 - The upgrade check keeps a six-command backlog through 4,096 cycles of switching, rejecting an incompatible version, rolling back and applying updates. All 24,576 turns use already compiled handlers.
 
-[Tracing](../experimental/actors/src/tracing.ty) takes a private copy of a populated pool in a worker. Call `record_turns(limit)?` once, then `replay_turns()?` before changing the original pool. Use an exclusive shared mapping and worker slot zero. The limit is 4,096 turns and 65,536 mailbox slots. Each forward carries the original request's slot tag. This is a diagnostic of a single deterministic drain. Payloads and state appear in the trace. Avoid sensitive input.
+[Tracing](../experimental/actors/src/tracing.ty) runs a private copy of a populated pool in a worker. Call `record_turns(limit)?` once. Before changing the original pool, call `replay_turns()?` to verify the whole drain or `replay_failure()?` to verify through the first terminal failure. The latter returns the one-based turn number and ignores later events. It fails if no actor stopped. A blocked mailbox alone does not count as a stop.
 
-The test locates actor 1 blocked by mailbox 2 on message 7 at workspace word 22, followed by actor 3 overflowing. Two replays check all five turns. Truncated, extended and altered traces fail. Each event uses 96 bytes plus 8 bytes per mailbox slot and a 16-byte header for the whole recording. For 4,096 depth-one actors this totals 426,000 extra bytes. With two warm-ups and 20 alternating production pairs on x86-64 Linux, median drain time rose from 195 to 491 microseconds with recording. This excludes setup, worker launch and verification. The regular dispatch path performs no trace writes.
+By default replay checks routing and outcomes. Payload and state fields stay zero. Use `record_values(limit)?` instead to save and compare their exact values. Treat both traces as private. Actor IDs, mailbox slots and outcomes can reveal activity. Each forward carries the original request's slot tag. Use an exclusive shared mapping and worker slot zero. The limit is 4,096 turns and 65,536 mailbox slots.
+
+The test finds actor 1 blocked by mailbox 2, then stops at actor 3 overflowing on turn three. Full replays check all five turns and reject truncated, extended and altered traces. The mapping uses 96 bytes per turn, 8 bytes per mailbox slot and a 16-byte header. For 4,096 depth-one actors this totals 426,000 extra bytes. In four batches of 20 alternating production pairs after two warm-ups each on x86-64 Linux, median drain time rose from 371 to 1,062.5 microseconds with recording. This excludes setup, worker launch and verification. The regular dispatch path performs no trace writes.
 
 ### One billion live compact counters
 

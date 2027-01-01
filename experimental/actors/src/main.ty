@@ -2,6 +2,7 @@ module main
 from batches import run_batch
 from supervision import supervision_check
 from tracing import trace_check
+from tracing import values_check
 from tracing import trace_bench
 from journal import recovery_check
 from sync import replication_check
@@ -238,12 +239,13 @@ fn run() -> Result[Int, String] {
                 print("Nested supervision and 24576 upgrade turns verified.")
                 return trace_check()
             }
+            if option == "trace-values" { return values_check() }
             if option == "trace-bench" { return trace_bench() }
             if option == "idle" { return idle_million() }
             if option == "million" { return scale(1000000) }
             if option == "stream" { return stream() }
             if option == "fanin" { return fan_in(1000000) }
-            Err("Run with no arguments or choose 'trace', 'trace-bench', 'idle', 'million', 'stream', 'fanin', 'serial', 'parallel', 'compact', 'billion' 'recover NEW_DIRECTORY' or 'replicate NEW_DIRECTORY'.")
+            Err("Run with no arguments or choose 'trace', 'trace-values', 'trace-bench', 'idle', 'million', 'stream', 'fanin', 'serial', 'parallel', 'compact', 'billion', 'recover NEW_DIRECTORY' or 'replicate NEW_DIRECTORY'.")
         }
         Err(reason) => demo()
     }
