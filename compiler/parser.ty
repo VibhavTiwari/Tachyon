@@ -151,7 +151,7 @@ fn propagate(value,first) {
     let f = mem(7)
     let result = mem(f+4)
     if kind(t) != 29 or kind(result) != 29 or mem(t+2) != mem(result+2) {
-        propagation_error(first,t,result)
+        propagation_error(first,value,result)
     }
     poke(f+26,1)
     ir(24,value,0,0,0,itemtype(t))

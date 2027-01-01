@@ -253,3 +253,21 @@ fn main() { (2,3,4)[1+1] }
 // case check-before-pruning-unused reject
 fn unused() { if true { 1 } else { false } }
 fn main() { 42 }
+
+// case diagnostics-question-nested reject
+fn read(n: Int) -> Result[Int, String] { Err("missing") }
+fn forward(n) { read(n) }
+fn call(n) { forward(n) }
+fn wrap() -> Result[Int, Bool] {
+    Ok(1 + call(forward(3)?)? + 2)
+}
+fn main() { 0 }
+
+// case diagnostics-question-forwarded reject
+fn obtain(n: Int) -> Result[Int, String] { Err("missing") }
+fn forward(n) { obtain(n) }
+fn call(n) { forward(n) }
+fn wrap() -> Result[Int, Bool] {
+    Ok(1 + call(3)? + 2)
+}
+fn main() { 0 }

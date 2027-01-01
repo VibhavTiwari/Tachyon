@@ -168,6 +168,12 @@ fn run() -> Result[Int, String] {
         ["fn main() { match true { false => 3 } }","missing true"],
         ["fn main() { match Some(1) { Some(x) => x } }","None =>"],
         ["enum Flag { Low,High,Off } fn main() { match Off { Off => 0, Low => 1 } }","'High' is missing"],
+        ["fn main() { match true { true => 3 } }","missing false"],
+        ["fn main() { match Some(1) { None => 1 } }","Some(value) =>"],
+        ["fn f() -> Result[Int, Bool] { Ok(1) } fn main() { match f() { Ok(n) => n } }","Err(reason) =>"],
+        ["fn f() -> Result[Int, Bool] { Ok(1) } fn main() { match f() { Err(e) => 0 } }","Ok(value) =>"],
+        ["enum Flag { Low,High,Off } fn main() { match Off { High => 0, Low => 1 } }","'Off' is missing"],
+        ["enum Flag { Low,High,Off } fn main() { match Off { High => 0, Off => 1 } }","'Low' is missing"],
         ["fn spin(n) { spin(n) } fn main() { 1 }","Add a base case"]
     ] {
         write_file(bad,example.first())?

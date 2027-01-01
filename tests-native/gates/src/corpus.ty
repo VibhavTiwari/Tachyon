@@ -136,6 +136,18 @@ fn one(compiler: List[String], prefix: List[String], runner: String, mode: Strin
             find_text(err, "errors of type String. This function returns errors of type Bool.")
             find_text(err, "Use 'match'")
         }
+        if name == "diagnostics-question-nested" or name == "diagnostics-question-forwarded" {
+            let nested = name == "diagnostics-question-nested"
+            find_text(err, if nested { ":5:17" } else { ":5:12" })
+            let range = if nested { "                ^^^^^^^^^^^" } else { "           ^^^^^^^^" }
+            ensure(lines(err).contains(range), "Underline only the failing call and '?'.")
+            find_text(err, "errors of type String. This function returns errors of type Bool.")
+            find_text(err, "Use 'match'")
+            if not nested { find_text(err, "3:14") }
+            find_text(err, "2:17")
+            find_text(err, if nested { "1:20" } else { "1:22" })
+            find_text(err, "declares its result here")
+        }
         if name == "diagnostics-question-wide" {
             find_text(err, ":1:28")
             find_text(err, "\"測\"; >>>3?<<<")
