@@ -1,5 +1,11 @@
 # Platform verification
 
+## Linux user-mode emulation
+
+The optional runner takes a new absolute working directory, a Linux target and the absolute path of a trusted emulator. For example, run `./bin/tachyon run tests-native/targets.ty --production -- "$PWD/build/arm-check" linux-arm64 /usr/bin/qemu-aarch64`. Use `linux-riscv64` with `qemu-riscv64` for RISC-V. With no target or runner the host suite only checks foreign file formats.
+
+On 1 January 2027, QEMU 10.0.13 on x86-64 Linux executed all 14 standalone examples on each of these two architectures in development and production modes. All 56 outputs matched. Four further runs read a number, printed 42, reported division by zero on standard error and exited with status 1. The debugger could not attach in this environment. The runs exercise the guest instructions and system calls through the host kernel. Physical deployment, breakpoints on those systems and target performance remain unverified.
+
 ## Local review on 31 December 2026
 
 The [reviewed revision](https://github.com/VibhavTiwari/Tachyon/commit/86f195c2ccedf3e5bc68f4cb311f026b4eb5957f) compiled 14 standalone examples in both modes for each target. All 196 outputs matched the previous revision `1ad3f64` byte for byte. This comparison used the compiler directly, without the command wrapper. The platform checks also rebuild selected fixtures and inspect headers and relocations. The debugging column refers to Tachyon's own commands.
