@@ -39,6 +39,12 @@ Close standard input after release and check for exit status 0. A second open wi
 
 The adapter reserves 1,048,600 workspace bytes. It clears the payload before confirming release and on handled session errors. The cleanup test checks full words and trailing bytes, including a full 1 MiB payload and adjacent guard bytes. Abrupt process termination can prevent cleanup code from running. Copies outside the workspace, including the client and pipe buffers, have separate lifetimes.
 
+## Cross-client checks on 1 January 2027
+
+An independent Rust 1.85.1 client and the Tachyon [byte fixtures](../tests-native/buffers.ty) exercised both builds on x86-64 Linux. The Rust client checked 116 cases per mode. For widths 1, 2, 4 and 8 it used element counts 0, 1, 3, 255, 256, one below capacity and full capacity. Each valid input went through a TYB1 copy, a TYB1 reversal and a TYB2 reverse, read and release cycle at the maximum ID. It checked the exit code and all reply bytes, including byte order within each element.
+
+Failure checks included oversized counts, truncated headers and payloads, stale IDs, changed shapes, reads after release and EOF during a live lease. The native test checks the wipe operation and its adjacent guard bytes. These are observations about handled exits. A power loss or forced process termination cannot guarantee a final wipe.
+
 ## Linux x86-64 measurements
 
 Two independent test clients used ordinary pipes. Each TYB1 trial measured the median of 100 single requests including startup and process exit. Each TYB2 trial timed 5,000 alternating reverse and ordinary reads of a previously opened array and divided by the call count. Each array contained four 4-byte elements. Times include transfer and client-side checks for TYB2. The table reports the median of five trials on a shared host, with both processes restricted to the same pair of logical CPUs.
