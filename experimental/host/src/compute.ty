@@ -1,4 +1,9 @@
 module compute
+from io import fill
+from io import transmit
+from io import receive
+from io import until_exit
+from io import cancel_all
 from io import home
 from io import tool
 from io import base
@@ -88,6 +93,93 @@ fn compute(w: String, target: String, op: String, fallback: Bool, workers: Int) 
     Ok(0)
 }
 
+// An external adapter receives validated thousandths. Its row-major reply
+// contains one decimal per cell. No byte of the reply becomes JSON.
+fn decimal(s: String) -> Result[Float64,String] {
+    let size = textlen(s)
+    if size == 0 or size > 30 { return Err("Invalid result size.") }
+    let negative = textbyte(s,0) == 45
+    var i = if negative { 1 } else { 0 }
+    var value = 0.0
+    var fraction = false
+    var digits = 0
+    var scale = 0
+    while i < size {
+        let c = textbyte(s,i)
+        if c == 69 or c == 101 { break }
+        if c == 46 and not fraction and digits > 0 { fraction = true }
+        else {
+            if c < 48 or c > 57 { return Err("Expected a finite decimal.") }
+            value = value * 10.0 + Float64(c-48)
+            digits = digits+1
+            if fraction { scale = scale-1 }
+        }
+        i = i+1
+    }
+    if digits == 0 or (fraction and scale == 0) { return Err("Missing result digits.") }
+    if i < size {
+        i = i+1
+        var minus = false
+        if i < size and (textbyte(s,i) == 43 or textbyte(s,i) == 45) {
+            minus = textbyte(s,i) == 45
+            i = i+1
+        }
+        if i == size { return Err("Missing exponent.") }
+        var exponent = 0
+        while i < size {
+            let d = textbyte(s,i)-48
+            if d < 0 or d > 9 { return Err("Bad exponent.") }
+            exponent = exponent*10+d
+            if exponent > 45 { return Err("Exponent out of range.") }
+            i = i+1
+        }
+        scale = if minus { scale-exponent } else { scale+exponent }
+    }
+    while scale > 0 { value = value*10.0; scale = scale-1 }
+    while scale < 0 { value = value/10.0; scale = scale+1 }
+    Ok(if negative { -value } else { value })
+}
+
+fn compare_cells(reference: List[String], reply: String) -> Result[Int,String] {
+    let cells = reply.split("\n")
+    expect(cells.len() == reference.len()+1 and cells.last() == "","Expected exactly one complete line per cell.")?
+    for i in 0 until reference.len() {
+        let expected = decimal(reference.at(i))?
+        let value = decimal(cells.at(i))?
+        let bound = 0.00001 + 0.00001 * (if expected < 0.0 { -expected } else { expected })
+        let delta = value - expected
+        if delta < -bound or delta > bound { return Err(f"Result differs from the CPU at cell {i}.") }
+    }
+    Ok(reference.len())
+}
+
+fn provider_exchange(n: Int,deadline: Int) -> Result[String,String] {
+    transmit(1,n,deadline)?
+    expect(lane_shutdown(1)==0,"Incomplete adapter input.")?
+    let reply = receive(1,0,131072,deadline)?
+    expect(until_exit(1,deadline) == 0,"External adapter failed.")?
+    Ok(reply)
+}
+
+fn compare_provider(w: String,op: String,bin: String) -> Result[Int,String] {
+    expect(["matmul","relu","transpose"].contains(op),"Choose matmul, relu or transpose.")?
+    expect(textlen(bin)>0 and textbyte(bin,0)==47 and path_kind(bin)==1,"Choose a trusted executable by its absolute path.")?
+    reference(w)?
+    ok([tool(),f"{w}/reference","--production","-o",f"{w}/cpu"])?
+    matrix(w,op,"",1)?
+    let expected = lines(f"{w}/numbers")?
+    let n = fill(f"{w}/wire",0,131072)?
+    expect(n>0 and n<131072,"Request too large.")?
+    let now = monotonic_us()
+    expect(now>=0 and lane_spawn(1,[bin])>0,"Could not start external adapter.")?
+    let reply = provider_exchange(n,now+5000000)
+    lane_close(1)
+    cancel_all(1)
+    let count = compare_cells(expected,reply?)?
+    print(f"{{\"op\":\"{op}\",\"reference\":\"cpu\",\"matched\":true,\"cells\":{count},\"device_verified\":false}}")
+    Ok(0)
+}
+
 fn accelerator_test(w: String) -> Result[Int,String] {
     reference(w)?
     let data = points()?
@@ -124,6 +216,21 @@ fn accelerator_test(w: String) -> Result[Int,String] {
     let host = test_host(w)?
     let product = [host,home(),"accelerators","run","cpu","matmul","--workers"]
     write_scratch(input_file,"{\"rows\":3,\"inner\":2,\"cols\":2,\"a\":[1,2,3,4,5,6],\"b\":[1,2,3,4]}\n")?
+    let compare = [host,home(),"accelerators","compare","matmul"]
+    let checked = record(w,compare.push(f"{w}/cpu"),input_file,0)?
+    expect(has(checked,"\"matched\":true,\"cells\":6,\"device_verified\":false"),"Wrong adapter result.")?
+    equal(reject(w,compare.push("/usr/bin/false"),input_file)?,"")?
+    equal(reject(w,compare.push("/bin/cat"),input_file)?,"")?
+    equal(reject(w,compare.push("cpu"),input_file)?,"")?
+    let sample = ["0.0","-2.0","1e6"]
+    expect(compare_cells(sample,"0.000009\n-2.000029\n1.000009e+6\n")?==3,"Tolerance rejected.")?
+    for bad in ["0.000011\n-2\n1e6\n","0\n-2.000031\n1e6\n","0\n-2\n1000011\n",
+                "0\n-2\n1e6","0\n-2\n1e6\n0\n","0\n-2\n","0\n-2\nnan\n","0\n-2\n1e\n","0\n-2\n1e9999\n"] {
+        match compare_cells(sample,bad) {
+            Ok(_) => { return Err("Accepted a malformed or incorrect adapter response.") }
+            Err(_) => { 0 }
+        }
+    }
     let answer = record(w,product.push("2"),input_file,0)?
     expect(has(answer,"\"workers\":2,\"shape\":[3,2],\"values\":[7,10,15,22,23,34]"),"Wrong row order.")?
     for count in ["0","4","9","-1","02"] { equal(reject(w,product.push(count),input_file)?,"")? }
@@ -161,6 +268,7 @@ fn accelerator_test(w: String) -> Result[Int,String] {
 }
 
 pub fn accelerators(w: String,a: List[String]) -> Result[Int,String] {
+    if a.first() == "compare" and a.len() == 3 { return compare_provider(w,a.at(1),a.last()) }
     if a.first() == "test" {
         if a.len() == 1 { return accelerator_test(w) }
         if a.len() == 2 and a.last() == "--metal" { return compute(w,"metal","check",false,1) }
