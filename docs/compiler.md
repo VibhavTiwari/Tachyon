@@ -50,7 +50,7 @@ On 1 January 2027, 20 paired production runs on shared x86-64 Linux used four mo
 
 Each helper adds its index from 1 through 64 to its input. The left and right modules each sum their 64 results for inputs 3 and 4, apply the shared adjustment and add a local offset. The edit sequence changes the left offset from 1 to 7, the shared offset from 3 to 4, then adds a parameter with value 1 to both calls. It renames the shared module and finally deletes it. Both compilers rejected the deletion. Every successful Tachyon build matched its clean binary. Both programs returned the expected answer at every step. The [project tests](../tests-native/projects.ty) check the same edit categories in both modes.
 
-A separate [arithmetic comparison](../tools/compare-rust.ty) ran 30 alternating pairs on the same host with overflow checks. Median build CPU times were 8.39 ms for Tachyon and 415.38 ms for Rust. Median execution CPU times for ten million modular updates were 160.44 ms for Tachyon and 60.42 ms for Rust. These small programs do not predict the speed of an arbitrary project.
+An earlier [arithmetic comparison](../tools/compare-rust.ty) ran 30 alternating pairs on the same host with overflow checks. Median build CPU times were 8.39 ms for Tachyon and 415.38 ms for Rust. Median execution CPU times for ten million modular updates were 160.44 ms for Tachyon and 60.42 ms for Rust. For current tests, see [integer loops](vulcan.md#integer-loops) and [how to compare both loop counts](platforms.md#compare-one-checked-integer-loop-with-rust). These small programs do not predict the speed of an arbitrary project.
 
 ## Incremental and parallel builds
 

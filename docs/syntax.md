@@ -1076,6 +1076,38 @@ fn main() {
 4
 ```
 
+### Keep a running value
+
+Start with 2. Each turn multiplies the current value by 3, adds 1 and keeps the remainder after dividing by 7. The four results are 0, 1, 4 and 6. A loop with zero turns leaves the starting value alone.
+
+```tachyon
+fn advance(seed, turns) {
+    var n = seed
+    for i in 0 until turns {
+        n = (n * 3 + 1) % 7
+    }
+    n
+}
+
+fn main() {
+    print(advance(2, 4))
+    print(advance(2, 0))
+    advance(-3, 1)
+}
+```
+
+**Output**
+
+```text
+6
+2
+-1
+```
+
+The last call takes the remainder of `-8` divided by 7. In Tachyon the remainder keeps the sign of the number being divided.
+
+Write ordinary checked arithmetic in both modes. In production, [Vulcan](vulcan.md#integer-loops) can keep values in registers or combine several turns when it can show that every intermediate operation fits. An overflow in `n * 3` still stops the program, even if a later remainder would be small.
+
 ### Skip by two
 
 Add 2 each time. The next value after 9 would be 11, so the loop stops.
