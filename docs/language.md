@@ -117,3 +117,9 @@ Tachyon compares the argument count, exact types and labels in their written pos
 In `for square in generate(5, fn(i) { i * i }) { print(square) }`, the compiler runs the callback once per index from 0 through 4. Zero or negative counts produce nothing. The bound is evaluated once. A loop exit stops the generator immediately. Each iteration releases its item when done, including on `continue`, `break`, `return` or cooperative `cancel()`.
 
 Use a named function or bind a closure with `let` before the loop to snapshot captured values. An inline closure can use its index directly. This form creates a bounded loop. It does not materialise a collection or suspend an arbitrary function.
+
+## Expand a checked expression
+
+Declare `macro fn shifted(x: Int) { let base = x + 1; base * base }`. Calling `shifted(3)` yields 16. The compiler checks the body in its defining module and expands the checked expression at each call. It stores arguments once, in order. Local slots are fresh even if the caller has variables named `base` and `x`.
+
+Macros accept explicit `Int` or `Bool` inputs. Use constants, immutable bindings, operators, conditionals and other scalar macros. An expansion is limited to 512 nodes and depth 64. Recursive macros, mutable locals, callbacks and side effects inside the definition fail at compile time. Use an ordinary function for larger calculations.

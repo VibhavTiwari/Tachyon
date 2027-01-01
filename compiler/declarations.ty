@@ -30,6 +30,7 @@ fn bindname(id, t, mut) {
 // symbol for incremental code keys. Field 50 links concrete candidates.
 fn register_alternative(root,other) {
     let id = mem(root+8)
+    if mem(root+51) != 0 or mem(other+51) != 0 { namederror(id,"cannot overload a macro.") }
     var f = root
     while f != 0 {
         if mem(f+44) != 0 or mem(other+44) != 0 or mem(f+48) != 0 or mem(other+48) != 0 or
@@ -51,7 +52,7 @@ fn register_alternative(root,other) {
 }
 
 // Tail fields 44..49 describe generic and inferred specializations.
-fn signature() {
+fn signature(expand: Bool) {
     expect(300)
     let id = name()
     let prior = mem(id+3)
@@ -86,6 +87,15 @@ fn signature() {
     poke(f+4, if accept(262) { readtype() } else { -1 })
     poke(f+49,mem(f+4))
     poke(147,0)
+    if expand {
+        if mem(f+43) != 0 or mem(f+44) != 0 or mem(f+48) != 0 or isname(id,"main") or isname(id,"$entry") {
+            namederror(id,"needs a unique macro name and explicit Int or Bool inputs.")
+        }
+        for i in 0 until n {
+            if paramtype(f,i) > 2 { fail("A macro input must be an Int or Bool.") }
+        }
+        poke(f+51,1)
+    }
     if prior != 0 { register_alternative(prior,f) }
     poke(f+5, mem(3))
     expect(123)
@@ -143,14 +153,20 @@ fn project_parameter_label(f,index) {
 
 fn declarations() {
     predeclare()
+    var macros = 0
     var last = 0
     while token() != 0 {
         if token() == 314 or token() == 315 {
             datatype()
         } else {
+            let expand = word("macro")
+            if expand { advance() }
             if token() != 300 { fail("Start a function with 'fn', like 'fn main() { 42 }'.") }
-            let f = signature()
-            if mem(f+44) == 0 {
+            let f = signature(expand)
+            if expand {
+                poke(f+7,macros)
+                macros = f
+            } else if mem(f+44) == 0 {
                 if last == 0 { poke(8, f) } else { poke(last+7, f) }
                 last = f
             } else {
@@ -161,6 +177,11 @@ fn declarations() {
     }
     generic_records()
     ownership_cycles()
+    // Check even unused macros. They never join the output function list.
+    while macros != 0 {
+        resolve(macros)
+        macros = mem(macros+7)
+    }
     if mem(17) == 0 { fail("There's no main function. Add 'fn main() { 42 }' to get started.") }
     0
 }
@@ -212,6 +233,11 @@ fn resolve(f) -> Int {
         if answer != 0 and isname(mem(f+8), "$test") {
             poke(3, mem(body+7))
             fail("A test ends with a step like 'assert result == 42'. Use assert to check this value.")
+        }
+        if mem(f+51) != 0 {
+            poke(3,mem(f+5))
+            if answer != 1 and answer != 2 { fail("A macro must return an Int or Bool.") }
+            macro_tree(body,0,alloc(1),0)
         }
         poke(f+4, answer)
         poke(f+1, body)

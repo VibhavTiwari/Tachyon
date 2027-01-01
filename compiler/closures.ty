@@ -164,6 +164,7 @@ fn callback_target(obj,initial) -> Int {
         else {
             var f = mem(cb+3)
             if f == 0 or entry != 0 { fail("Pass a function or a closure, like '.map(square)'.") }
+            if mem(f+51) != 0 { fail("Use a function or a closure as the callback. Call the macro inside its body.") }
             if mem(f+50) != 0 {
                 let slot = local(0,item)
                 let args = if initial == 0 {slot} else {linknodes(local(0,typ(initial)),slot)}

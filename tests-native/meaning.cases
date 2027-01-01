@@ -308,3 +308,45 @@ fn main() {
     let get = fn(i) { view.at(i) }
     for x in generate(2, get) { print(x) }
 }
+
+// case macro-name-hygiene pass 3\n16\n104\n91\n
+macro fn shifted(x: Int) { let base = x + 1; base * base }
+fn once(n) { print(n); n }
+fn main() {
+    let base = 91
+    let x = 4
+    print(shifted(once(3)))
+    print(9.shifted() + x)
+    base
+}
+
+// case macro-bool-conditional pass 3\n4\n4\n
+macro fn larger(x: Int, y: Int) { let take = x > y; if take { x } else { y } }
+fn once(n) { print(n); n }
+fn main() { larger(x: once(3), y: once(4)) }
+
+// case macro-nested-expansions pass 10\n
+macro fn twice(n: Int) { let x = n * 2; x }
+macro fn scale(n: Int) { let x = twice(n); x + twice(n+1) }
+fn main() { scale(2) }
+
+// case macro-free-name reject
+macro fn bad(n: Int) { n + outer }
+fn main() { let outer = 4; bad(1) }
+
+// case macro-recursion reject
+macro fn one(n: Int) { other(n) }
+macro fn other(n: Int) { one(n) }
+fn main() { one(3) }
+
+// case macro-unused-side-effects reject
+macro fn ignored(n: Int) { print(n); n }
+fn main() { 1 }
+
+// case macro-unsupported-ownership reject
+macro fn length(xs: List[Int]) { xs.len() }
+fn main() { length([1]) }
+
+// case macro-callback-reject reject
+macro fn twice(n: Int) { n + n }
+fn main() { [1,2].map(twice).sum() }
