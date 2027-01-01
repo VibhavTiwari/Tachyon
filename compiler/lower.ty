@@ -655,9 +655,105 @@ fn cg_while(test, body, free) {
     cg_immediate(0, 0)
 }
 
+// A single Int update cannot call out, observe the frame or take an exit.
+// Keep the induction variable in x1 and the accumulator in x2. Only the
+// counter update is known to fit. The body keeps its normal overflow traps.
+fn cg_range_slot(value, slot) -> Bool {
+    mem(value) == 2 and mem(value + 1) == slot
+}
+
+fn cg_range_operand(value, counter, slot, reg) {
+    if cg_range_slot(value, counter) { cg_move(reg, 1) }
+    else if cg_range_slot(value, slot) { cg_move(reg, 2) }
+    else { cg_direct(value, reg) }
+    0
+}
+
+fn cg_register_range(n, slot, term, step, op, product: Bool) -> Bool {
+    let counter = mem(n + 1)
+    let inclusive = mem(n) == 17
+    // Checked multiplication needs x9..x11. Other updates can hoist a
+    // constant or invariant local into x0 for the lifetime of the loop.
+    let limit = if product or op == 42 { 3 } else { 10 }
+    cg_direct(mem(n + 2), 1)
+    cg_direct(mem(n + 3), limit)
+    cg_load(2, 31, slot)
+    var addend = 0
+    if not product and op != 42 {
+        if cg_range_slot(term, counter) { addend = 1 }
+        else if cg_range_slot(term, slot) { addend = 2 }
+        else { cg_direct(term, 0) }
+    }
+    cg_compare(1, limit)
+    let empty = emit(0)
+    let start = pos()
+    if product {
+        cg_range_operand(mem(term + 2), counter, slot, 9)
+        cg_range_operand(mem(term + 3), counter, slot, 0)
+        cg_binary(42, mem(term + 3))
+    }
+    if op == 42 {
+        cg_move(9, 2)
+        cg_range_operand(term, counter, slot, 0)
+        cg_binary(42, term)
+        cg_move(2, 0)
+    } else {
+        if op == 43 { r_adds(2, 2, addend) } else { r_subs(2, 2, addend) }
+        cg_test(6, rt("err_overflow"))
+    }
+    // Never step past MAX or MIN, even when the bound is inclusive.
+    if inclusive { cg_compare(1, limit) }
+    let last = if inclusive { emit(0) } else { 0 }
+    if step == 1 { r_add_imm(1, 1, 1) } else { r_sub_imm(1, 1, 1) }
+    if inclusive {
+        cg_jump(start)
+        cg_when(last, pos(), 0)
+        cg_when(empty, pos(), if step == 1 { 12 } else { 11 })
+    } else {
+        cg_compare(1, limit)
+        cg_test(1, start)
+        cg_when(empty, pos(), if step == 1 { 10 } else { 13 })
+    }
+    cg_save(2, slot)
+    cg_immediate(0, 0)
+    true
+}
+
+fn cg_update_range(n, slot, rhs, step) -> Bool {
+    let op = mem(rhs + 1)
+    let term = mem(rhs + 3)
+    let product = mem(term) == 9 and mem(term + 1) == 42 and op != 42
+    if op != 43 and op != 45 and op != 42 { false }
+    else if not cg_range_slot(mem(rhs + 2), slot) { false }
+    else if product {
+        cg_simple(mem(term + 2)) and cg_simple(mem(term + 3)) and
+            cg_register_range(n, slot, term, step, op, true)
+    } else { cg_simple(term) and cg_register_range(n, slot, term, step, op, false) }
+}
+
+fn cg_reduce_range(n) -> Bool {
+    let body = mem(n + 7)
+    let stmt = mem(body + 1)
+    let stride = mem(n + 4)
+    let step = mem(stride + 1)
+    if mem(body) != 4 or stmt == 0 or mem(stmt) != 3 or mem(stmt + 5) != 0 or mem(stmt + 3) != 1 { false }
+    else if mem(stride) != 1 or (step != 1 and step != -1) { false }
+    else {
+        let slot = mem(stmt + 1)
+        let rhs = mem(stmt + 2)
+        slot != mem(n + 1) and mem(rhs) == 9 and typ(rhs) == 1 and
+            cg_simple(mem(n + 2)) and cg_simple(mem(n + 3)) and cg_update_range(n, slot, rhs, step)
+    }
+}
+
+fn cg_range(n, free) {
+    if mem(11) == 112 and mem(157) <= 15 and cg_wide_ops() and cg_reduce_range(n) { 0 }
+    else { cg_checked_range(n, free) }
+}
+
 // Evaluate range inputs exactly once. If the next mathematical value
 // overflows it has passed every bound representable as an Int.
-fn cg_range(n, free) {
+fn cg_checked_range(n, free) {
     let counter = mem(n + 1)
     let inclusive = mem(n) == 17
     cg_expr(mem(n + 2), free, 0)
