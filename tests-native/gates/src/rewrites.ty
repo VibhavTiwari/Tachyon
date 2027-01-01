@@ -1,0 +1,93 @@
+module rewrites
+from io import command
+from io import ensure
+from io import invoke
+from io import lines
+from io import mode_code
+from io import same
+from io import save
+
+// Test a private copy of the compiler. A broken build never counts as
+// catching a wrong rewrite. Only an observable program difference counts.
+fn observe(compiler: String, path: String, mode: String, source: String) -> Int {
+    save(f"{path}.input",concat(mode_code(mode),source))
+    command([compiler],f"{path}.input",path,"")
+    invoke(["/bin/chmod","700",path])
+    let status = run_files([path],"-",f"{path}.out",f"{path}.err")
+    ensure(status == 0 or status == 1,f"Unexpected process failure in {path}.")
+    status
+}
+
+fn agrees(a: String,b: String) -> Bool {
+    same(f"{a}.out",f"{b}.out") and same(f"{a}.err",f"{b}.err")
+}
+
+fn rule(root: String, source: String, name: String, before: String, after: String, test: String) {
+    let program = concat(test,"\n")
+    let dev = f"./{name}-dev"
+    let opt = f"./{name}-opt"
+    let status = observe("./compiler",dev,"dev",program)
+    ensure(observe("./compiler",opt,"production",program) == status and agrees(dev,opt),
+        f"Vulcan changes the behaviour of {name}.")
+    let parts = source.split(before)
+    ensure(parts.len() == 2,f"Expected one rewrite site for {name}.")
+    let mutant = f"./{name}-compiler"
+    save(f"{name}.source",concat(mode_code("production"),parts.join(after)))
+    command([f"{root}/build/tachyon"],f"{name}.source",mutant,"")
+    invoke(["/bin/chmod","700",mutant])
+    let changed = f"./{name}-changed"
+    let actual = observe(mutant,changed,"production",program)
+    ensure(actual != status or not agrees(dev,changed),f"The test for {name} missed the changed rule.")
+    0
+}
+
+pub fn check_rewrites(root: String) {
+    let code = lines("instrumented").join("\n")
+    let show = "fn show(x) { print(x); x }\n"
+    rule(root,code,"choice","!= 0 { yes } else { no }","== 0 { yes } else { no }",
+        "fn main() { if true { 8 } else { 9 } }")
+    rule(root,code,"drop","v_replace(n, blockof(selected, 0))","v_unit(n)",
+        "fn pick() { let flag = if true { return 7 } else { false }; if flag { 9 } else { 10 } }\nfn main() { pick() }")
+    rule(root,code,"loop","mem(a + 1) == 0 { v_unit(n) }","mem(a + 1) != 0 { v_unit(n) }",
+        "fn main() { while true { print(2); break }; 8 }")
+    rule(root,code,"constant","poke(ctx + 1 + a, b)","poke(ctx + 1 + a, num(4))",
+        "fn main() { let a = 7; a }")
+    rule(root,code,"discard","mem(step) == 1 and next != 0","mem(step) != 1 and next != 0",
+        "fn main() { print(5); 9 }")
+    rule(root,code,"negate","num(-value)","num(value)",
+        "fn main() { let n = 3; -n }")
+    rule(root,code,"invert","truth(value == 0)","truth(value != 0)",
+        "fn main() { not false }")
+    rule(root,code,"literal","ir(9,256,args,mem(args+5),0,2)","ir(9,257,args,mem(args+5),0,2)",
+        "fn main() { let s = if true { \"yes\" } else { input() }; s == \"yes\" }")
+    rule(root,code,"inline","value = arg\n    } else if depth","value = num(9)\n    } else if depth",
+        concat(show,"fn cost(x) { x*3+1 }\nfn main() { cost(show(3)) }"))
+    rule(root,code,"order","mem(op+1),args,mem(args+5),0,typ(op)","mem(op+1),mem(args+5),args,0,typ(op)",
+        concat(show,"fn less(x,y) { x < y }\nfn main() { less(show(1),show(2)) }"))
+    rule(root,code,"duplicate","mem(arg) == 1 or mem(arg) == 2","mem(arg) != 1 or mem(arg) == 2",
+        concat(show,"fn square(x) { x*x }\nfn main() { square(show(2)) }"))
+    rule(root,code,"shortcut","op == 260 and value == 0","op == 260 and value != 0",
+        "fn main() { true and (1 / 0 == 9) }")
+    rule(root,code,"divide","and b == 0 { n }","and b == 0 { num(9) }",
+        "fn main() { print(3); print(1/0); 9223372036854775807+1 }")
+    rule(root,code,"overflow","int_overflow(a,b,op) { n }","int_overflow(a,b,op) { num(0) }",
+        "fn main() { print(9223372036854775807 + 1); 1/0 }")
+    rule(root,code,"lifetime","v_replace(n, selected)","v_replace(n, selected); poke(n+6,1)",
+        "fn main() { if true { [3,4,5] }; live_blocks() }")
+    rule(root,code,"link","if i != 5 { poke(n + i, mem(value + i)) }","if i != 5 { poke(n + i, mem(value + i)) }; poke(n+5,0)",
+        concat(show,"fn f(x) { x+2 }\nfn main() { f(show(1)); print(4); 9 }"))
+    rule(root,code,"block","v_replace(n, head)","v_replace(n, num(0))",
+        "fn main() { 42 }")
+    rule(root,code,"left","a == 0 and op == 43","a == 2 and op == 43",
+        concat(show,"fn main() { 2+show(4) }"))
+    rule(root,code,"right","b == 1 and (op == 42 or op == 47)","b == 2 and (op == 42 or op == 47)",
+        concat(show,"fn main() { show(8)/2 }"))
+    rule(root,code,"boolean","if a == 0 { left } else { right }","if a == 0 { right } else { left }",
+        "fn main() { true and false }")
+    rule(root,code,"remainder","num(int_evaluate(a,b,op))","num(int_evaluate(a,b,47))",
+        "fn main() { 10%3 }")
+    rule(root,code,"compare","truth(a >= b)","truth(a > b)",
+        "fn main() { 8 >= 8 }")
+    print("Vulcan controls matched in both modes. Altered rewrite rules produced observable differences.")
+    0
+}

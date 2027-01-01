@@ -8,6 +8,7 @@ from io import append_file
 from io import exact
 from io import mode_code
 from io import limit
+from rewrites import check_rewrites
 
 // Instrument only a throwaway compiler. Its probes require exactly one
 // occurrence of every hook and fail if a runtime change moves one.
@@ -34,6 +35,7 @@ pub fn owners(root: String) {
         // the weak string table remain until the application exits.
         exact(mode, "0\n1\n1\n100003\n0\n2\n2\n2\n")
     }
+    check_rewrites(root)
     print("Read, unique-update and lifetime checks passed in both modes.")
     print("Live blocks returned to baseline after 100,000 updates, 20,000 distinct lines and 3,000 Result paths per mode.")
     0

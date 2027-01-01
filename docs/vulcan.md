@@ -8,6 +8,14 @@ The constant evaluator and optimizer share signed 64-bit overflow rules. A faili
 
 The [implementation audit](audit.md#performance-sample) compares the new optimizer with the preceding revision, including small workloads that got slower. The worker benchmark keeps a mutable local in each helper so the optimizer still has separate functions to distribute.
 
+## Testing rewrite decisions
+
+The [rewrite tests](../tests-native/gates/src/rewrites.ty) run with the ownership checks. They build temporary, instrumented compilers from the same sources as the installed compiler. Each control must produce the same exit status, standard output and error output in development and production. The test then changes one rule in a private compiler and requires an observable difference. A compiler build failure or a crashed test process fails the check.
+
+The 22 changes cover branch selection, discarded results, early returns, loop removal, constant substitution, statement links, block folding, numeric and Boolean shortcuts, literal text, comparisons, unary operators, traps and scalar inlining. In particular, the tests check that an argument with effects runs exactly once, two arguments retain their order and a discarded list returns to zero live allocations. The source cases also check dead input helpers and the lifetime of text on reachable paths.
+
+These tests can expose a wrong rule for a specific input. Only the [symbolic checks](proofs.md) establish results for whole input ranges. A change to a rewrite site must update its test.
+
 ## Earlier timing results
 
 These are samples from a shared Linux 6.18 x86-64 host. Each row uses 30 launches per configuration with warm filesystem caches. Each pair gives the median and 95th percentile in milliseconds. The 95th percentile is the 29th fastest run. The baseline is [a1e143d](https://github.com/VibhavTiwari/Tachyon/commit/a1e143d6a0bdb8c0c04477809ad5e5062e7dabfa). The compiler used for this benchmark had SHA-256 `b5cd4dbba1a815d7355e4878ea9ba1c5f4c3ce4fdf03a9a4a30b705079a648f5`.
