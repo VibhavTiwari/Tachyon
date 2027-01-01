@@ -173,6 +173,54 @@ fn aligned(n: Int) -> Bool {
     false
 }
 
+// A caller can supply an explicit user-mode emulator. Always execute
+// a fresh cross-build. Never replace an unavailable target with the host.
+fn emulated(dir: String, target: String, runner: String) -> Result[Int,String] {
+    if target != "linux-arm64" and target != "linux-riscv64" {
+        return Err("Choose linux-arm64 or linux-riscv64 for this check.")
+    }
+    if textlen(runner) == 0 or textbyte(runner,0) != 47 or path_kind(runner) != 1 {
+        return Err("Supply an absolute path to a trusted emulator executable.")
+    }
+    let app = f"{dir}/foreign"
+    let src = f"{dir}/failure.ty"
+    write_file(src,"fn main() { let x = input[Int](); print(x+1); x / (x-41) }\n")?
+    write_file(f"{dir}/before", "42\n")?
+    write_file(f"{dir}/error","You can't divide by zero. Check the value after / or %.\n")?
+    for mode in ["--dev","--production"] {
+        let fixture = open_file("tests-native/examples.tsv")?
+        var count = 0
+        while true {
+            match read_line(fixture) {
+                Err(reason) => { if reason == "eof" { break }; return Err(reason) }
+                Ok(row) => {
+                    let fields = row.split("\t")
+                    if fields.len() != 2 { return Err("Malformed example row.") }
+                    let name = fields.first()
+                    let expected = f"{dir}/{count}{mode}.expected"
+                    let actual = f"{dir}/{count}{mode}.out"
+                    write_file(expected,fields.at(1).split("\\n").join("\n"))?
+                    command(["./bin/tachyon",f"examples/{name}.ty","--target",target,mode,"-o",app])?
+                    inspect(target,app)?
+                    if run_files([runner,app],"-",actual,"") != 0 { return Err(f"Cannot run {name} on {target}.") }
+                    command(["/usr/bin/cmp",expected,actual])?
+                    count = count+1
+                }
+            }
+        }
+        if count == 0 { return Err("No examples found.") }
+        command(["./bin/tachyon",src,"--target",target,mode,"-o",app])?
+        inspect(target,app)?
+        let out = f"{dir}/before{mode}"
+        let err = f"{dir}/error{mode}"
+        if run_files([runner,app],f"{dir}/input",out,err) != 1 { return Err("Missing arithmetic failure.") }
+        command(["/usr/bin/cmp",out,f"{dir}/before"])?
+        command(["/usr/bin/cmp",err,f"{dir}/error"])?
+        print(f"Emulated {target} {mode}. {count} examples, standard input and division trap passed.")
+    }
+    Ok(0)
+}
+
 fn run() -> Result[Int, String] {
     let dir = arg(0)?
     if dir == "" or textbyte(dir, 0) != 47 or not make_directory(dir) {
@@ -199,6 +247,10 @@ fn run() -> Result[Int, String] {
             command(["./bin/tachyon", src, "--target", target, "--production", "-o", app])?
             if not aligned(read_image(app)?) { return Err(f"Unaligned literal in {target} for {body}.") }
         }
+    }
+    match arg(1) {
+        Ok(target) => { emulated(dir,target,arg(2)?)? }
+        Err(error) => { if error != "argument" { return Err(error) } }
     }
     print("All target header, alignment, rebuild and launcher checks passed.")
     Ok(0)
