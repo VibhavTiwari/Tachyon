@@ -235,7 +235,7 @@ fn image_header(base, size, text, limit, signature) {
     poke(base / 8 + 27, size)
     image_pair(base + 224, 4096, 2)
     image_pair(base + 240, 2147484672, 0)
-    image_segment(base + 256, "__LINKEDIT", vm + text, link_vm, text, link, 1, 0)
+    if mem(98) == 0 { image_segment(base + 256, "__LINKEDIT", vm + text, link_vm, text, link, 1, 0) }
 
     // No external fixups. The one local symbol is _main.
     image_pair(base + 328, 2147483682, 48)
@@ -246,9 +246,11 @@ fn image_header(base, size, text, limit, signature) {
     image_pair(base + 408, 0, 1)
     image_pair(base + 416, 1, 0)
     image_pair(base + 424, 1, 0)
-    image_pair(base + text, 1, 270)
-    poke((base + text) / 8 + 1, vm + 4096)
-    image_name(base + text + 17, "_main")
+    if mem(98) == 0 {
+        image_pair(base + text, 1, 270)
+        poke((base + text) / 8 + 1, vm + 4096)
+        image_name(base + text + 17, "_main")
+    } else { metal_header(base, text, signature) }
 
     // dyld, UUID, macOS 11, LC_MAIN, libSystem and LC_CODE_SIGNATURE.
     image_pair(base + 480, 14, 32)
@@ -291,29 +293,29 @@ fn image_sign(k, base, text, limit, pages, signature) {
     image_be32(directory + 76, text)
     image_be32(directory + 84, 1)
     image_name(directory + 88, "tachyon-macos-arm64")
-    // Hash the final header and all executable pages. The symbol and
-    // string tables form a last partial page of exactly 32 bytes.
+    // Include every byte through the last partial link-edit page.
     var page = 0
     while page < pages {
-        let length = if page + 1 == pages { 32 } else { 4096 }
+        let length = if page + 1 == pages { limit - page * 4096 } else { 4096 }
         image_hash(k, base + page * 4096, length, directory + 108 + page * 32, 8)
         page = page + 1
     }
     0
 }
 
-// Reserve a zeroed buffer of text + 192 + text / 128 bytes before calling.
+// Metal images also reserve a 16 KiB pointer page and larger link tables.
 // The first byte of the code is always the entry point.
 fn image(base, size) -> Int {
     if base < 0 or base % 8 != 0 or size <= 0 or size % 4 != 0 or size > 4294946816 {
         0
     } else {
         let text = (4096 + size + 16383) / 16384 * 16384
-        let limit = text + 32
-        let pages = text / 4096 + 1
+        let limit = if mem(98) == 0 { text + 32 } else { text + 16384 + 640 }
+        let pages = limit / 4096 + 1
         let signature = 128 + pages * 32
         let k = alloc(152)
         image_constants(k)
+        if limit + signature > 4294967295 { fail("This macOS image exceeds the file offset limit.") }
         image_header(base, size, text, limit, signature)
         // Hash the entry offset and code together for a stable 16-byte UUID.
         poke(base / 8 + 511, 4096)

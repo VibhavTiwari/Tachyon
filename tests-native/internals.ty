@@ -162,6 +162,25 @@ fn check_image(size, expected_size, digest: String) {
     base
 }
 
+fn check_metal_image() {
+    let p = alloc(4229)
+    poke(21, p+512)
+    poke(20, 0)
+    poke(40, 0)
+    metal_import(6)
+    let size = image(p*8, pos()*4)
+    expect_int(size, 33824)
+    expect_int(mem(p+4228), 0)
+    expect_bytes(p*8+4096,"100000f0101a40f900023fd6")
+    expect_bytes(p*8+16,"11000000")
+    expect_bytes(p*8+264,"5f5f444154410000")
+    expect_bytes(p*8+664,"5f5f4c494e4b454449540000")
+    expect_bytes(p*8+32768,"72005112405f6f626a635f676574436c6173730090")
+    expect_int(mem(p+81), 33408 + shl(416,32))
+    poke(98, 0)
+    0
+}
+
 fn main() {
     init()
     expect_int(pos(), 0)
@@ -180,6 +199,7 @@ fn main() {
     check_image(12292, 33216, "b9d2766370e15df7ef59f944bde01e8da391a187a205480482acc7c6996df78c")
     check_image(2400000, 2427456, "2daa4c1956465b2f75fe7f1a186f5325ab5b7c1a381eead01a309e493c490c32")
     check_x86_literals()
+    check_metal_image()
     send(simple, 16704)
     quit(0)
 }

@@ -1,0 +1,87 @@
+// This is a closed import table. Source code cannot supply library names,
+// symbols, pointers, selectors or calling conventions. Compiler word 98
+// links the ADRP fixups. Only a reachable Metal operation adds imports.
+fn metal_import(slot) {
+    if slot < 0 or slot > 6 { fail("Invalid Metal import.") }
+    let entry = alloc(2)
+    poke(entry, mem(98))
+    poke(entry + 1, emit(0))
+    poke(98, entry)
+    r_ldr(16, 16, slot * 8)
+    r_bits(3594453504) // blr x16
+}
+
+fn metal_patch(data) {
+    var ref = mem(98)
+    while ref != 0 {
+        let site = mem(ref + 1)
+        let page = data / 4096 - (4096 + site * 4) / 4096
+        if page < 1 or page >= 1048576 { fail("Metal imports are out of range.") }
+        patch(site, 2415919120 + shl(band(page, 3), 29) + shl(shr(page, 2), 5))
+        ref = mem(ref)
+    }
+    0
+}
+
+fn metal_library(at, path: String) {
+    let size = (24 + textlen(path) + 8) / 8 * 8
+    image_pair(at, 12, size)
+    image_pair(at + 8, 24, 2)
+    image_pair(at + 16, 65536, 65536)
+    image_name(at + 24, path)
+    at + size
+}
+
+// dyld bind records target consecutive pointers in segment 2 (__DATA).
+// nlist_64 entries describe the same imports in the same order.
+fn metal_bind(link, cursor, index, ordinal, name: String) {
+    let length = textlen(name) + 1
+    let start = mem(cursor)
+    let offset = mem(cursor + 1)
+    if start + length + 3 > 256 or offset + length > 256 { fail("Metal import table overflow.") }
+    setbyte(link + start, 16 + ordinal)
+    setbyte(link + start + 1, 64)
+    image_name(link + start + 2, name)
+    setbyte(link + start + 2 + length, 144)
+    poke(cursor, start + length + 3)
+    image_pair(link + 272 + index * 16, offset, 1 + shl(ordinal,24))
+    image_name(link + 384 + offset, name)
+    poke(cursor + 1, offset + length)
+    0
+}
+
+fn metal_header(base, text, signature) {
+    let vm = 4294967296
+    let off = text + 16384
+    let link = base + off
+    let bytes = 640 + signature
+    image_segment(base + 256, "__DATA", vm + text, 16384, text, 16384, 3, 0)
+    image_segment(base + 656, "__LINKEDIT", vm + off, (bytes + 16383) / 16384 * 16384, off, bytes, 1, 0)
+    let objc = metal_library(base + 728, "/usr/lib/libobjc.A.dylib")
+    let metal = metal_library(objc, "/System/Library/Frameworks/Metal.framework/Metal")
+    let mps = metal_library(metal, "/System/Library/Frameworks/MetalPerformanceShaders.framework/MetalPerformanceShaders")
+    // Command-line processes need Core Graphics to obtain a default device.
+    let end = metal_library(mps, "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    image_pair(base + 16, 17, end - base - 32)
+    // SET_SEGMENT_AND_OFFSET_ULEB, offset zero, SET_TYPE_POINTER.
+    setbyte(link, 114)
+    setbyte(link + 2, 81)
+    let cursor = alloc(2)
+    poke(cursor, 3)
+    poke(cursor + 1, 8)
+    metal_bind(link, cursor, 0, 2, "_objc_getClass")
+    metal_bind(link, cursor, 1, 2, "_sel_registerName")
+    metal_bind(link, cursor, 2, 2, "_objc_msgSend")
+    metal_bind(link, cursor, 3, 3, "_MTLCreateSystemDefaultDevice")
+    metal_bind(link, cursor, 4, 4, "_MPSSupportsMTLDevice")
+    metal_bind(link, cursor, 5, 2, "_objc_autoreleasePoolPush")
+    metal_bind(link, cursor, 6, 2, "_objc_autoreleasePoolPop")
+    image_pair(base + 344, off, (mem(cursor) + 8) / 8 * 8)
+    image_pair(base + 384, off + 256, 8)
+    image_pair(base + 392, off + 384, 256)
+    image_pair(base + 424, 1, 7)
+    image_pair(link + 256, 1, 270)
+    poke((link + 264) / 8, vm + 4096)
+    image_name(link + 385, "_main")
+    metal_patch(text)
+}
