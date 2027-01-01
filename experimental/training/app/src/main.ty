@@ -2,6 +2,7 @@ module main
 from attention import score
 from learn import start
 from learn import gradient
+from learn import gradients
 from learn import validation
 
 fn weights() {
@@ -27,8 +28,9 @@ fn task(w: List[Float64], rank: Int, workers: Int) {
     for id in rank until 6 step workers {
         let a = id / 2
         let b = (a + 1 + id % 2) % 3
+        let example = gradients(w, a, b)
         for k in 0 until 12 {
-            g = g.update(k, g.at(k) + gradient(w, a, b, k))
+            g = g.update(k, g.at(k) + example.at(k))
         }
         n = n + 1
     }
@@ -67,5 +69,32 @@ fn main() {
     quit(1)
 }
 test "a token embedding participates in learning" {
-    assert gradient(start(), 0, 1, 0) != 0
+    assert gradients(start(), 0, 1).first() != 0
+}
+
+test "all twelve derivatives agree with centred differences away from kinks" {
+    let w = start()
+    let saturated = w.update(5, 4.0).update(6, 4.0)
+    // All nine ordered pairs include three with a shared token embedding.
+    for model in [w, saturated, saturated.update(5, -4.0), w.update(5, 0.0),
+                  w.update(9, -3.0), w.update(9, 3.0)] {
+        for a in 0 until 3 {
+            for b in 0 until 3 {
+                let g = gradients(model, a, b)
+                for k in 0 until 12 {
+                    let delta = g.at(k) - gradient(model, a, b, k)
+                    assert delta >= -1 and delta <= 1
+                }
+            }
+        }
+    }
+}
+
+test "zero ReLU and saturated attention have zero local slope" {
+    let w = start().update(8, 0.0).update(9, 0.0).update(6, 4.0)
+    for q in [-4.0, 4.0] {
+        let g = gradients(w.update(5, q), 2, 0)
+        assert g.at(5) == 0 and g.at(6) == 0
+        assert g.at(8) == 0 and g.at(9) == 0 and g.at(10) == 0
+    }
 }

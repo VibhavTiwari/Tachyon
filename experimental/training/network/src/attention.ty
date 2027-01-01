@@ -2,7 +2,7 @@ module attention
 
 // exp(-s) via repeated squaring, used only for a bounded two-logit softmax.
 // Keep the weights finite and in [-8,8]. Scores saturate outside [-20,20].
-fn attend(s: Float64) {
+pub fn attend(s: Float64) {
     if s > 20.0 { return 1.0 }
     if s < -20.0 { return 0.0 }
     var term = 1.0 - s / 65536.0
