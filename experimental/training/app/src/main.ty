@@ -56,7 +56,16 @@ fn main() {
     let op = input[Int]()
     if op == 0 { emit(start()); quit(0) }
     let w = weights()
-    if op == 1 { task(w, input[Int](), input[Int]()); if input[Int]() != 7 { quit(1) }; quit(0) }
+    if op == 1 {
+        task(w, input[Int](), input[Int]())
+        if input[Int]() != 7 { quit(1) }
+        // An injected exit here proves the worker received the acknowledgement.
+        match arg(1) {
+            Ok(option) => { if option == "--exit-after-ack" { quit(71) } }
+            Err(_) => { 0 }
+        }
+        quit(0)
+    }
     if op == 2 { reduce(w, input[Int]()); quit(0) }
     if op == 3 {
         print(validation(w))

@@ -45,7 +45,15 @@ cp "$work/v1/checkpoint" "$work/lost/"
 cmp "$work/v2/checkpoint" "$work/lost/checkpoint"
 ```
 
-The optional fifth argument kills a worker at the specified step. The coordinator divides the six examples by rank. Each worker sums per-example gradients in integer millionths. The reducer checks the order and number of examples in every reply before applying one update. No worker updates the model independently. On a failed process, the coordinator discards the whole step, reloads the most recent checkpoint and retries once. A second failure ends the run.
+The optional fifth argument selects a step to interrupt, after the checkpoint and no later than the target. The sixth chooses the point of failure.
+
+- `during` interrupts the last worker after dispatch. This is the default.
+- `before-ack` kills it after the coordinator has checked the gradient packets and before sending acknowledgements.
+- `after-ack` asks the last worker to exit with status 71 after consuming the acknowledgement. Use the worker from this checkout for this test.
+
+Try `./bin/tachyon training drive "$work/worker" "$work/lost" 2 22 21 after-ack` after the example. The run discards step 21 once and retries it. The test suite also restarts at an already published step and requires zero further updates and an unchanged checkpoint. All workers in this test run on one machine.
+
+The coordinator divides the six examples by rank. Each worker sums per-example gradients in integer millionths. The reducer checks the order and number of examples in every reply before applying one update. No worker updates the model independently. An acknowledgement confirms the gradient packet passed validation. The coordinator applies the update only after every worker has acknowledged cleanly by exiting with status 0. On a failed worker, the coordinator discards the whole step, checks the checkpoint step and weights against the last saved values and retries once. A validator failure or second worker failure ends the run.
 
 Each checkpoint names the exact worker binary by digest and stores the step and all twelve weights in millionths. There is no momentum or random shuffle state. The coordinator locks the run, syncs a fresh file and replaces the checkpoint by rename. A changed digest or incompatible binary stops the run. This protects against incomplete steps and accidental changes in a trusted directory. It does not authenticate a publisher or guarantee survival of a power loss.
 
