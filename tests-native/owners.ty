@@ -35,7 +35,35 @@ fn nested(n) -> Result[List[List[String]], String] {
     Ok(rows)
 }
 
+// Fail each stage of a nested call. All arguments already constructed
+// must drop, including owned errors passed through two more functions.
+fn stage(xs: List[Int], index, stop) -> Result[List[Int], List[Int]] {
+    if index == stop { return Err([index, xs.sum()]) }
+    Ok(xs.push(index))
+}
+
+fn collect(a: List[Int], b: List[Int], c: List[Int]) { a.sum() + b.sum() + c.sum() }
+
+fn combine(stop) -> Result[Int, List[Int]] {
+    Ok(collect(stage([10],1,stop)?, stage(stage([20],2,stop)?,3,stop)?, stage([30],4,stop)?))
+}
+
+fn relay(stop) -> Result[Int, List[Int]] {
+    let held = [9,1]
+    Ok(held.sum() + combine(stop)?)
+}
+
 fn check_result(n) {
+    let baseline = live_blocks()
+    let stop = n % 5
+    match relay(stop) {
+        Ok(total) => { if stop != 0 or total != 80 { quit(1) } },
+        Err(parts) => {
+            if stop == 0 or parts.len() != 2 or parts.first() != stop { quit(1) }
+            if parts.last() != [0,10,20,22,30].at(stop) { quit(1) }
+        }
+    }
+    if live_blocks() != baseline { quit(1) }
     match nested(n) {
         Ok(rows) => { if rows.at(1).first() != "ok" { quit(1) } }
         Err(reason) => { if reason != "early" and reason != "bad" { quit(1) } }

@@ -44,7 +44,9 @@ After a managed `read` argument the compiler accepts plain values and simple int
 
 In `a and b`, a false left side skips the right side. In `a or b`, a true left side skips it. Only the selected branch of an `if` is evaluated. Each field in `f"{a} {b}"` is evaluated once from left to right. Braces in ordinary strings are literal. Within formatted text, paired braces `{{` and `}}` stand for single braces.
 
-A result followed immediately by `?` unwraps a success or returns a compatible error from the current function. Errors from file operations are recoverable. Invalid direct access with `at`, integer overflow, division by zero and an invalid loop step stop the program. Use optional indexing or `get_or` where a missing item is expected.
+A result followed immediately by `?` unwraps a success or returns a compatible error from the current function. When the error types differ, the diagnostic marks the failing call through `?`, names both error types and suggests a repair. For a direct call it follows up to eight checked functions that return the next call unchanged, stopping at a result declaration or a branch. This trace runs only while reporting an error.
+
+Errors from file operations are recoverable. Invalid direct access with `at`, integer overflow, division by zero and an invalid loop step stop the program. Use optional indexing or `get_or` where a missing item is expected.
 
 ## Loops and slices
 
