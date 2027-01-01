@@ -28,7 +28,7 @@ The first command checks the source. The second builds and runs a temporary prog
 | `--dev` | Build in development mode, the default |
 | `--production` | Use the Vulcan optimiser |
 | `--stats` | Show the function count and output size, or report a cache hit |
-| `--incremental` | Reuse unchanged functions across builds of a file or project |
+| `--incremental` | Check the local cache and reuse unchanged functions. For small programs, a clean build can still be faster. |
 | `--jobs 4` | Split function code generation among four workers and enable caching |
 | `--permissions` | Check the source and list the categories of host operations it calls |
 | `--require-permissions` | Reject undeclared host operations even in older source files |
@@ -2835,7 +2835,7 @@ fn main() { even(8) }
 true
 ```
 
-An earlier branch supplies the Boolean result for the recursive call. These two functions expect a nonnegative input. When a recursive call has no usable clue, specify the result with `->`.
+The base cases tell Tachyon both functions return `Bool`. Both expect a nonnegative input. A direct call can come first in the final `if`, too. Try `if n > 0 { even(n - 1) } else { false }` in `odd`. A simple value such as `-1.5` also gives a clue about the return type. Conflicting branches still fail. When neither function supplies a clue, specify the result with `->`.
 
 ### Infer fields and callback inputs
 
@@ -2914,6 +2914,10 @@ fn main() {
 Use `move` in the same block that declared the owner. You can move a function input in the outermost block of the function. The compiler rejects a move when the value still has a borrow.
 
 You can pass a borrowed value to another `read` parameter, read a field, or call a supported method such as `len()`, `sum()`, `at()`, `first()`, `last()` or `contains()`. A borrowed name cannot be stored, returned or captured. Bind a temporary input to a name before passing it by reference. Calculate later inputs first if evaluating them could change the owner.
+
+### Read a list while checking another input
+
+Suppose `fn add(read scores: List[Int], n: Int) { scores.sum() + n }` adds a number to a total. In a function returning `Result[Int, String]`, write `Ok(add(scores, read_input[Int]()?))`. A list containing 4 and 5 plus the input 3 gives `Ok(12)`. If reading fails, `?` returns the error before `add` runs. Tachyon releases any owned arguments it already prepared. The later argument cannot change `scores` while the first argument borrows it.
 
 ### Borrow along one path
 
@@ -3287,7 +3291,9 @@ The coordinator calls `spawn(9)?` to start a job. It can send two messages to a 
 
 Run `./bin/tachyon run experimental/services --production -- record docs/actors.md` to record bounded file data and check the scheduling decisions during replay. Run `./bin/tachyon run experimental/actors --production -- replicate DIRECTORY` with an empty directory to test two local worker processes. The [actor guide](actors.md) explains what happens when a reply disappears after the replica has committed.
 
-Run `./bin/tachyon run experimental/actors --production -- trace` to replay the same failure in two separate workers. Each recorded step includes the message tag, queue position and actor state. A modified trace fails verification.
+Run `./bin/tachyon run experimental/actors --production -- trace` to replay the same failure in two workers. By default `record_turns(limit)?` keeps routing and outcomes. To compare message contents and actor state too, use `record_values(limit)?` and try the `trace-values` command. Keep both traces private. `replay_failure()?` checks through the first terminal failure and returns its turn number, starting at 1. Use `replay_turns()?` to check the entire trace.
+
+The [live counter](live.md) retries a failed calculation once from its last committed total. A failed rollout requests the previous versions in reverse order and lists nodes that did not confirm restoration. This example relies on one controller. A retry cannot undo external effects such as sending an email.
 
 ### Recover after a worker stops
 
@@ -3429,20 +3435,27 @@ A worker can call `worker_quantum(4096)` to request a scheduling break after 4,0
 
 The statement asks whether swapping the two natural numbers in a product gives the same result. The last command generates a script for the [proof checker](proofs.md). The catalogue covers a limited set of theorems.
 
+### Compare transcripts
+
+Run `./bin/tachyon run examples/speech --production -- examples/speech/pairs.tsv`. Each line contains the expected words, a tab and the words the recogniser produced. One wrong word out of five gives `20.0` percent. The [example](../examples/speech/README.md) counts insertions, deletions and substitutions across all rows.
+
 ### Verify a local release
 
 ```text
 ./bin/tachyon package dist signing-key
 ./bin/tachyon verify-package dist allowed-signers
+./bin/tachyon verify-package dist allowed-signers --proofs
 ```
 
 The first command needs an existing private signing key. The second checks the archive and compiler manifest against trusted OpenSSH signers with the identity `tachyon-release`. Obtain the allowed signers independently. Keep the signing key outside the package. Use `./bin/tachyon package dist` for an unsigned local build.
+
+The third command also runs the trusted local [proof checker](proofs.md) on selected compiler sources from the archive. For example, `false and ready()` skips `ready()`, but `ready() and false` must still call it. The [package check](releasing.md) requires a matching file list and never runs the packaged compiler. Verify the binary separately by rebuilding.
 
 ### Try the other experiments
 
 - Try the [local TLS client and device monitor](files.md). The client checks the peer's name and certificate. The monitor can withhold samples that miss a deadline.
 - [Upgrade a counter](live.md) while it serves requests. Request IDs let a client retry an update safely within the documented history.
 - [Train a tiny transformer](training.md), resume from a checkpoint and try a versioned prediction endpoint.
-- [Check the CPU matrix and training results](accelerators.md). A device request fails unless you explicitly allow CPU fallback.
+- [Multiply matrices](accelerators.md) using `./bin/tachyon accelerators run cpu matmul --workers 2` with a JSON request on standard input. Choose 1 to 8 local workers, up to the number of output rows. A device request fails unless you explicitly allow CPU fallback.
 
 These tools have separate commands and dependencies. None changes the syntax of an ordinary function.
