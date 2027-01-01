@@ -120,6 +120,11 @@ examples/report/src/csv.ty
 examples/report/src/main.ty
 examples/report/src/reader.ty
 examples/report/src/totals.ty
+examples/speech/README.md
+examples/speech/Tachyon.toml
+examples/speech/pairs.tsv
+examples/speech/src/main.ty
+examples/speech/src/metrics.ty
 examples/sum.ty
 examples/tensor.ty
 examples/tickets.ty

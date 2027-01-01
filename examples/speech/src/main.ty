@@ -1,0 +1,86 @@
+module main
+from metrics import distance
+from metrics import words
+
+type Score { errors: Int, count: Int }
+
+fn add(score: Score, line: String) -> Result[Score, String] {
+    let fields = line.split("\t")
+    if fields.len() != 2 { return Err("Separate the reference and transcript with one tab.") }
+    let reference = words(fields.first())
+    let errors = distance(reference, words(fields.at(1)))?
+    if score.errors > 9223372036854775807 - errors or score.count > 9223372036854775807 - reference.len() {
+        return Err("The totals are too large.")
+    }
+    Ok(Score(errors: score.errors + errors, count: score.count + reference.len()))
+}
+
+fn rate(score: Score) -> Result[Float64, String] {
+    if score.count == 0 { return Err("Include at least one reference word.") }
+    Ok(100.0 * Float64(score.errors) / Float64(score.count))
+}
+
+fn evaluate() -> Result[Float64, String] {
+    let source = open_file(arg(0)?)?
+    var score = Score(errors: 0, count: 0)
+    var number = 0
+    while true {
+        match read_line(source) {
+            Ok(line) => {
+                number = number + 1
+                match add(score, line) {
+                    Ok(next) => { score = next }
+                    Err(problem) => { return Err(f"Row {number}. {problem}") }
+                }
+            }
+            Err(problem) => {
+                if problem == "eof" { break }
+                return Err(problem)
+            }
+        }
+    }
+    rate(score)
+}
+
+fn main() {
+    match evaluate() {
+        Ok(percent) => { print(percent) }
+        Err(problem) => { print(problem); quit(1) }
+    }
+}
+
+test "weight by reference words and include insertions during silence" {
+    var score = Score(errors: 0, count: 0)
+    for line in ["a b c\ta b c", "d\tx", "\toops"] {
+        match add(score, line) {
+            Ok(next) => { score = next }
+            Err(_) => { assert false }
+        }
+    }
+    match rate(score) {
+        Ok(n) => { assert n == 50.0 }
+        Err(_) => { assert false }
+    }
+}
+
+test "handle malformed rows, empty references and rates over 100 percent" {
+    let empty = Score(errors: 0, count: 0)
+    for line in ["", "missing tab", "too\tmany\tfields"] {
+        match add(empty, line) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+    match rate(empty) {
+        Err(_) => { assert true }
+        Ok(_) => { assert false }
+    }
+    match rate(Score(errors: 3, count: 2)) {
+        Ok(n) => { assert n == 150.0 }
+        Err(_) => { assert false }
+    }
+    match add(Score(errors: 9223372036854775807, count: 1), "a\tb") {
+        Err(_) => { assert true }
+        Ok(_) => { assert false }
+    }
+}

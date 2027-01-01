@@ -1,0 +1,61 @@
+module metrics
+
+pub fn words(text: String) -> List[String] {
+    var tokens: List[String] = []
+    for token in text.split(" ") {
+        if token != "" { tokens = tokens.push(token) }
+    }
+    tokens
+}
+
+fn smaller(a: Int, b: Int) { if a < b { a } else { b } }
+
+// Keep just the previous row. Before overwriting each cell, save
+// its old value for the next diagonal comparison.
+fn edits(xs: List[String], ys: List[String]) -> Int {
+    var row: List[Int] = []
+    for j in 0 to ys.len() { row = row.push(j) }
+    for i in 0 until xs.len() {
+        let word = xs.at(i)
+        var diagonal = i
+        var left = i + 1
+        row = row.update(0, left)
+        for j in 1 to ys.len() {
+            let above = row.at(j)
+            let replace = if word == ys.at(j-1) { diagonal } else { diagonal + 1 }
+            left = smaller(replace, smaller(above, left) + 1)
+            row = row.update(j, left)
+            diagonal = above
+        }
+    }
+    row.at(ys.len())
+}
+
+pub fn distance(reference: List[String], heard: List[String]) -> Result[Int, String] {
+    if reference.len() > 1024 or heard.len() > 1024 {
+        return Err("Keep each transcript to 1,024 words or fewer.")
+    }
+    if reference.len() < heard.len() { return Ok(edits(heard, reference)) }
+    Ok(edits(reference, heard))
+}
+
+test "insertions, deletions, substitutions and repeated words" {
+    assert edits(words(""), words("")) == 0
+    assert edits(words("hi"), words("")) == 1
+    assert edits(words(""), words("hi there")) == 2
+    assert edits(words("hi  there"), words(" hi there ")) == 0
+    assert edits(words("a b c"), words("a x c")) == 1
+    assert edits(words("a b c"), words("b c d")) == 2
+    assert edits(words("go go now"), words("go now")) == 1
+    assert edits(words("Ada"), words("ada")) == 1
+    assert edits(words("नमस्ते भारत"), words("नमस्ते")) == 1
+}
+
+test "reject an oversized pair before comparing tokens" {
+    var text: List[String] = []
+    for i in 1 to 1025 { text = text.push("a") }
+    match distance(text, words("a")) {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+}
