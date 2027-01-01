@@ -224,6 +224,12 @@ fn run() -> Result[Int, String] {
     if not make_directory(project) or not change_directory(project) { return Err("Cannot enter the project.") }
     let tool = ["/usr/bin/env", f"HOME={dir}", f"{root}/bin/tachyon"]
     create_project()?
+    // Runs and source checks never publish an output to the current directory.
+    if not make_directory("a.out") { return Err("Cannot reserve a.out.") }
+    command(invoke(tool, ["--check", "."]))?
+    command(invoke(tool, [".", "--check", "-o", "a.out"]))?
+    check_output(tool, ["run", "."], "run-project", 0, "17\n")?
+    reject(tool, ["."], "default-output", ["filename"])?
     for mode in ["--dev", "--production"] { exercise(tool, mode)? }
     diagnostics(tool)?
     print("Project and user test checks passed.")

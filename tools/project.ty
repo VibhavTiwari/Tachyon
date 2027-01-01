@@ -21,10 +21,10 @@ fn bytes(start: Int, s: String) -> Int {
 
 fn check(path: String, out: String) -> Result[Int,String] {
     if path_kind(path) != 1 { return Err(f"Expected a regular file at {path}.") }
-    if out != "" {
-        let test = if target_id() == 0 { "/bin/test" } else { "/usr/bin/test" }
-        let status = run_process([test,path,"-ef",out])
-        if status != 1 { return Err(f"Choose another output. This could overwrite {path}.") }
+    // Compare device and inode, including hard links and paths through
+    // aliased directories. Recheck the existing output before each input.
+    if out != "" and (path_kind(out) != 1 or same_file(path,out)) {
+        return Err(f"Choose another output. This could overwrite {path}.")
     }
     Ok(0)
 }
@@ -110,7 +110,7 @@ fn run() -> Result[Int,String] {
     let tmp = arg(4)?
     let resolver = arg(5)?
     if not ["P","T","U","S"].contains(mode) or filter.split("\n").len() != 1 { return Err("Invalid test mode or filter.") }
-    let out = if path_kind(target) == 0 { "" } else { target }
+    let out = if target == "" or path_kind(target) == 0 { "" } else { target }
     setbyte(0,0)
     let header = bytes(1,f"{mode}{filter}\n")
     if send(0,header) != 0 { return Err("Could not send the project header to the compiler.") }
