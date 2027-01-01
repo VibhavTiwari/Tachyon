@@ -33,13 +33,15 @@ fn binary(op, left, right) {
 }
 
 fn ifexpr(hint) -> Int {
+    let start = mem(3)
     expect(303)
     if token() == 123 { fail("What should 'if' check? Add a condition like 'count > 0'.") }
     let condition = expr(1,0,-1)
     if token() == 61 { fail("Use '==' to compare two values.") }
     need(typ(condition),2)
     let loans = loan_split()
-    let yes = parseblock(if hint == -1 { recursive_arm_context() } else { hint })
+    let yes = parseblock(if hint == -1 { recursive_arm_context(start) } else { hint })
+    if mem(150) == 1 { poke(mem(7)+2,0) }
     if loans != 0 { loan_arm(loans,yes) }
     var no = 0
     var t = 0

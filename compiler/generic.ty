@@ -241,6 +241,9 @@ fn generic_target(base,args,values,at) -> Int {
             poke(position+1,generic_substitute(paramtype(base,i),args))
         }
         infer_inputs(base,f,values,true)
+        // Restore the caller's cursor before checking a new body so
+        // resolution can tell whether this is a direct tail call.
+        poke(3,point)
         poke(148,mem(148)+1)
         generic_add(f)
         poke(148,mem(148)-1)
