@@ -53,3 +53,75 @@ fn main() { f(2) }
 // case inferred-recursive-list pass item\n
 fn descend(n) { if n == 0 { ["item"] } else { descend(n - 1) } }
 fn main() { descend(4).first() }
+
+// case mutual-tail-specializations pass 42\nfalse\nword\n
+fn left(n,x) { if n > 0 { right(n-1,x) } else { (Some([x,x]), [true,false]) } }
+fn right(n,x) { if n > 0 { left(n-1,x) } else { (Some([x,x]), [false,true]) } }
+fn main() {
+    let pair = left(5,21)
+    print(match pair[0] { Some(xs) => xs.sum(), None => 0 })
+    print(pair[1].first())
+    let other = left(4,"word")
+    match other[0] { Some(xs) => xs.first(), None => "" }
+}
+
+// case mutual-tail-generic pass true\n
+fn ping[T](n:Int,x:T) { if n > 0 { pong[T](n-1,x) } else { Some([x]) } }
+fn pong[T](n:Int,x:T) { if n > 0 { ping[T](n-1,x) } else { Some([x]) } }
+fn main() { match ping(3,true) { Some(xs) => xs.first(), None => false } }
+
+// case mutual-tail-decimals pass 2.5\n1.5\n
+fn left(n) { if n > 0 { right(n-1) } else { 1.5 } }
+fn right(n) { if n > 0 { left(n-1) } else { 2.5 } }
+fn main() { print(left(3)); right(3) }
+
+// case mutual-tail-forward pass ready\nready\n
+fn down(n) { if n > 0 { step(n-1) } else { "ready" } }
+fn step(n) { down(n) }
+fn main() { print(step(3)); down(4) }
+
+// case mutual-tail-incompatible reject
+fn left(n) { if n > 0 { right(n-1) } else { [true] } }
+fn right(n) { if n > 0 { left(n-1) } else { ["text"] } }
+fn main() { left(3).first() }
+
+// case ordinary-tail-preserves-decimal pass 1.5\n2.0\n
+fn price(flag) { if flag { rate() } else { 2 } }
+fn rate() { 1.5 }
+fn main() { print(price(true)); price(false) }
+
+// case mutual-nontail-preserves-result pass 3\n
+fn count(n) { (if n > 0 { next(n-1) } else { [1] }).len() }
+fn next(n) { [count(n),0,1] }
+fn main() { count(4) }
+
+// case mutual-tail-mixed-first reject
+fn left(n: Int) { if n > 0 { right(n-1) } else { 1 } }
+fn right(n: Int) { if n > 0 { left(n-1) } else { 2.5 } }
+fn main() { left(1) }
+
+// case mutual-tail-mixed-reversed reject
+fn right(n: Int) { if n > 0 { left(n-1) } else { 2.5 } }
+fn left(n: Int) { if n > 0 { right(n-1) } else { 1 } }
+fn main() { left(1) }
+
+// case mutual-tail-forward-generic pass 2\n
+fn forward[T](n:Int,x:T) { step[T](n,x) }
+fn step[T](n:Int,x:T) { if n > 0 { forward[T](n-1,x) } else { Some([x]) } }
+fn main() { match forward(4,2) { Some(xs) => xs.first(), None => 0 } }
+
+// case mutual-tail-forward-decimal pass 2.5\n
+fn forward(n: Int) { step(n) }
+fn step(n: Int) { if n > 0 { relay(n-1) } else { 2.5 } }
+fn relay(n: Int) { forward(n) }
+fn main() { forward(7) }
+
+// case mutual-tail-generic-no-base reject
+fn left[T](n:Int,x:T) { right[T](n,x) }
+fn right[T](n:Int,x:T) { left[T](n,x) }
+fn main() { left(4,2) }
+
+// case mutual-tail-generic-explicit-base pass 1\n
+fn left[T](n:Int,x:T) -> T { right[T](n,x) }
+fn right[T](n:Int,x:T) { left[T](n,x) }
+fn main() { if false { left(4,2) } else { 1 } }

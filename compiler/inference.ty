@@ -44,6 +44,7 @@ fn inferred_target(base,head) -> Int {
                 f = newfn()
                 poke(f+3,mem(base+3))
                 poke(f+4,mem(base+49))
+                poke(f+49,mem(f+4))
                 poke(f+5,mem(base+5))
                 poke(f+8,module_private(mem(base+8)))
                 poke(f+43,mem(base+43))
@@ -207,29 +208,85 @@ fn forwarding_cycle(f,body) -> Bool {
     cycle
 }
 
-fn recursive_arm_context() {
-    let p = mem(3)
+fn recursive_base_case(p,direct: Bool) {
     var t = -1
-    if mem(p) == 123 and mem(p+4) == 270 {
-        let base = mem(mem(p+5)+3)
-        if base != 0 and mem(base+5) == mem(mem(7)+5) {
-            var at = p+8
-            if mem(at) == 91 { at = after_group(at,91,93) }
-            if mem(at) == 40 {
-                let q = after_group(at,40,41)
-                if mem(q) == 125 and mem(q+4) == 304 and mem(q+8) == 123 {
-                    let cursor = alloc(1)
-                    poke(cursor,q+12)
-                    let actual = result_pattern(cursor,0)
-                    if actual > 0 and mem(mem(cursor)) == 125 and kind(actual) != 27 {
-                        t = actual
-                        // A direct tail call with a known numeric base is
-                        // stronger evidence than a surrounding numeric cast.
-                        if numeric(t) and mem(mem(7)+4) == -1 { poke(mem(7)+4,t) }
-                    }
-                }
+    var at = p+8
+    if mem(at) == 91 { at = after_group(at,91,93) }
+    if mem(at) == 40 {
+        let q = after_group(at,40,41)
+        if mem(q) == 125 and mem(q+4) == 304 and mem(q+8) == 123 {
+            let cursor = alloc(1)
+            poke(cursor,q+12)
+            let actual = result_pattern(cursor,0)
+            if actual > 0 and mem(mem(cursor)) == 125 and kind(actual) != 27 {
+                if direct or mem(mem(cursor)+4) == 125 { t = actual }
             }
         }
     }
     t
+}
+
+// The frame size at +2 is unused until resolution completes. While the
+// first arm of a final if is being checked it can hold the other arm's
+// result. Only a call back into this exact specialization consumes it.
+// In particular, never cast an unrelated helper to this tentative type.
+fn recursive_arm_context(start) {
+    let p = mem(3)
+    var t = -1
+    if mem(p) == 123 and mem(p+4) == 270 {
+        let base = mem(mem(p+5)+3)
+        let f = mem(7)
+        if base != 0 and mem(base+5) == mem(f+5) {
+            t = recursive_base_case(p,true)
+            // A direct tail call with a known numeric base is stronger
+            // evidence than a surrounding numeric cast.
+            if numeric(t) and mem(f+4) == -1 { poke(f+4,t) }
+        } else if base != 0 and mem(150) == 1 and mem(mem(154)+1) == start and mem(f+4) == -1 {
+            // Inferred parameters can create a new specialization even
+            // after the original function has finished resolving.
+            if mem(base+49) == -1 and (mem(base+6) != 2 or mem(base+48) != 0) {
+                let actual = recursive_base_case(p,false)
+                if actual > 0 { poke(f+2,actual) }
+            }
+        }
+    }
+    t
+}
+
+// Link the active specializations only when the call itself supplies the
+// result. An intervening operator, argument or conversion breaks the chain.
+fn tail_caller() {
+    let f = mem(7)
+    var parent = 0
+    if f != 0 and mem(f+6) == 1 and mem(f+4) == -1 and token() == 125 {
+        if mem(150) == 2 and mem(f+2) > 0 { parent = f }
+        else if mem(150) == 1 {
+            let p = mem(mem(154)+1)
+            if mem(p) == 270 and mem(mem(p+1)+3) != 0 {
+                var at = p+4
+                if mem(at) == 91 { at = after_group(at,91,93) }
+                if mem(at) == 40 and after_group(at,40,41) == mem(3) { parent = f }
+            }
+        }
+    }
+    parent
+}
+
+// Consume evidence only after the chain closes. Every base must agree,
+// independent of which member was checked first. No call can silently
+// select a different numeric conversion by changing declaration order.
+fn recursive_result(f) {
+    var current = tail_caller()
+    var answer = mem(f+2)
+    var conflict = false
+    while current != 0 and current != f {
+        let candidate = mem(current+2)
+        if answer == 0 { answer = candidate }
+        else if candidate != 0 and candidate != answer { conflict = true }
+        current = mem(current+1)
+    }
+    if current == f and conflict {
+        fail("These recursive functions return different types. Give them matching base cases or declare the result types.")
+    }
+    if current == f and answer > 0 { answer } else { 1 }
 }

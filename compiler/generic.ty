@@ -234,6 +234,7 @@ fn generic_target(base,args,values,at) -> Int {
         poke(base+45,f)
         poke(f+3,mem(base+3))
         poke(f+4,generic_substitute(mem(base+4),args))
+        poke(f+49,mem(f+4))
         poke(f+5,mem(base+5))
         for i in 0 until mem(base+3) {
             let position = paramposition(f,i)
@@ -241,6 +242,9 @@ fn generic_target(base,args,values,at) -> Int {
             poke(position+1,generic_substitute(paramtype(base,i),args))
         }
         infer_inputs(base,f,values,true)
+        // Restore the caller's cursor before checking a new body so
+        // resolution can tell whether this is a direct tail call.
+        poke(3,point)
         poke(148,mem(148)+1)
         generic_add(f)
         poke(148,mem(148)-1)
