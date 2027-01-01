@@ -21,11 +21,6 @@ fn bindname(id, t, mut) {
     slot
 }
 
-// Function descriptor: code position, body, frame size, arity, result,
-// first token, resolution state, next, name, eight (name, type) pairs,
-// runtime groups, early exits, eight extra pairs and the read mask.
-// During resolution, +1 and +2 hold a direct tail caller and a pending
-// base case type. Both slots are replaced when the body has been checked.
 // Overloads share the source spelling but each function needs its own
 // symbol for incremental code keys. Field 50 links concrete candidates.
 fn register_alternative(root,other) {
@@ -51,6 +46,11 @@ fn register_alternative(root,other) {
     poke(root+50,other)
 }
 
+// Function descriptor: code position, body, frame size, arity, result,
+// first token, resolution state, next, name, eight (name, type) pairs,
+// runtime groups, early exits, eight extra pairs and the read mask.
+// During resolution, +1 and +2 hold a direct tail caller and a pending
+// base case type. Both slots are replaced when the body has been checked.
 // Tail fields 44..49 describe generic and inferred specializations.
 fn signature(expand: Bool) {
     expect(300)
@@ -226,6 +226,11 @@ fn resolve(f) -> Int {
             poke(3, mem(body+7))
             need(answer, mem(f+4))
         }
+        if mem(f+51) != 0 {
+            poke(3,mem(f+5))
+            if answer != 1 and answer != 2 { fail("A macro must return an Int or Bool.") }
+            macro_tree(body,0,alloc(1),0)
+        }
         if answer > 14 and isname(mem(f+8), "$entry") {
             poke(3, mem(body+7))
             fail("Return one number, text or boolean from main. Print the items of a collection in a loop.")
@@ -233,11 +238,6 @@ fn resolve(f) -> Int {
         if answer != 0 and isname(mem(f+8), "$test") {
             poke(3, mem(body+7))
             fail("A test ends with a step like 'assert result == 42'. Use assert to check this value.")
-        }
-        if mem(f+51) != 0 {
-            poke(3,mem(f+5))
-            if answer != 1 and answer != 2 { fail("A macro must return an Int or Bool.") }
-            macro_tree(body,0,alloc(1),0)
         }
         poke(f+4, answer)
         poke(f+1, body)
