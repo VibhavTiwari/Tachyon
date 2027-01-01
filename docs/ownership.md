@@ -14,6 +14,10 @@ The check follows nested, fixed-size tensors whose dimensions are all positive. 
 
 The [allocation checks](../tests-native/owners.ty) alternate between building a tree with a shared branch and calling `cancel()` partway through its construction. After each result leaves scope, the live allocation count must return to its starting value. These checks cover cooperative cancellation inside the function. Terminating a worker process externally does not exercise this cleanup.
 
+The [private test compiler](../tests-native/probes.ty) records the address of each live heap block. It rejects duplicate live addresses and attempts to free unknown blocks. A free removes the address, so the allocator may reuse it. The diagnostic table has 256 slots and fails the test if full. Programs built with the normal compiler never allocate this table.
+
+A recursive test moves a tree into another function while forwarding a borrowed list. It shares subtrees on the way back. The test stops at each of seven depths with an error or cancellation, then checks the list and the original live allocation count. Separate cases reject an escaping borrow and a cycle through a record, result, tuple, fixed tensor and enum. Adding a leaf lets the same type group build.
+
 ## Finish using a view
 
 ```tachyon
