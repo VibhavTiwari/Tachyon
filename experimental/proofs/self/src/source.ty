@@ -251,6 +251,15 @@ test "Vulcan source proofs reject incorrect guards, traps and dropped effects" {
     assert not passes(core, constants, optimizer.split("op == 261 and value").join("op == 257 and value"))
     assert not passes(core, constants, optimizer.split("mem(left) == 1 and").join("mem(left) != 1 and"))
     assert not passes(core, constants, optimizer.split("v_visit(right, ctx)").join("v_visit(left, ctx)"))
+    // Both operands were visited. A later rewrite must still preserve
+    // their runtime effects when the left operand is unknown.
+    for code in [260, 261] {
+        for guard in ["r and ((", "l and (("] {
+            assert not passes(core, constants, optimizer.split(guard).join(f"op == {code} or {guard}"))
+        }
+    }
+    assert not passes(core, constants, optimizer.split("l and ((").join("(op == 260 and a+1 == a) or l and (("))
+    assert passes(core, constants, optimizer.split("l and ((").join("(l and op == 260) or l and (("))
     assert passes(core, constants.split("a+b").join("b+a"), optimizer)
     assert passes(core, constants, optimizer.split("a < b").join("b > a"))
     assert not passes(core, constants.split("a > hi-b").join("a >= hi-b"), optimizer)

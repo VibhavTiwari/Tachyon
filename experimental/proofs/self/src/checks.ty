@@ -72,6 +72,18 @@ fn literal_one(which: Int) -> Int {
 // preserves every signed input, including Int.min. Remainder has no
 // such identity. The general constant evaluator is outside this check.
 pub fn verify_identities(left: String, right: String) -> String {
+    // Boolean expressions with a literal left operand already returned
+    // from vulcan. On every remaining path both guards must be safe and
+    // false, so neither operand can disappear after the two visits.
+    let nonliteral = flip(variable(0))
+    for op in [260, 261] {
+        for guard in [left, right] {
+            let test = evaluate(guard, op, "rewrite")
+            if test.bits.len() != 1 or both(nonliteral, either(flip(test.valid), test.bits.at(0))) != 0 {
+                return f"An arithmetic shortcut can trap or drop a Boolean operand for opcode {op}."
+            }
+        }
+    }
     let a_one = literal_one(0)
     let b_one = literal_one(1)
     for op in [42, 47, 37] {
