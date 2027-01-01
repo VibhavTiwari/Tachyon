@@ -22,6 +22,7 @@ fn additions(temp: String) {
         check(["./bin/tachyon","run","tests-native/publishers.ty",mode,"--",f"{temp}/publishers{mode}"])
         check(["./bin/tachyon","run","experimental/actors",mode,"--","idle"])
         check(["./bin/tachyon","run","experimental/actors",mode,"--","trace"])
+        check(["./bin/tachyon","run","experimental/actors",mode,"--","trace-values"])
         check(["./bin/tachyon","run","experimental/proofs/kernel",mode,"--","evaluate","experimental/proofs/candidates.txt"])
         check(["./bin/tachyon","run","experimental/proofs/kernel",mode,"--","loop","experimental/proofs/affine.ty"])
         check(["./bin/tachyon","run","tests-native/host.ty",mode,"--",f"{temp}/io{mode}"])
