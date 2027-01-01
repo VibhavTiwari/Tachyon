@@ -85,3 +85,209 @@ fn metal_header(base, text, signature) {
     image_name(link + 385, "_main")
     metal_patch(text)
 }
+
+// Apple arm64 calling convention. All objects and dimensions live in a
+// private frame across dispatch. No caller-supplied address reaches dyld.
+// 8,16 input descriptors, 24 output, 32/40/48 M/K/N, 56 pool, 64 device,
+// 72 queue, 80 command buffer, 88/96/104 MPS matrices, 112 multiply,
+// 120/128/136 Metal buffers, 144 descriptor, 152 class, 160 temporary.
+fn metal_name(name: String, slot) {
+    r_bits(268435520) // adr x0, .+8
+    let skip = emit(0)
+    r_data(name)
+    emit(0)
+    cg_end(skip)
+    metal_import(slot)
+    r_cmp(0,31)
+    r_b_cond(0,".metal.failed")
+}
+
+fn metal_selector(name: String, receiver) {
+    metal_name(name,1)
+    r_mov(1,0)
+    r_ldr(0,31,receiver)
+}
+
+fn metal_object(at, owned: Bool) {
+    r_cmp(0,31)
+    r_b_cond(0,".metal.failed")
+    r_str(0,31,at)
+    if owned {
+        metal_selector("autorelease",at)
+        metal_import(2)
+    }
+    0
+}
+
+fn metal_class(name: String) {
+    metal_name(name,0)
+    r_str(0,31,152)
+}
+
+fn metal_alloc(name: String) {
+    metal_class(name)
+    metal_selector("alloc",152)
+    metal_import(2)
+    metal_object(160,false)
+}
+
+fn metal_check(tensor) {
+    r_ldr(9,tensor,16)
+    r_mov_imm(10,2)
+    r_cmp(9,10)
+    r_b_cond(1,".metal.shape")
+    r_ldr(9,tensor,24)
+    r_mov_imm(10,4)
+    r_cmp(9,10)
+    r_b_cond(1,".metal.shape")
+    for offset in 32 to 40 step 8 {
+        r_ldr(9,tensor,offset)
+        r_cmp(9,31)
+        r_b_cond(1,".metal.shape")
+    }
+    r_mov_imm(10,4096)
+    for offset in 48 to 56 step 8 {
+        r_ldr(9,tensor,offset)
+        r_cmp(9,31)
+        r_b_cond(0,".metal.shape")
+        r_cmp(9,10)
+        r_b_cond(8,".metal.shape")
+    }
+    0
+}
+
+// All dimensions are now in 1..4096. The byte count fits in 64 MiB.
+// Shared Metal buffers copy the two inputs. A new buffer owns the result.
+fn metal_matrix(index, rows, cols) {
+    let buffer = 120 + index * 8
+    metal_class("MPSMatrixDescriptor")
+    metal_selector("matrixDescriptorWithRows:columns:rowBytes:dataType:",152)
+    r_ldr(2,31,rows)
+    r_ldr(3,31,cols)
+    r_mov_imm(4,4)
+    r_mul(4,3,4)
+    r_mov_imm(5,268435488) // MPSDataTypeFloat32
+    metal_import(2)
+    metal_object(144,false)
+    if index < 2 {
+        metal_selector("newBufferWithBytes:length:options:",64)
+        r_ldr(2,31,8 + index * 8)
+        r_ldr(2,2,8)
+    } else { metal_selector("newBufferWithLength:options:",64) }
+    let n = if index < 2 { 3 } else { 2 }
+    r_ldr(9,31,rows)
+    r_ldr(10,31,cols)
+    r_mul(9,9,10)
+    r_mov_imm(10,4)
+    r_mul(n,9,10)
+    r_mov_imm(n + 1,0)
+    metal_import(2)
+    metal_object(buffer,true)
+    metal_alloc("MPSMatrix")
+    metal_selector("initWithBuffer:descriptor:",160)
+    r_ldr(2,31,buffer)
+    r_ldr(3,31,144)
+    metal_import(2)
+    metal_object(88 + index * 8,true)
+}
+
+fn runtime_metal() {
+    r_label("rt_metal_matmul")
+    r_bits(3573752927) // bti c
+    input_frame(192)
+    metal_check(0)
+    metal_check(1)
+    r_str(0,31,8)
+    r_str(1,31,16)
+    r_ldr(3,0,48)
+    r_ldr(4,0,56)
+    r_ldr(5,1,48)
+    r_cmp(4,5)
+    r_b_cond(1,"err_shape")
+    r_ldr(5,1,56)
+    r_str(3,31,32)
+    r_str(4,31,40)
+    r_str(5,31,48)
+    r_mov_imm(12,4)
+    r_mov_imm(2,2)
+    r_mul(1,3,5)
+    r_bl(".tensor.blank")
+    r_ldr(3,31,32)
+    r_ldr(5,31,48)
+    r_str(3,0,48)
+    r_str(5,0,56)
+    r_bl(".tensor.contiguous")
+    r_str(0,31,24)
+
+    metal_import(5)
+    r_str(0,31,56)
+    metal_import(3)
+    metal_object(64,true)
+    r_ldr(0,31,64)
+    metal_import(4)
+    r_bits(2453667840) // and x0,x0,#1
+    r_cmp(0,31)
+    r_b_cond(0,".metal.failed")
+    metal_selector("newCommandQueue",64)
+    metal_import(2)
+    metal_object(72,true)
+    metal_selector("commandBuffer",72)
+    metal_import(2)
+    metal_object(80,false)
+    metal_matrix(0,32,40)
+    metal_matrix(1,40,48)
+    metal_matrix(2,32,48)
+    metal_alloc("MPSMatrixMultiplication")
+    metal_selector("initWithDevice:resultRows:resultColumns:interiorColumns:",160)
+    r_ldr(2,31,64)
+    r_ldr(3,31,32)
+    r_ldr(4,31,48)
+    r_ldr(5,31,40)
+    metal_import(2)
+    metal_object(112,true)
+    metal_selector("encodeToCommandBuffer:leftMatrix:rightMatrix:resultMatrix:",112)
+    r_ldr(2,31,80)
+    r_ldr(3,31,88)
+    r_ldr(4,31,96)
+    r_ldr(5,31,104)
+    metal_import(2)
+    metal_selector("commit",80)
+    metal_import(2)
+    metal_selector("waitUntilCompleted",80)
+    metal_import(2)
+    metal_selector("status",80)
+    metal_import(2)
+    r_mov_imm(9,4) // MTLCommandBufferStatusCompleted
+    r_cmp(0,9)
+    r_b_cond(1,".metal.failed")
+    metal_selector("contents",136)
+    metal_import(2)
+    r_cmp(0,31)
+    r_b_cond(0,".metal.failed")
+    r_ldr(9,31,24)
+    r_ldr(10,9,0)
+    r_ldr(9,9,8)
+    r_mov_imm(12,2139095040)
+    r_label(".metal.copy")
+    r_bits(3107979275) // ldr w11,[x0]
+    r_bits(2315255808 + 12*65536 + 11*32 + 13)
+    r_cmp(13,12)
+    r_b_cond(0,".metal.failed")
+    r_bits(3103785259) // str w11,[x9]
+    r_add_imm(9,9,4)
+    r_add_imm(0,0,4)
+    r_sub_imm(10,10,1)
+    r_cmp(10,31)
+    r_b_cond(1,".metal.copy")
+    r_ldr(0,31,56)
+    metal_import(6)
+    r_ldr(0,31,24)
+    input_leave(192)
+    r_ret()
+
+    r_label(".metal.failed")
+    r_ldr(0,31,56)
+    metal_import(6)
+    input_error(".metal.error",".metal.message","Metal could not complete this Float32 product. Check device support and input values.\n")
+    input_error(".metal.shape",".metal.shape.message","Metal needs contiguous rank-2 Float32 inputs with dimensions between 1 and 4096.\n")
+}
