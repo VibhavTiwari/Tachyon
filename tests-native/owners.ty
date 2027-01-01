@@ -164,6 +164,35 @@ fn stop(n) -> Result[Int, String] {
 
 type Item { xs: List[Int] }
 
+enum Tree { Branch(Tensor[Tree, 2]), Leaf(Int) }
+
+// The Leaf case makes a finite tree possible. On cancellation the caller
+// must get no references to the first twig in the unfinished second level.
+fn tensor_tree(stop: Bool) -> Result[Tree, String] {
+    let twig = Branch(tensor([Leaf(3), Leaf(4)]))
+    let root = Branch(tensor([twig, if stop { cancel() } else { twig }]))
+    Ok(root)
+}
+
+fn tree_sum(tree: Tree) -> Int {
+    match tree {
+        Leaf(n) => n,
+        Branch(kids) => tree_sum(kids.at(0)) + tree_sum(kids.at(1))
+    }
+}
+
+fn check_tensor_tree() {
+    let before = live_blocks()
+    for i in 0 until 1000 {
+        let stop = i % 2 == 0
+        match tensor_tree(stop) {
+            Ok(root) => { if stop or tree_sum(root) != 14 { quit(1) } },
+            Err(error) => { if not stop or error != "cancelled" { quit(1) } }
+        }
+        if live_blocks() != before { quit(1) }
+    }
+}
+
 fn tensor_sizes() {
     let dims = [17, 19]
     let start = requested()
@@ -252,6 +281,7 @@ fn main() {
     transfer_checks()
     views()
     check_loan_paths()
+    check_tensor_tree()
     tensor_sizes()
     verify_exits()
     for i in 1 to 100 {

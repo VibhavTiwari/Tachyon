@@ -303,12 +303,23 @@ fn cancel_return() {
     n
 }
 
+// A fixed tensor with positive axes needs an element. Check for a zero
+// axis without multiplying potentially huge dimensions. No axes in the
+// annotation means a dynamic shape, which can also be empty.
+fn tensor_requires_element(axes) -> Bool {
+    var axis = axes
+    while axis != 0 and mem(axis+1) != 0 { axis = mem(axis+5) }
+    axes != 0 and axis == 0
+}
+
 // A value must have at least one finite construction. A record or tuple
 // needs every field. An enum or Result only needs one possible case.
-// Options and collections can start empty. Propagate completed types to
-// their dependants once per edge, including mutually recursive groups.
+// Options and variable-size collections can start empty. Propagate completed
+// types to their dependants once per edge, including mutually recursive groups.
 // Type words +8, +9 and +10 store readiness, waiters and a source token.
-fn finite_field(group,t) {
+fn finite_field(group,field) {
+    var t = field
+    while t >= 256 and kind(t) == 27 and tensor_requires_element(mem(t+2)) { t = itemtype(t) }
     if t >= 256 and kind(t) >= 29 and kind(t) <= 32 and mem(t+8) == 0 {
         let link = alloc(2)
         poke(link,group)
