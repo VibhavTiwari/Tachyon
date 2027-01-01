@@ -350,3 +350,20 @@ fn main() { length([1]) }
 // case macro-callback-reject reject
 macro fn twice(n: Int) { n + n }
 fn main() { [1,2].map(twice).sum() }
+
+// case overload-shadowed-by-closure pass 6\n
+fn next(x: Int) { x + 1 }
+fn next(x: Bool) { not x }
+fn main() { let next = fn(x) { x * 2 }; next(3) }
+
+// case overload-shadowed-by-scalar reject
+fn next(x: Int) { x + 1 }
+fn next(x: Bool) { not x }
+fn main() { let next = 8; next(3) }
+
+// case macro-shadowed-by-scalar reject
+macro fn twice(x: Int) { x + x }
+fn main() { let twice = 7; 3.twice() }
+
+// case generate-shadowed-by-scalar reject
+fn main() { let generate = 2; for x in generate(3, fn(i) { i }) { print(x) } }

@@ -271,6 +271,9 @@ fn callvalue(id, receiver, hint) -> Int {
     let f = mem(id+3)
     let t = mem(id+4)
     let entry = binding(id)
+    if entry != 0 and mem(entry+5) != 4 and f != 0 and (mem(f+50) != 0 or mem(f+51) != 0) {
+        namederror(id,"names a local value here. Rename it before calling the function.")
+    }
     if entry != 0 and mem(entry+5) == 4 {
         closure_call(entry,receiver)
     } else if f != 0 and mem(f+50) != 0 {
