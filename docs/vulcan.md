@@ -8,6 +8,28 @@ The constant evaluator and optimizer share signed 64-bit overflow rules. A faili
 
 The [implementation audit](audit.md#performance-sample) compares the new optimizer with the preceding revision, including small workloads that got slower. The worker benchmark keeps a mutable local in each helper so the optimizer still has separate functions to distribute.
 
+## Integer loops
+
+The production compiler recognises a single assignment to an existing `Int` in a range. In an ascending `until` loop, it can also keep the running value in a register when both arms of an `if` add to or subtract from the same variable. Only the chosen arm runs its checked arithmetic. The start and limit must be literals or plain integer locals, and the step must be 1 or −1. The pass skips loops that need worker accounting, execute other statements or could call user code. It runs on the Arm64 and x86-64 backends. Other loops keep the original lowering.
+
+- **Registers.** Load the range inputs once. Keep the index and accumulator in registers. Test inclusive end points before advancing so even the last representable integer is safe. Products, additions and subtractions keep their overflow checks.
+- **Sums.** With a constant count `N` from 2 through 2³², a `0 until N` loop can sum an invariant value or multiples of the index. The sum of indices is `N * (N - 1) / 2`. Divide the even factor first. For an invariant multiplier, all terms have one sign. If the total fits, so do the individual products. Checking the final addition or subtraction covers every running total because the sequence is monotone. When the total alone would overflow, run the original checked loop. A negative starting value could still make the result fit.
+- **Remainders.** For `x = (x * a + b) % d` over `0 until count`, the constants must satisfy `a >= 1`, `b >= 0` and `2 <= d < 2^62`. A runtime check requires `0 <= x < d`. Subtraction with a nonpositive seed uses its magnitude and restores the sign. The unsigned guard rejects the magnitude of the minimum integer. Failed guards restart at the original seed. An empty range never changes the seed.
+
+### Why the remainder shortcut is safe
+
+Let `MAX` be the largest signed 64-bit integer. Before multiplying anything, check that `a <= (MAX - b) / limit`. For powers of two the limit is `d - 1`. For all other divisors it is `2*d - 1`. This covers the original operations and the larger temporary values described below.
+
+For a fixed count of at least two and `d <= 3037000499`, Vulcan combines the multiplier and offset by repeated squaring in at most 63 rounds. Each composition reduces both coefficients modulo `d`. Even the largest intermediate fits because `d*d <= MAX`. The seed still comes from the program.
+
+Otherwise the generated loop uses one of three rules.
+
+1. For a power of two, keep the low bits.
+2. For `d = 2^k - 1`, add the low k bits to the remaining high bits. Since `2^k` has remainder one, this preserves the remainder. Use this rule only when the high part is strictly below `d`.
+3. For other divisors, multiply the intermediate value by `2 * floor(2^63 / d)` and take the high half of the product. This estimates the quotient. The value is smaller than `2^63`, so rounding the reciprocal down loses less than one unit of quotient. The estimated quotient is exact or one too small.
+
+The last two rules keep a value in `[0, 2*d)` with the correct remainder. A single subtraction on exit, when needed, returns it to `[0, d)`. No other statement can observe an intermediate value. The [regression cases](../tests-native/vulcan_p4.cases) cover negative inputs, empty loops, cancellation and overflow on both early and later turns.
+
 ## Testing rewrite decisions
 
 The [rewrite tests](../tests-native/gates/src/rewrites.ty) run with the ownership checks. They build temporary, instrumented compilers from the same sources as the installed compiler. Each control must produce the same exit status, standard output and error output in development and production. The test then changes one rule in a private compiler and requires an observable difference. A compiler build failure or a crashed test process fails the check.
