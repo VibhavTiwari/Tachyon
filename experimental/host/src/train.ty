@@ -59,17 +59,22 @@ fn rss(pid: Int) -> Result[Int,String] {
     Ok(0)
 }
 
-// Every gradient is checked before sending the acknowledgement. The
-// coordinator discards the entire packet if any worker dies or times out.
-fn gradients(bin: String,weights: String,workers: Int,drop: Bool,deadline: Int) -> Result[List[String],String] {
+// The validator checks all ranks and example counts before acknowledgements.
+fn validated(weights: String,parts: List[String],deadline: Int) -> Result[String,String] {
+    request(7,join_text(["reduce\n",weights,parts.join("")]),deadline)?
+    receive(7,14+14*parts.len(),2049,deadline)
+}
+fn gradients(bin: String,weights: String,workers: Int,fault: String,deadline: Int) -> Result[List[String],String] {
     var children: List[Int] = []
     for rank in 0 until workers {
-        let child = lane_spawn(rank+1,[bin,"--worker"])
+        var cmd = [bin,"--worker"]
+        if rank+1 == workers and fault == "after-ack" { cmd = cmd.push("--exit-after-ack") }
+        let child = lane_spawn(rank+1,cmd)
         expect(child>0,"Cannot start gradient worker.")?
         children = children.push(child)
         request(rank+1,f"1\n{weights}{rank}\n{workers}\n",deadline)?
     }
-    if drop {
+    if fault == "during" {
         worker_cancel(workers)
         return Err("Injected loss of the last worker.")
     }
@@ -80,11 +85,29 @@ fn gradients(bin: String,weights: String,workers: Int,drop: Bool,deadline: Int) 
         let measured = match rss(children.at(i-1)) { Ok(n) => n, Err(_) => 0 }
         memory = memory+measured
     }
+    let update = match validated(weights,parts,deadline) {
+        Ok(data) => data
+        Err(reason) => {
+            // A partial reply cannot be reused as the next step's validation.
+            lane_close(7)
+            cancel_all(7)
+            return Err(reason)
+        }
+    }
+    if fault == "before-ack" {
+        worker_cancel(workers)
+        return Err("Injected failure before acknowledgement.")
+    }
     for i in 1 to workers {
         request(i,"7\n",deadline)?
-        expect(receive(i,0,2,deadline)?=="" and until_exit(i,deadline)==0,"Worker did not exit cleanly.")?
+        expect(receive(i,0,2,deadline)?=="","Unexpected data after acknowledgement.")?
+        let status = until_exit(i,deadline)
+        if i == workers and fault == "after-ack" and status == 71 {
+            return Err("Injected failure after acknowledgement.")
+        }
+        expect(status==0,"Worker did not exit cleanly.")?
     }
-    Ok([parts.join(""),text_int(memory)])
+    Ok([update,text_int(memory)])
 }
 
 fn save(step: Int,weights: String,deadline: Int) -> Result[Int,String] {
@@ -92,7 +115,7 @@ fn save(step: Int,weights: String,deadline: Int) -> Result[Int,String] {
     equal(receive(7,1,2049,deadline)?,"saved\n")
 }
 
-fn drive(bin: String,path: String,batch: String,id: String,workers: Int,target: Int,drop: Int) -> Result[Int,String] {
+fn drive(bin: String,path: String,batch: String,id: String,workers: Int,target: Int,drop: Int,phase: String) -> Result[Int,String] {
     var weights = ""
     var step = 0
     var kill_step = drop
@@ -106,30 +129,33 @@ fn drive(bin: String,path: String,batch: String,id: String,workers: Int,target: 
         weights = current.last()
     }
     expect(step<=target,"Checkpoint is newer than requested step.")?
+    expect(drop==0 or (drop>step and drop<=target),"Choose a failure step after the checkpoint and at or before the target.")?
     let initial = step
     let started = monotonic_us()
     var retries = 0
     var peak = 0
     while step<target {
         let end = monotonic_us()+15000000
-        let result = gradients(bin,weights,workers,kill_step==step+1,end)
+        let injection = if kill_step==step+1 { phase } else { "" }
+        let result = gradients(bin,weights,workers,injection,end)
         for i in 1 to workers { lane_close(i) }
         cancel_all(workers)
         if kill_step==step+1 { kill_step = 0 }
         match result {
             Err(reason) => {
+                if worker_poll(7)!= -3 { return Err(reason) }
                 if retries>0 { return Err(f"Retry budget exhausted. {reason}") }
+                note(f"Discarding step {step+1}. {reason}")
                 retries = retries+1
                 let current = restore(batch,path,id,monotonic_us()+15000000)?
-                expect(current.first()==text_int(step),"Checkpoint changed during recovery.")?
+                expect(current.first()==text_int(step) and current.last()==weights,"Checkpoint changed during recovery.")?
                 weights = current.last()
             }
             Ok(batch_data) => {
+                expect(injection=="","Worker ignored the requested failure. Stopping before the update.")?
                 let memory = limit(batch_data.last(),6000000000)?
                 if memory>peak { peak = memory }
-                request(7,join_text(["reduce\n",weights,batch_data.first()]),end)?
-                let update = receive(7,14+14*workers,2049,end)?
-                weights = model(bin,update,12,end)?
+                weights = model(bin,batch_data.first(),12,end)?
                 step = step+1
                 save(step,weights,end)?
             }
@@ -184,6 +210,22 @@ fn training_test(w: String) -> Result[Int,String] {
         write_scratch(body,concat(saved.slice(1,saved.len()).join("\n"),"\n"))?
         equal(saved.first(),digest_of(w,body)?)?
         same(second,lost)?
+        for stage in ["before","after"] {
+            let retry = f"{run}/{stage}"
+            directory(retry)?
+            ok(["/bin/cp",first,f"{retry}/checkpoint"])?
+            let target = cmd.push(retry).push("2").push("20")
+            equal(record(w,target.push("14").push(f"{stage}-ack"),"-",0)?,expected)?
+            let trace = contents(f"{w}/err")?
+            expect(has(trace,f"Discarding step 14. Injected failure {stage} acknowledgement.") and has(trace,"trained=8 retries=1"),trace)?
+            same(second,f"{retry}/checkpoint")?
+            // Restarting at the published step must apply zero extra updates.
+            equal(record(w,target,"-",0)?,expected)?
+            expect(has(contents(f"{w}/err")?,"trained=0 retries=0"),"Repeated a completed update.")?
+            reject(w,target.push("20").push("after-ack"),"-")?
+            reject(w,target.push("14").push("bad"),"-")?
+            same(second,f"{retry}/checkpoint")?
+        }
         exec_input(w,[metrics],f"before\n{before.split("\n").first()}\n")?
         expect(expected.split("\n").len()==11,"Expected ten validation values.")?
         emit(exec_input(w,[metrics],concat("after\n",expected))?,false)
@@ -233,8 +275,8 @@ pub fn training(w: String,a: List[String]) -> Result[Int,String] {
     }
     if a.first()=="test" and a.len()==1 { return training_test(w) }
     let serving = a.first()=="serve" and a.len()==4
-    if not serving and (a.first()!="drive" or (a.len()!=5 and a.len()!=6)) {
-        return Err("Use drive BINARY DIR WORKERS STEP [KILL_STEP] or serve BINARY DIR PORT|--probe.")
+    if not serving and (a.first()!="drive" or (a.len()<5 or a.len()>7)) {
+        return Err("Use drive BINARY DIR WORKERS STEP [KILL_STEP [during|before-ack|after-ack]] or serve BINARY DIR PORT|--probe.")
     }
     let bin = absolute(a.at(1))?
     let dir = absolute(a.at(2))?
@@ -250,10 +292,13 @@ pub fn training(w: String,a: List[String]) -> Result[Int,String] {
     expect(workers>0,"Use 1 to 6 workers.")?
     let target = limit(a.at(4),99999)?
     let drop = limit(a.get_or(5,"0"),99999)?
+    expect(drop<=target,"The failure step exceeds the target.")?
+    let phase = a.get_or(6,"during")
+    expect(["during","before-ack","after-ack"].contains(phase) and (a.len()<7 or drop>0),"Choose a positive fault step and a known phase.")?
     let path = f"{dir}/checkpoint"
     if lane_lock(9,f"{dir}/lock")!=0 { return Err("Trainer already active or lock path invalid.") }
     if lane_spawn(7,[batch,"train",id,text_int(workers),path])<=0 { return Err("Could not start policy.") }
-    let result = drive(bin,path,batch,id,workers,target,drop)
+    let result = drive(bin,path,batch,id,workers,target,drop,phase)
     lane_close(7)
     cancel_all(7)
     lane_close(9)
