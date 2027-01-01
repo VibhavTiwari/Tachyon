@@ -1,3 +1,30 @@
+// case wide-literals-across-branches pass 4294967295\n-2147483648\n-2147483649\n281474976710657\n9223372036854775807\n
+fn choose(x) {
+    if x == 0 { 4294967295 }
+    else if x == 1 { -2147483648 }
+    else if x == 2 { -2147483649 }
+    else if x == 3 { 281474976710657 }
+    else { 9223372036854775807 }
+}
+fn main() {
+    for i in 0 until 4 { print(choose(i)) }
+    choose(4)
+}
+
+// case aliased-addend-order pass 25\n15\n4\n21\n17\n
+fn arithmetic(x,y) {
+    print(x+y)
+    print(x-y)
+    print(band(x,y))
+    print(bor(x,y))
+    bxor(x,y)
+}
+fn main() { arithmetic(20,5) }
+
+// case aliased-addend-overflow overflow 1\n
+fn add(x,y) { print(y); x+y }
+fn main() { add(9223372036854775807,1) }
+
 // case pipeline-arithmetic-reference-1 pass -1728443219\n
 fn main() { let x = -160129 let y = 10793 x * y + x - y }
 

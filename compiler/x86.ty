@@ -71,29 +71,48 @@ fn x86_start() {
     x86_u32(0)
 }
 
-fn x86_constant(w,d) {
-    let bits = band(shr(w,5),65535)
-    let half = band(shr(w,21),3)
-    let dst = x86_reg(d)
-    if band(w,536870912) != 0 {
-        // A half-word insertion preserves the other 48 bits.
-        if dst >= 0 { x86_spill(137,dst,d) }
-        x86_4(102,199,69,d*8-128+2*half)
-        x86_2(bits,shr(bits,8))
-        if dst >= 0 { x86_spill(139,dst,d) }
-    } else {
-        let reg = if dst < 0 {0} else {dst}
-        if half < 2 {
-            if reg >= 8 { x86_byte(65) }
-            x86_byte(184+band(reg,7))
-            x86_u32(shl(bits,half*16))
-        } else {
-            x86_2(x86_rex(0,reg),184+band(reg,7))
-            x86_u32(0)
-            x86_u32(shl(bits,(half-2)*16))
-        }
-        if dst < 0 { x86_save(d,reg) }
+// cg_immediate and r_mov_imm emit a MOVZ followed by zero to three
+// MOVKs in ascending, disjoint halves. Materialise the complete value
+// with one MOV. Stop before data or a relocation. The interior words
+// keep address zero, so x86_relocate rejects any branch into a literal.
+fn x86_constant(i,w,d) {
+    var half = band(shr(w,21),3)
+    var value = shl(band(shr(w,5),65535),half*16)
+    var next = i+1
+    while next < mem(71) and mem(mem(75)+next) == 0 {
+        let part = source_word(next)
+        if band(part,4286578719) != 4068474880+d { break }
+        let index = band(shr(part,21),3)
+        if index <= half { fail("Invalid x86-64 literal sequence.") }
+        half = index
+        value = bor(value,shl(band(shr(part,5),65535),half*16))
+        next = next+1
     }
+    let dst = x86_reg(d)
+    let reg = if dst < 0 {0} else {dst}
+    if half < 2 {
+        if reg >= 8 { x86_byte(65) }
+        x86_byte(184+band(reg,7))
+        x86_u32(value)
+    } else if value < 0 and value >= -2147483648 {
+        x86_3(x86_rex(0,reg),199,192+band(reg,7))
+        x86_u32(value)
+    } else {
+        x86_2(x86_rex(0,reg),184+band(reg,7))
+        x86_u32(value)
+        x86_u32(shr(value,32))
+    }
+    if dst < 0 { x86_save(d,reg) }
+    next
+}
+
+fn x86_shift(w,d,n) {
+    let dst = x86_reg(d)
+    let reg = if dst < 0 {0} else {dst}
+    let op = if band(w,1073741824) == 0 {248} else {232}
+    x86_get(reg,n)
+    x86_4(x86_rex(0,reg),193,op+band(reg,7),band(shr(w,16),63))
+    if dst < 0 { x86_save(d,reg) }
     0
 }
 
@@ -294,11 +313,16 @@ fn x86_division(signed: Bool) {
     }
     0
 }
-// A two-operand x86 instruction may overwrite its left input. Stage the
-// right input first when it aliases the destination or needs a shift.
+// A two-operand instruction overwrites its left input. ADD, AND, OR
+// and XOR can instead use an unshifted right operand already in place.
+// SUB and CMP always keep the original operand order.
 fn x86_binary(code,d,n,m,shift) {
+    var left = n
     var right = x86_reg(m)
-    if right < 0 or shift != 0 or (m == d and n != d) {
+    if m == d and n != d and shift == 0 and code != 41 {
+        left = m
+        right = x86_read(n,1)
+    } else if right < 0 or shift != 0 or (m == d and n != d) {
         x86_get(1,m)
         right = 1
         if shift != 0 { x86_4(72,193,225,shift) }
@@ -308,7 +332,7 @@ fn x86_binary(code,d,n,m,shift) {
     } else {
         let dst = x86_reg(d)
         let reg = if dst >= 0 {dst} else {0}
-        x86_get(reg,n)
+        x86_get(reg,left)
         x86_rr(code,reg,right)
         if dst < 0 { x86_save(d,reg) }
     }

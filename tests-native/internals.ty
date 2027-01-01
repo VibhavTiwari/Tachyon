@@ -100,6 +100,35 @@ fn check_decimal(s: String, expected) {
     expect_int(decimalbits(p, p + textlen(s)), expected)
 }
 
+// Exercise the real x86 translator even on a different host. Jump across
+// one constant and back to its beginning. No MOVK is a legal branch target.
+fn check_x86_literals() {
+    let base = alloc(528)
+    poke(21, base+512)
+    poke(20, 0)
+    poke(40, 2)
+    poke(23, 0)
+    poke(24, 0)
+    poke(72, 0)
+    poke(76, 0)
+    cg_jump(3)
+    cg_immediate(0, 4294967295)
+    cg_immediate(9, -2147483648)
+    r_mov_imm(10, 281474976710657)
+    r_asr(10, 10, 63)
+    cg_jump(1)
+    r_add(0, 9, 0)
+    r_sub(0, 9, 0)
+    poke(71, pos())
+    translated_image(base*8, pos()*4)
+    let sites = mem(75)
+    let code = mem(70)+mem(sites)
+    expect_bytes(code, "e90600000041bcffffffff48c7c30000008049bf010000000000010049c1ff3fe9e0ffffff")
+    // The add commutes to one instruction. The subtraction must not.
+    expect_bytes(code+37, "4901dc4c89e14989dc4929cc")
+    for slot in [2, 4, 5, 7] { expect_int(mem(sites+slot), 0) }
+}
+
 fn check_decimals() {
     check_decimal("0.0", 0)
     check_decimal("0.1", 4591870180066957722)
@@ -150,6 +179,7 @@ fn main() {
     check_image(12288, 16704, "3b29bcae110a5fca69731c5ec82d61a61ea2f4a12e35dcf254832d57903b801b")
     check_image(12292, 33216, "b9d2766370e15df7ef59f944bde01e8da391a187a205480482acc7c6996df78c")
     check_image(2400000, 2427456, "2daa4c1956465b2f75fe7f1a186f5325ab5b7c1a381eead01a309e493c490c32")
+    check_x86_literals()
     send(simple, 16704)
     quit(0)
 }

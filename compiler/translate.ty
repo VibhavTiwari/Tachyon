@@ -85,13 +85,19 @@ fn translated_image(base,size) {
     }
     mark_data(mem(71),words)
     machine_sites()
-    for i in 0 until mem(71) {
-        let operation = mem(mem(75)+i)
+    var index = 0
+    while index < mem(71) {
+        let operation = mem(mem(75)+index)
         if operation >= 0 {
-            poke(mem(75)+i,mem(73))
+            poke(mem(75)+index,mem(73))
             if operation > 0 { machine_lower(operation,rv) }
-            else if rv { rv_instruction(i,source_word(i)) } else { x86_instruction(i,source_word(i)) }
+            else if rv { rv_instruction(index,source_word(index)) }
+            else {
+                index = x86_instruction(index,source_word(index))
+                continue
+            }
         }
+        index = index+1
     }
     let text = mem(73)
     let data = (text+4095)/4096*4096
