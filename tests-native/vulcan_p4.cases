@@ -38,3 +38,17 @@ fn main() { -3037000500 * -3037000500 }
 
 // case folded-difference overflow
 fn main() { 0 - -9223372036854775808 }
+
+// case identity-effects pass 7\n7\n8\n8\n9\n9\n1\n0\n0\n
+fn show(x) { print(x); x }
+fn main() {
+    print(show(7) * 1)
+    print(1 * show(8))
+    print(show(9) / 1)
+    print(1 / (show(1) + 1))
+    5 % 1
+}
+
+// case identity-divisor-trap divzero
+fn quotient(x) { 1 / x }
+fn main() { quotient(0) }

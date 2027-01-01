@@ -1,5 +1,6 @@
 module source
 from checks import verify_rule
+from checks import verify_identities
 from checks import verify_comparisons
 from bdd import setup
 from bdd import variable
@@ -160,9 +161,11 @@ fn check(core: List[String], constants: List[String], optimizer: List[String]) -
         let failure = verify_rule(op, guards.at(i), results.at(i), rules.at(0), rules.at(1))
         if failure != "" { return Err(f"Opcode {op}. {failure}") }
     }
+    let identity_error = verify_identities(rules.at(0), rules.at(1))
+    if identity_error != "" { return Err(identity_error) }
     let failure = verify_comparisons(rules)
     if failure != "" { return Err(failure) }
-    Ok("Verified Vulcan Int addition, subtraction and six comparisons for every signed 64-bit operand pair.")
+    Ok("Verified Vulcan Int addition, subtraction, six comparisons and the shortcut guards for *, / and % over signed 64-bit operands.")
 }
 
 pub fn verify(directory: String) -> Result[String, String] {
@@ -212,7 +215,8 @@ test "Vulcan source proofs reject incorrect guards, traps and dropped effects" {
     ])
     let constants = join_text([guards, "\n", fill(evaluate_shape(), ["a+b", "a-b"])])
     let optimizer = fill(vulcan(), [
-        "r and b == 0 and (op == 43 or op == 45)", "l and a == 0 and op == 43",
+        "r and ((b == 0 and (op == 43 or op == 45)) or (b == 1 and (op == 42 or op == 47)))",
+        "l and ((a == 0 and op == 43) or (a == 1 and op == 42))",
         "a < b", "a > b", "a == b", "a != b", "a <= b", "a >= b"
     ])
     assert passes(core, constants, optimizer)
@@ -227,8 +231,15 @@ test "Vulcan source proofs reject incorrect guards, traps and dropped effects" {
     assert not passes(core, constants.split("a+b").join("call(a,b)"), optimizer)
     assert not passes(core, constants.split("op == 45").join("op == 42"), optimizer)
     assert not passes(core, concat(constants, concat("\n", guards)), optimizer)
-    assert not passes(core, constants, optimizer.split("r and b").join("b"))
-    assert not passes(core, constants, optimizer.split("r and b").join("l and b"))
+    assert not passes(core, constants, optimizer.split("r and ((").join("(("))
+    assert not passes(core, constants, optimizer.split("r and ((").join("l and (("))
+    assert passes(core, constants, optimizer.split("b == 1").join("1 == b"))
+    assert not passes(core, constants, optimizer.split("b == 1").join("b == 0"))
+    assert not passes(core, constants, optimizer.split("op == 47)").join("op == 47 or op == 37)"))
+    let drops_effects = optimizer.split("r and ((").join("((r and ")
+    assert not passes(core, constants, drops_effects)
+    assert not passes(core, constants, optimizer.split("a == 1 and op == 42").join("a == 1 and (op == 42 or op == 47)"))
+    assert not passes(core, constants, optimizer.split("a == 1").join("a >= 1"))
     assert not passes(core, constants, optimizer.split("a == 0 and op == 43").join("a == 0"))
     assert not passes(core, constants, optimizer.split("a <= b").join("a < b"))
     assert not passes(core, constants, optimizer.split("a > b").join("a-b > 0"))
