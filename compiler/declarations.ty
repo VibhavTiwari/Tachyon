@@ -26,15 +26,40 @@ fn bindname(id, t, mut) {
 // runtime groups, early exits, eight extra pairs and the read mask.
 // During resolution, +1 and +2 hold a direct tail caller and a pending
 // base case type. Both slots are replaced when the body has been checked.
+// Overloads share the source spelling but each function needs its own
+// symbol for incremental code keys. Field 50 links concrete candidates.
+fn register_alternative(root,other) {
+    let id = mem(root+8)
+    var f = root
+    while f != 0 {
+        if mem(f+44) != 0 or mem(other+44) != 0 or mem(f+48) != 0 or mem(other+48) != 0 or
+           mem(f+43) != 0 or mem(other+43) != 0 {
+            namederror(id,"needs explicit, owned input types on each overload.")
+        }
+        if mem(f+3) == mem(other+3) {
+            var same = true
+            for i in 0 until mem(f+3) {
+                if paramtype(f,i) != paramtype(other,i) or paramname(f,i) != paramname(other,i) { same = false; break }
+            }
+            if same { namederror(id,"is already defined with these inputs. Change an input type or label.") }
+        }
+        f = mem(f+50)
+    }
+    poke(other+8,module_private(id))
+    poke(other+50,mem(root+50))
+    poke(root+50,other)
+}
+
 // Tail fields 44..49 describe generic and inferred specializations.
 fn signature() {
     expect(300)
     let id = name()
-    if mem(id+3) != 0 or mem(id+4) != 0 or mem(id+5) != 0 {
+    let prior = mem(id+3)
+    if mem(id+4) != 0 or mem(id+5) != 0 {
         namederror(id, "is already defined. Give this function a different name.")
     }
     let f = newfn()
-    poke(id+3, f)
+    if prior == 0 { poke(id+3, f) }
     poke(f+8, id)
     poke(f+44,generic_formals())
     poke(147,mem(f+44))
@@ -61,6 +86,7 @@ fn signature() {
     poke(f+4, if accept(262) { readtype() } else { -1 })
     poke(f+49,mem(f+4))
     poke(147,0)
+    if prior != 0 { register_alternative(prior,f) }
     poke(f+5, mem(3))
     expect(123)
     var depth = 1

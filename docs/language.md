@@ -105,3 +105,9 @@ The [seeded evaluator](../tools/replay.ty) calculates expected values and visibl
 Each seed exercises six scalar cases and forty compound cases in both modes. A compound program permutes 18 operations. The reference model represents a list and its saved copy as four integers plus a separate running score. It checks snapshots, slices, records, tuples, maps, closure captures, move and borrow rules, named calls, integer arithmetic, error propagation and cancellation. For Boolean, option, result and three-variant enum matches it exercises every nonempty set of explicit cases, partial sets with a wildcard and the wildcard alone.
 
 A static error must precede all effects and produce the same diagnostic in check-only mode. Execution must match the expected output byte for byte, including any lines printed before the first trap. The evaluator deliberately changes a final value and reverses two observable argument effects to check its failure detector. Removing irrelevant operations leaves zero operations for the changed value and one for the reversed pair. The model covers these generated forms. It does not parse arbitrary source, model allocator state or prove compiler correctness.
+
+## Select an overload
+
+Use the same name for functions that accept different concrete, owned inputs. For example, `fn cost(x: Int, tax: Int) { x + tax }` and `fn cost(x: Int, rebate: Int) { x - rebate }` let you write `cost(8, tax: 1)` or `8.cost(rebate: 1)`. Calling `cost(8, 1)` is ambiguous.
+
+Tachyon compares the argument count, exact types and labels in their written positions. It never chooses by result type or declaration order. Give each overload explicit parameter types and the same visibility within one module. A callback without labels must match exactly one signature. No dispatch table is used at runtime.

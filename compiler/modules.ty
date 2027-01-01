@@ -83,9 +83,10 @@ fn module_private(id) {
     poke(s+2,mem(id+2))
     s
 }
-fn module_bind(m,id,target,exported) {
+fn module_bind(m,id,target,exported,declared) {
     if module_lookup(m,id) != 0 { namederror(id,"is already in scope. Use a different name or import it with 'as'.") }
-    let b = alloc(4)
+    let b = alloc(5)
+    poke(b+4,declared)
     poke(b,mem(m+5))
     poke(b+1,id)
     poke(b+2,target)
@@ -129,7 +130,7 @@ fn module_import(m,depth) -> Int {
     poke(3,at)
     let b = module_lookup(other,remote)
     if b == 0 or mem(b+3) == 0 { namederror(remote,"is not exported. Check the spelling or use 'pub fn' in the source module.") }
-    module_bind(m,alias,mem(b+2),0)
+    module_bind(m,alias,mem(b+2),0,0)
     poke(3,next)
     0
 }
@@ -199,8 +200,13 @@ fn module_visit(m,depth) -> Int {
                     if isname(id,"main") and (m != mem(132) or exported != 0) {
                         fail("Define main only in the entry file, without 'pub'.")
                     }
-                    let alias = if isname(id,"main") and mem(137) == 84 { symbol("$entry") } else { module_private(id) }
-                    module_bind(m,id,alias,exported)
+                    let prior = module_lookup(m,id)
+                    if prior == 0 {
+                        let alias = if isname(id,"main") and mem(137) == 84 { symbol("$entry") } else { module_private(id) }
+                        module_bind(m,id,alias,exported,1)
+                    } else if mem(prior+4) == 0 or mem(prior+3) != exported {
+                        namederror(id,"needs the same visibility and module for all overloads.")
+                    }
                 }
             } else if (token() == 314 or token() == 315) and m == mem(132) and exported == 0 {
                 advance()

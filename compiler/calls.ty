@@ -209,6 +209,62 @@ fn wrongarity(f, count) {
     quit(1)
 }
 
+// Overloads are exact. Result hints, implicit casts and source order
+// never decide a tie. Input labels constrain their own position only.
+fn select_overload(root,head,labels,at) {
+    let count = countargs(head)
+    var f = root
+    var choice = 0
+    while f != 0 {
+        if count == mem(f+3) {
+            var arg = head
+            for i in 0 until count {
+                if typ(arg) != paramtype(f,i) or
+                   (labels != 0 and mem(labels+i) != 0 and mem(labels+i) != parameter_label(f,i)) { break }
+                arg = mem(arg+5)
+            }
+            if arg == 0 {
+                if choice != 0 {
+                    poke(3,at)
+                    namederror(mem(root+8),"matches more than one overload. Add the input labels.")
+                }
+                choice = f
+            }
+        }
+        f = mem(f+50)
+    }
+    if choice == 0 {
+        poke(3,at)
+        namederror(mem(root+8),"has no overload with these input types and labels.")
+    }
+    choice
+}
+
+fn overloaded_call(root,receiver,at,hint) -> Int {
+    expect(40)
+    var count = if receiver == 0 {0} else {1}
+    var head = receiver
+    var tail = receiver
+    var labels = 0
+    while token() != 41 {
+        if count >= 16 { fail("Use at most sixteen inputs.") }
+        if token() == 270 and mem(mem(3)+4) == 58 {
+            if labels == 0 { labels = alloc(16) }
+            poke(labels+count,field_spelling(name()))
+            expect(58)
+        }
+        let arg = expr(1,1,-1)
+        if tail == 0 { head = arg } else { linknodes(tail,arg) }
+        tail = arg
+        count = count+1
+        if not accept(44) { break }
+    }
+    expect(41)
+    let chosen = select_overload(root,head,labels,at)
+    infer_recursive_result(chosen,hint)
+    checked_call(chosen,head)
+}
+
 // Both f(x,y) and x.f(y) pass through this argument checker.
 fn callvalue(id, receiver, hint) -> Int {
     let at = mem(3)-4
@@ -217,6 +273,8 @@ fn callvalue(id, receiver, hint) -> Int {
     let entry = binding(id)
     if entry != 0 and mem(entry+5) == 4 {
         closure_call(entry,receiver)
+    } else if f != 0 and mem(f+50) != 0 {
+        overloaded_call(f,receiver,at,hint)
     } else if f != 0 and mem(f+44) != 0 {
         generic_call(f,receiver,at,hint)
     } else if kind(t) == 31 {

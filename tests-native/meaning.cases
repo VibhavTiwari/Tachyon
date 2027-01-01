@@ -211,3 +211,46 @@ fn down(n) { if n > 0 { down(n-1) } else { (Some([1,2]), [true,
 // case recursive-conflict-with-result reject
 fn down(n) -> Int { if n > 0 { down(n-1) } else { 1.5 } }
 fn main() { down(0) }
+
+// case overload-types-labels pass 9\n7\n6\n16\n
+fn adjust(x: Int, tax: Int) { x + tax }
+fn adjust(x: Int, rebate: Int) { x - rebate }
+fn adjust(x: String) { textlen(x) }
+fn adjust(x: Int) { x * x }
+fn main() {
+    print(adjust(x: 8, tax: 1))
+    print(8.adjust(rebate: 1))
+    print(adjust("sample"))
+    [3,4].map(adjust).last()
+}
+
+// case overload-ordered-once pass 3\n4\n7\n
+fn check(x) { print(x); x }
+fn add(x: Bool, y: Bool) { x or y }
+fn add(x: Int, y: Int) { x + y }
+fn main() { check(3).add(y: check(4)) }
+
+// case overload-ambiguous-labels reject
+fn scale(cents: Int) { cents }
+fn scale(units: Int) { units * 100 }
+fn main() { scale(3) }
+
+// case overload-ambiguous-callback reject
+fn scale(cents: Int) { cents }
+fn scale(units: Int) { units * 100 }
+fn main() { [3].map(scale).first() }
+
+// case overload-duplicate-signature reject
+fn f(amount: Int) { amount }
+fn f(amount: Int) { true }
+fn main() { f(1) }
+
+// case overload-unknown-label reject
+fn f(age: Int) { age }
+fn f(year: Int) { year }
+fn main() { f(time: 3) }
+
+// case overload-mixed-borrow reject
+fn f(read x: List[Int]) { x.len() }
+fn f(x: Int) { x }
+fn main() { f(1) }
