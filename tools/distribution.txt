@@ -301,6 +301,7 @@ tests-native/gates/src/incremental.ty
 tests-native/gates/src/io.ty
 tests-native/gates/src/main.ty
 tests-native/gates/src/ownership.ty
+tests-native/gates/src/rewrites.ty
 tests-native/hooks.ty
 tests-native/host.ty
 tests-native/inference.cases
