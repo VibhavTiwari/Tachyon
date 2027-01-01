@@ -150,6 +150,49 @@ Move 5000 from Savings to Current
 
 This example prints a description. It moves no money. Input labels help distinguish two values of the same type. Each label must match the declared name at that position. The compiler rejects swapped labels. It evaluates each input once, left to right. Plain calls still work. The dot supplies the first input. Use labels on named user functions, including generics.
 
+### Choose a function by its input labels
+
+```tachyon
+fn cost(x: Int, tax: Int) { x + tax }
+fn cost(x: Int, rebate: Int) { x - rebate }
+
+fn main() {
+    print(cost(8, tax: 1))
+    8.cost(rebate: 1)
+}
+```
+
+**Output**
+
+```text
+9
+7
+```
+
+The two functions share a name. The compiler checks the number, types and labels of their inputs. Here `cost(8, 1)` is ambiguous. Add `tax:` or `rebate:` to say which operation you want. Overloads need explicit input types and the same visibility in one module.
+
+### Expand a scalar expression
+
+```tachyon
+macro fn shifted(x: Int) {
+    let base = x + 1
+    base * base
+}
+
+fn main() {
+    let base = 10
+    shifted(3) + base
+}
+```
+
+**Output**
+
+```text
+26
+```
+
+Tachyon checks this macro where you define it. At the call, it evaluates each input once and gives each local its own storage. The macro's `base` is 4. The caller's `base` stays 10. Use `Int` and `Bool` for this form. See the [limits on macro bodies](language.md#expand-a-checked-expression).
+
 ## The basics
 
 ### Start here
@@ -311,7 +354,7 @@ Age cannot be negative.
 
 The `?` takes the value from `Ok`. With `Err`, it returns the error immediately. Give the enclosing function a `Result` return type with the same error type. `return value` leaves the function at that line. A bare `return` leaves a function with no result. The compiler releases owned temporaries on both paths.
 
-If you change `next_age` to return `Result[Int, Bool]`, the compiler underlines `read_input[Int]()?`. The reader returns a `String` error, but `next_age` promises a `Bool` error. Keep the error type as `String` or use `match` to handle the error yourself.
+If you change `next_age` to return `Result[Int, Bool]`, the compiler underlines `read_input[Int]()?`. The reader returns a `String` error, but `next_age` promises a `Bool` error. Keep the error type as `String` or use `match` to handle the error yourself. When a helper passes on the result of another call unchanged, the diagnostic can follow up to eight such calls back to the declared result. It stops at a branch.
 
 Both readers accept the same prompt and input types. The recoverable reader reports `integer`, `boolean`, `overflow`, `utf8`, `read` or `eof`. A blank line is valid text. End of file is a separate result.
 
@@ -762,7 +805,7 @@ true
 
 ### Work with a list of numbers
 
-`List[Int]` means a list of whole numbers. Ordinary functions infer input types from calls. Write `x: Int` to require a whole number. A recursive call can need a return annotation, especially when its result is not an integer.
+`List[Int]` means a list of whole numbers. Ordinary functions infer input types from calls. Write `x: Int` to require a whole number. A recursive call needs a return annotation when the compiler cannot determine its result from a base case or other type information.
 
 ```tachyon
 fn total(xs: List[Int]) -> Int {
@@ -1096,6 +1139,27 @@ fn main() {
 ```text
 60
 ```
+
+### Generate one value at a time
+
+```tachyon
+fn main() {
+    var sum = 0
+    for square in generate(10, fn(i) { i * i }) {
+        if square > 4 { break }
+        sum = sum + square
+    }
+    sum
+}
+```
+
+**Output**
+
+```text
+5
+```
+
+The generator starts at index 0. It produces 0, 1, 4 and 9. The loop stops at 9 and adds only the first three values. It never builds a list. The count is checked once. A nonpositive count gives no values. An early exit releases the current item. Use a named closure to capture values from outside the loop.
 
 ### Repeat while a condition holds
 
@@ -2837,6 +2901,23 @@ true
 
 The base cases tell Tachyon both functions return `Bool`. Both expect a nonnegative input. A direct call can come first in the final `if`, too. Try `if n > 0 { even(n - 1) } else { false }` in `odd`. A simple value such as `-1.5` also gives a clue about the return type. Conflicting branches still fail. When neither function supplies a clue, specify the result with `->`.
 
+### Infer a decimal result inside an expression
+
+```tachyon
+fn amount(n) {
+    if n > 0 { 0.25 + amount(n - 1) } else { 1.5 }
+}
+fn main() { amount(2) }
+```
+
+**Output**
+
+```text
+2.0
+```
+
+The stopping value 1.5 tells the compiler the result is a decimal. When several functions return one another's results, their types must agree. If there is no usable evidence, add an explicit return type. A fixed tensor shape that conflicts with the expected one fails at compile time. A shape supplied at run time is checked when used.
+
 ### Infer fields and callback inputs
 
 ```tachyon
@@ -3439,6 +3520,8 @@ The statement asks whether swapping the two natural numbers in a product gives t
 
 Run `./bin/tachyon run examples/speech --production -- examples/speech/pairs.tsv`. Each line contains the expected words, a tab and the words the recogniser produced. One wrong word out of five gives `20.0` percent. The [example](../examples/speech/README.md) counts insertions, deletions and substitutions across all rows.
 
+To score word-level model outputs, run `./bin/tachyon run examples/speech --production -- --ctc scores.tsv`. The [input format](../examples/speech/README.md) uses one frame per row. Consecutive repeats count once. A blank separates repeated words. This command consumes scores that a model already produced.
+
 ### Verify a local release
 
 ```text
@@ -3452,6 +3535,9 @@ The first command needs an existing private signing key. The second checks the a
 The third command also runs the trusted local [proof checker](proofs.md) on selected compiler sources from the archive. For example, `false and ready()` skips `ready()`, but `ready() and false` must still call it. The [package check](releasing.md) requires a matching file list and never runs the packaged compiler. Verify the binary separately by rebuilding.
 
 ### Try the other experiments
+
+- [Compare an external accelerator](accelerators.md#compare-an-external-adapter) with the CPU result using `./bin/tachyon accelerators compare matmul /absolute/path/to/adapter`. Run only an adapter you trust. A matching result alone cannot identify which hardware ran it.
+- The [request handler](../libraries/requests/src/requests.ty) keeps a bounded history in one batch. The [desk example](../examples/desk/src/main.ty) reads a request ID and a change separated by a tab. Repeating an ID with the same change returns its original answer.
 
 - Try the [local TLS client and device monitor](files.md). The client checks the peer's name and certificate. The monitor can withhold samples that miss a deadline.
 - [Upgrade a counter](live.md) while it serves requests. Request IDs let a client retry an update safely within the documented history.
