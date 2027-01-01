@@ -190,3 +190,29 @@ fn main() {
     print(selected.value.sum())
     tensor([[source]]).at(0, 0).value.first()
 }
+
+// case ownership-tensor-cycle-direct reject
+type Node { children: Tensor[Node, 1] }
+fn main() { 42 }
+
+// case ownership-tensor-cycle-generic reject
+type Group[T] { members: Tensor[T, 2, 3] }
+type Node { children: Group[Branch] }
+enum Branch { Left(Node), Right(Node) }
+fn main() { 42 }
+
+// case ownership-tensor-cycle-nested reject
+type Node { children: Tensor[Tensor[Node, 2], 1] }
+fn main() { 42 }
+
+// case ownership-tensor-cycle-dynamic pass 0\n
+type Node { children: Tensor[Node] }
+fn main() { Node(children: tensor([])).children.len() }
+
+// case ownership-tensor-cycle-zero-axis pass 0\n
+type Node { children: Tensor[Node, 2, 0] }
+fn main() { Node(children: tensor([[], []])).children.len() }
+
+// case ownership-tensor-cycle-optional pass 1\n
+type Node { children: Tensor[Option[Node], 1] }
+fn main() { Node(children: tensor([None])).children.len() }
