@@ -22,7 +22,9 @@ Let `MAX` be the largest signed 64-bit integer. Before multiplying anything, che
 
 For a fixed count of at least two and `d <= 3037000499`, Vulcan combines the multiplier and offset by repeated squaring in at most 63 rounds. Each composition reduces both coefficients modulo `d`. Even the largest intermediate fits because `d*d <= MAX`. The seed still comes from the program.
 
-Otherwise the generated loop uses one of three rules.
+For a positive runtime count, the same bound permits binary composition at execution time. Each bit selects whether to apply the current map, then the compiler-generated code squares that map for the next bit. The loop takes at most 63 rounds even if the input count is very large. A divisor computed from invariant integer locals, a sum or a difference can use this path when runtime guards establish `2 <= d <= 3037000499` and `(d - 1) * a + b <= MAX`. A failed guard returns to the checked loop, including when the divisor expression would overflow. Zero iterations skip the division entirely.
+
+If only the constant divisor bound is available, the generated loop uses one of three rules.
 
 1. For a power of two, keep the low bits.
 2. For `d = 2^k - 1`, add the low k bits to the remaining high bits. Since `2^k` has remainder one, this preserves the remainder. Use this rule only when the high part is strictly below `d`.
