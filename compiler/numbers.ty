@@ -252,7 +252,13 @@ fn tensor_binary(id, n, item) {
         }
         native("rt_matmul", n, result, 0)
     }
-    else { native("rt_tensor_add", n, result, 0) }
+    else {
+        if mem(7) != 0 {
+            if dtype(item) == 7 { require_runtime(69) }
+            if dtype(item) == 8 { require_runtime(70) }
+        }
+        native("rt_tensor_add", n, result, 0)
+    }
 }
 
 fn tensor_operation(id, n) {

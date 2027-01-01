@@ -779,8 +779,73 @@ fn tensor_dimensions() {
     0
 }
 
+// Vectorise only a plain, contiguous pair. Keep x13 as the logical
+// cursor so the existing scalar path can finish an incomplete tile.
+fn tensor_add_lanes(width, loop: String) {
+    let wide = width == 8
+    let size = if wide { 4194304 } else { 0 }
+    r_mov(14,9)
+    r_ldr(10,6,8)
+    r_ldr(9,11,8)
+    r_mov_imm(17,32/width)
+    r_label(loop)
+    r_sub(16,7,13)
+    r_cmp(16,17)
+    r_b_cond(3,".add.tail")
+    if machine_x86() { r_bits(if wide { 1801 } else { 1800 }) }
+    else {
+        r_bits(1035993408) // ldr q0,[x10]
+        r_bits(1035994433) // ldr q1,[x10,16]
+        r_bits(1035993379) // ldr q3,[x9]
+        r_bits(1035994404) // ldr q4,[x9,16]
+        r_bits(1310970880 + size) // fadd v0,v0,v3
+        r_bits(1311036449 + size) // fadd v1,v1,v4
+    }
+    tensor_checked_vectors(wide,size)
+    r_add_imm(10,10,32)
+    r_add_imm(9,9,32)
+    r_add_imm(14,14,32)
+    r_add_imm(13,13,32/width)
+    r_cmp(13,7)
+    r_b_cond(1,loop)
+    r_b(".tensor.map.done")
+}
+
+fn tensor_add_simd(groups) {
+    let doubles = band(groups,2199023255552) != 0
+    let singles = band(groups,4398046511104) != 0
+    if (singles or doubles) and mem(11) == 112 and (machine_x86() or machine_arm()) {
+        r_cmp(11,31) // A cast has no second input.
+        r_b_cond(0,".tensor.map.next")
+        for offset in 32 to 40 step 8 {
+            r_ldr(16,6,offset)
+            r_ldr(17,11,offset)
+            r_cmp(16,31)
+            r_b_cond(1,".tensor.map.next")
+            r_cmp(17,31)
+            r_b_cond(1,".tensor.map.next")
+        }
+        if doubles {
+            r_mov_imm(16,7)
+            r_cmp(2,16)
+            r_b_cond(1,".add.other")
+            tensor_add_lanes(8,".add.f64")
+            r_label(".add.other")
+        }
+        if singles {
+            r_mov_imm(16,8)
+            r_cmp(2,16)
+            r_b_cond(1,".tensor.map.next")
+            tensor_add_lanes(4,".add.f32")
+        } else { r_b(".tensor.map.next") }
+        r_label(".add.tail")
+        r_mov(9,14)
+    }
+    0
+}
+
 // Select storage for a freshly cast tensor from the destination dtype.
-fn tensor_mapping() {
+fn tensor_mapping(groups) {
     r_label("rt_tensor_add")
     r_mov(15, 30)
     r_ldr(3, 0, 16)
@@ -838,6 +903,7 @@ fn tensor_mapping() {
     r_mov_imm(13,0)
     r_cmp(7,31)
     r_b_cond(0,".tensor.map.done")
+    tensor_add_simd(groups)
     r_label(".tensor.map.next")
     r_mov(0,6)
     r_mov(1,13)
@@ -1019,6 +1085,11 @@ fn tensor_simd_tile(width, loop: String, scalar: String) {
     r_cmp(11,31)
     r_b_cond(1,loop)
 
+    tensor_checked_vectors(wide,size)
+    tensor_advance_tile(width)
+}
+
+fn tensor_checked_vectors(wide: Bool,size) {
     // Once a product or sum is nonfinite, subsequent additions cannot
     // make it finite. Check every lane before storing. For finite x, x-x
     // is zero. Both infinities and NaNs give a NaN instead.
@@ -1032,16 +1103,19 @@ fn tensor_simd_tile(width, loop: String, scalar: String) {
     }
     r_cmp(16,31)
     r_b_cond(1,"err_numeric")
-    tensor_store_tile(width)
+    tensor_store_vectors()
 }
 
-fn tensor_store_tile(width) {
-    let lanes = 32 / width
+fn tensor_store_vectors() {
     if machine_x86() { r_bits(1797) }
     else {
         r_bits(1031799232) // str q0,[x14]
         r_bits(1031800257) // str q1,[x14,16]
     }
+}
+
+fn tensor_advance_tile(width) {
+    let lanes = 32 / width
     // The common advance step consumes the last column of this tile.
     r_sub_imm(8,8,lanes-1)
     r_sub_imm(3,3,lanes-1)
@@ -1125,7 +1199,8 @@ fn tensor_tile16() {
     r_sub_imm(11,11,1)
     r_cmp(11,31)
     r_b_cond(1,".matrix.int16")
-    tensor_store_tile(8)
+    tensor_store_vectors()
+    tensor_advance_tile(8)
 }
 
 // Runtime groups 64 to 66 select only the data types actually requested.
