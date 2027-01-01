@@ -242,6 +242,56 @@ fn cg_direct(n, reg) {
     0
 }
 
+// Plan a call-free Int expression in source order. Only two nontrivial
+// siblings need a temporary: keep the left result until the right finishes.
+// A simple operand can always be read last because the tree has no writes.
+// Bound the lookahead so even very deep inputs have linear compilation cost.
+fn cg_tree_fits(n, available, depth) -> Bool {
+    let kind = mem(n)
+    if typ(n) != 1 or available < 0 or depth == 0 { false }
+    else if kind == 1 or kind == 2 { true }
+    else if kind != 9 { false }
+    else {
+        let op = mem(n + 1)
+        let left = mem(n + 2)
+        let right = mem(n + 3)
+        let hold = if mem(left) == 9 and mem(right) == 9 { 1 } else { 0 }
+        (op == 43 or op == 45 or op == 42 or op == 47 or op == 37) and
+            cg_tree_fits(left, available, depth - 1) and cg_tree_fits(right, available - hold, depth - 1)
+    }
+}
+
+// In a whole-expression leaf, x1..x7 still hold the original arguments.
+// x0 doubles as the result register, so its input is preserved in x13.
+fn cg_tree_input(n, reg, direct: Bool) {
+    if direct and mem(n) == 2 {
+        let slot = mem(n + 1)
+        cg_move(reg, if slot == 0 { 13 } else { slot })
+    } else { cg_direct(n, reg) }
+    0
+}
+
+fn cg_tree_emit(n, temp, direct: Bool) -> Int {
+    let left = mem(n + 2)
+    let right = mem(n + 3)
+    if mem(right) != 9 {
+        if mem(left) == 9 {
+            cg_tree_emit(left, temp, direct)
+            cg_move(9, 0)
+        } else { cg_tree_input(left, 9, direct) }
+        cg_tree_input(right, 0, direct)
+    } else if mem(left) != 9 {
+        cg_tree_emit(right, temp, direct)
+        cg_tree_input(left, 9, direct)
+    } else {
+        cg_tree_emit(left, temp, direct)
+        cg_move(temp, 0)
+        cg_tree_emit(right, temp + 1, direct)
+        cg_move(9, temp)
+    }
+    cg_binary(mem(n + 1), right)
+}
+
 fn cg_operands(left, right, free) {
     if cg_simple(right) {
         if cg_simple(left) {
@@ -257,6 +307,19 @@ fn cg_operands(left, right, free) {
         // directly in x9 after the right-hand arithmetic has used x9.
         cg_expr(right,free,0)
         cg_direct(left,9)
+    } else if mem(11) == 112 and mem(right) == 9 and typ(left) == 1 and cg_wide_ops() and
+        cg_tree_fits(right, if cg_simple(left) { 2 } else { 1 }, 12) {
+        // x1 and x2 are free between calls. Never keep a live value
+        // across a call, an assignment or a short-circuiting operand.
+        if cg_simple(left) {
+            cg_tree_emit(right, 1, false)
+            cg_direct(left, 9)
+        } else {
+            cg_expr(left, free, 0)
+            cg_move(1, 0)
+            cg_tree_emit(right, 2, false)
+            cg_move(9, 1)
+        }
     } else {
         cg_expr(left, free, 0)
         cg_save(0, free)
@@ -1692,11 +1755,20 @@ fn lower(body, locals, params, self) -> Int {
     poke(105, 0)
     cg_prepare()
     // A checkpoint may call into the runtime, so save the return address.
-    var leaf = mem(157) <= 15 and mem(106) != 0 and mem(self+43) == 0 and (locals <= 5 or mem(body) == 1)
+    var leaf = mem(157) <= 15 and mem(106) != 0 and mem(self+43) == 0
     for i in 0 until params {
         if layout(paramtype(self, i)) >= 0 { leaf = false }
     }
-    if leaf and (mem(body) == 1 or cg_leaf(body, locals, 1)) {
+    let root = if mem(body) == 4 { mem(body + 1) } else { body }
+    if leaf and locals == params and params <= 8 and root != 0 and mem(root) == 9 and
+        mem(root + 5) == 0 and typ(body) == 1 and cg_wide_ops() and
+        (mem(mem(root + 2)) == 9 or mem(mem(root + 3)) == 9) and cg_tree_fits(root, 4, 12) {
+        // A single numeric result needs no frame or argument shuffle.
+        // x14..x17 are available for live intermediate values.
+        if params > 0 { cg_move(13, 0) }
+        cg_tree_emit(root, 14, true)
+        emit(3596551104)
+    } else if leaf and (mem(body) == 1 or (locals <= 5 and cg_leaf(body, locals, 1))) {
         // Literal bodies may have dead scalar slots after folding.
         poke(105, 1)
         poke(102, pos())

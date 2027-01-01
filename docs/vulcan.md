@@ -8,6 +8,12 @@ The constant evaluator and optimizer share signed 64-bit overflow rules. A faili
 
 The [implementation audit](audit.md#performance-sample) compares the new optimizer with the preceding revision, including small workloads that got slower. The worker benchmark keeps a mutable local in each helper so the optimizer still has separate functions to distribute.
 
+## Expression registers
+
+For a checked integer expression such as `(a*b + c*d) + (e*f + g*h)`, Vulcan keeps a completed product or partial sum in a register while it evaluates the next term. An input which is just a literal or a local may be read later if the intervening computation cannot change it. When both sides can trap, the left side still runs first.
+
+A function consisting of one such expression can read up to eight inputs directly from the calling convention. The compiler preserves the first argument before reusing the result register and has four temporary registers available. Inside a larger function, up to two scratch registers are available for a call-free right operand. The planner examines at most twelve levels of arithmetic. Expressions that exceed the available registers or involve other operations retain the normal evaluation path.
+
 ## Integer loops
 
 The production compiler recognises a single assignment to an existing `Int` in a range. In an ascending `until` loop, it can also keep the running value in a register when both arms of an `if` add to or subtract from the same variable. Only the chosen arm runs its checked arithmetic. The start and limit must be literals or plain integer locals, and the step must be 1 or −1. The pass skips loops that need worker accounting, execute other statements or could call user code. It runs on the Arm64 and x86-64 backends. Other loops keep the original lowering.

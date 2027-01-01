@@ -433,3 +433,34 @@ fn main() {
     }
     x
 }
+
+// case expression-registers pass 100\n19\n7\n
+fn weighted(a,b,c,d,e,f,g,h) { (a*b+c*d)+(e*f+g*h) }
+fn balance(a,b,c,d) { (a*b+c*d)-(c+b)*(c-d) }
+fn quotients(a,b,c,d) { (a%b)*(c/d)+((a/b)-(c%d)) }
+fn main() {
+    print(weighted(1,2,3,4,5,6,7,8))
+    print(balance(1,2,3,4))
+    quotients(17,5,44,10)
+}
+
+// case expression-frame-effect-order pass 3\n104\n
+fn observe(x) { print(x); x+1 }
+fn compute(a,b,c,d,e,f,g,h) {
+    let amount = observe(a)
+    amount + ((1*b+c*d)+(e*f+g*h))
+}
+fn main() { compute(3,2,3,4,5,6,7,8) }
+
+// case expression-trap-left-first divzero
+fn chain(a,b,c,d) { (a/b)+(c*d) }
+fn main() { chain(5,0,9223372036854775807,2) }
+
+// case expression-trap-left-overflow overflow
+fn chain(a,b,c,d) { (a*b)+(c/d) }
+fn main() { chain(9223372036854775807,2,5,0) }
+
+// case expression-keep-effect-before-trap divzero 41\n
+fn observe(x) { print(x); x }
+fn check(a,b,c,d) { observe(41) + (a*b + c/d) }
+fn main() { check(1,2,3,0) }
