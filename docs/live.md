@@ -63,7 +63,9 @@ A private control socket asks each node to listen on a new IPv4 loopback port. T
 
 The tests drop a reply after a primary commit, reconnect and retry the same ID. They also disconnect a follower while it stays alive, write to the primary and reconnect the follower using a fresh endpoint. Reconciliation verifies the last shared digest, applies missing events in order and checks the resulting digest. A second reconciliation must leave the log unchanged. These tests exercise a TCP disconnect on one machine. Cross-machine discovery, network partitions and consensus remain open.
 
-The rollout visits both replicas before the primary. The controller checks the active version, rollback count, peak queue depth and the 99th percentile of the latest 1,024 commit times. A failed transition, queue peak above 48 or latency above the caller's budget stops promotion. The controller asks all upgraded nodes to restore their earlier versions and reports any failed restoration. Committed messages remain in the logs.
+The rollout visits both replicas before the primary. The controller checks the active version, rollback count, peak queue depth and the 99th percentile of the latest 1,024 commit times. A failed transition, queue peak above 48 or latency above the caller's budget stops promotion. A failed switch, status lookup or replication request also stops the rollout.
+
+Before sending a switch, the controller records the previous version. This includes a node that may have switched before its reply was lost. On failure, it requests restoration in reverse order and checks the active version on each node. If one node cannot be reached, the controller continues restoring the others and reports every unconfirmed node. Reconnect and verify these nodes before another rollout. Committed messages remain in the logs. A failure of the controller itself can still interrupt recovery.
 
 ## Run the checks
 

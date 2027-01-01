@@ -226,39 +226,71 @@ fn reconcile(node: Int) -> Result[Int,String] {
     Ok(end)
 }
 
+// The controller remembers a node before attempting its switch. A lost
+// acknowledgement does not prove that the remote version stayed put.
+fn restore_one(node: Int, prior: String) -> Result[Int,String] {
+    let version = if prior == "v1" {1} else {2}
+    check(rpc(node,f"switch {version}")? == prior and info(node)?.first() == prior,"Restoration failed.")
+}
+
+fn restore_all(order: List[Int], prior: List[String]) -> Result[Int,String] {
+    var failed: List[String] = []
+    for k in 0 until prior.len() {
+        let j = prior.len()-1-k
+        let node = order.at(j)
+        if not yes(restore_one(node,prior.at(j))) { failed = failed.push(text_int(node)) }
+    }
+    if failed.len() > 0 { return Err(concat("Cannot confirm restoration of nodes ",failed.join(", "))) }
+    Ok(0)
+}
+
+fn rollout_step(order: List[Int], rollback: List[String], version: Int, budget: Int) -> Result[Int,String] {
+    let i = rollback.len()-1
+    let node = order.at(i)
+    check(rpc(node,f"switch {version}")? == name(version),"Unexpected switch acknowledgement.")?
+    if version == 3 {
+        if i == 0 {
+            check(info(0)?.first() == "v1" and info(1)?.first() == "broken" and info(2)?.first() == "v1","Mixed deployment.")?
+            rpc(0,"v1 10 2")?
+        } else { rpc(0,"v2 11 add 9")? }
+    } else if version == 2 {
+        let id = 21+i
+        rpc(0,f"v1 {id} 1")?
+    } else { rpc(0,"v1 30 1")? }
+    reconcile(1)?
+    reconcile(2)?
+    for j in 0 to i {
+        let frame = info(order.at(j))?
+        let peak = number(frame.at(3).split("=").last())?
+        let latency = number(frame.at(4).split("=").last())?
+        if frame.first() != name(version) or frame.last() != rollback.at(j) or peak > 48 or latency > budget {
+            if version == 3 { check(peak == 1 and frame.last() == "rollbacks=1","Health report.")? }
+            return Ok(i+1)
+        }
+    }
+    Ok(0)
+}
+
 fn rollout(version: Int, budget: Int) -> Result[Int,String] {
     let order = [1,2,0]
     var prior: List[String] = []
     var rollback: List[String] = []
-    for i in 0 until 3 {
-        let node = order.at(i)
-        let old = info(node)?
+    for node in order {
+        let old = match info(node) {
+            Ok(frame) => frame
+            Err(e) => { restore_all(order,prior)?; return Err(e) }
+        }
+        if old.first() != "v1" and old.first() != "v2" {
+            restore_all(order,prior)?
+            return Err("Cannot restore an unknown worker version.")
+        }
         prior = prior.push(old.first())
         rollback = rollback.push(old.last())
-        rpc(node,f"switch {version}")?
-        if version == 3 {
-            if i == 0 {
-                check(info(0)?.first() == "v1" and info(1)?.first() == "broken" and info(2)?.first() == "v1","Mixed deployment.")?
-                rpc(0,"v1 10 2")?
-            } else { rpc(0,"v2 11 add 9")? }
-        } else if version == 2 {
-            let id = 21+i
-            rpc(0,f"v1 {id} 1")?
-        } else { rpc(0,"v1 30 1")? }
-        reconcile(1)?
-        reconcile(2)?
-        for j in 0 to i {
-            let frame = info(order.at(j))?
-            let peak = number(frame.at(3).split("=").last())?
-            let latency = number(frame.at(4).split("=").last())?
-            if frame.first() != name(version) or frame.last() != rollback.at(j) or peak > 48 or latency > budget {
-                if version == 3 { check(peak == 1 and frame.last() == "rollbacks=1","Health report.")? }
-                for k in 0 to i {
-                    let restore = if prior.at(i-k) == "v1" {1} else {2}
-                    check(rpc(order.at(i-k),f"switch {restore}")? == name(restore),"Restoration failed.")?
-                }
-                return Ok(i+1)
+        match rollout_step(order,rollback,version,budget) {
+            Ok(stop) => {
+                if stop > 0 { restore_all(order,prior)?; return Ok(stop) }
             }
+            Err(e) => { restore_all(order,prior)?; return Err(e) }
         }
     }
     Ok(0)
@@ -291,6 +323,21 @@ fn replicas(w: String) -> Result[Int,String] {
     check(rpc(0,"v1 11 9")? == "22","Rollback duplicate.")?
     check(rollout(2,5000000)? == 0 and info(0)?.first() == "v2" and info(0)?.at(1) == "7","Healthy rollout.")?
     check(rollout(1,0)? == 1 and info(1)?.first() == "v2" and info(1)?.at(1) == "8","Latency rollback.")?
+    // The switch on node 1 succeeds. Replication to node 2 then fails.
+    let before = info(0)?.at(2)
+    detach(2)?
+    check(not yes(rollout(1,5000000)) and info(1)?.first() == "v2","Disconnected rollout left a mixed cluster.")?
+    // A missing acknowledgement from one node must not strand the rest.
+    check(rpc(1,"switch 1")? == "v1","Cannot exercise partial restoration.")?
+    match restore_all([1,2,0],["v2","v2"]) {
+        Ok(_) => { return Err("Rollback claimed an unavailable node.") }
+        Err(e) => { check(e == "Cannot confirm restoration of nodes 2","Wrong unresolved node.")? }
+    }
+    discover(w,2,false)?
+    for n in 0 until 3 {
+        let after = info(n)?
+        check(after.first() == "v2" and after.at(2) == before,"Rollback changed committed history.")?
+    }
     for n in 0 until 3 { disconnect_node(n)? }
     Ok(0)
 }
