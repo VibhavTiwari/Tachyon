@@ -44,6 +44,7 @@ fn main() {
 - A `read` grant permits that exact literal in `open_file` or `path_kind`. Reading an already open file requires read permission. A `write` grant permits that literal in the file writers or `make_directory`.
 - The compiler accepts up to 256 grants across all modules. It rejects duplicate grants, variable paths, absolute paths, empty components, wildcards, control characters and dot components. Paths are relative to the working directory at execution. Filesystem case folding, hard links, mount points and symbolic links can still refer to other data. Keep the working directory and its contents under trusted control.
 - `args` grants argument access. `clock` grants elapsed-time readings. `workers` grants worker slots, shared words and process identification. A checked declaration cannot grant execution of an external program or changing the working directory.
+- `accelerator` grants the calling module access to [Metal matrix products](accelerators.md#metal-matrix-products). This operation requires an explicit grant even in legacy source. Standard-stream-only builds reject it. The compiler selects fixed system imports. Application code cannot specify a library or selector through this operation.
 - Only the entry file can grant permissions. The older spelling `permissions { ... }` shares every grant with every imported module.
 - A file grant never implies user authorisation. The [invoice example](queries.md) checks the caller's grant on each lookup and keeps private fields out of results.
 

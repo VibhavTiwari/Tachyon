@@ -1,13 +1,13 @@
-# CPU reference for accelerators
+# Accelerators
 
-The [request reader](../experimental/accelerators/request.ty) and [CPU implementation](../experimental/accelerators/cpu.ty) are compiled Tachyon. There is no bundled GPU provider. The old experimental WebGPU driver is no longer shipped. Device execution is blocked until a native implementation can validate device identity, upload data, dispatch a kernel and check the results on real hardware.
+Use the [CPU implementation](../experimental/accelerators/cpu.ty) for portable checks. On Apple Silicon, an experimental [Metal adapter](../experimental/accelerators/metal.ty) accepts the same validated matrix requests. Both use the [request reader](../experimental/accelerators/request.ty).
 
 ```sh
 ./bin/tachyon accelerators test
 ./bin/tachyon accelerators run cpu check
 ```
 
-The tests cover both binary modes, malformed requests, error limits and CPU fallback. The `--metal` and `--nvidia` acceptance commands currently exit with an error. A device acceptance check never permits fallback.
+The tests cover both binary modes, malformed requests, error limits and CPU fallback. Device checks never permit fallback. The NVIDIA backend is unavailable.
 
 ## Matrix input
 
@@ -29,16 +29,32 @@ printf '%s\n' '{"rows":3,"inner":2,"cols":2,"a":[1,2,3,4,5,6],"b":[1,2,3,4]}' |
 
 This returns `"workers":2` and `"values":[7,10,15,22,23,34]`. Each worker runs the same Float32 multiplication on its own rows and checks that the shared buffer preserves each result. The parent waits for every worker to finish successfully and mark its block complete before printing any values. Row order stays fixed regardless of completion order. A failed launch or incomplete block fails the request.
 
+### Metal matrix products
+
+On a Mac with Apple Silicon, run the device test before using this experimental backend.
+
+```sh
+./bin/tachyon accelerators test --metal
+printf '%s\n' '{"rows":1,"inner":2,"cols":1,"a":[1,2],"b":[0.5,-0.5]}' |
+    ./bin/tachyon accelerators run metal matmul
+```
+
+The test requires exact results on a rectangular product and a signed fractional product in both modes. The example should return a single value of −0.5. The JSON adapter retains the 64-cell limit per dimension. The [tensor operation](syntax.md#request-a-metal-matrix-product) permits dimensions up to 4,096.
+
+Only programs that call `metal_matmul` need the added Apple frameworks. The runtime copies inputs into shared Metal buffers, submits a Metal Performance Shaders product and waits for completion. It checks every output for non-finite values before returning the new tensor. It does not promise identical rounding to CPU arithmetic. Keep local worker calls in a separate executable. Allow for device setup and copies when timing small products.
+
+Cross-compilation checks the executable layout. A real device run is still required to validate the Apple frameworks and measure GPU performance.
+
 ### Device fallback
 
-All operations currently run on the CPU. The following command permits that fallback. The output includes the requested and actual backend and a reason. Device requests reject `--workers`.
+For a backend or operation unavailable on this platform, the following command permits a CPU fallback. The output includes the requested and actual backend and a reason. Device requests reject `--workers`.
 
 ```sh
 printf '%s\n' '{"rows":2,"inner":2,"a":[1,2,3,4]}' |
     ./bin/tachyon accelerators run nvidia transpose --allow-cpu
 ```
 
-Without the flag the same request fails. The target absolute error limit for a future backend is `0.00001 + 0.00001 × abs(reference)` per output cell. A device error after dispatch must stop the operation.
+Without the flag the same request fails. The external comparison uses an absolute error limit of `0.00001 + 0.00001 × abs(reference)` per output cell. A device error after dispatch must stop the operation.
 
 ## Compare an external adapter
 
