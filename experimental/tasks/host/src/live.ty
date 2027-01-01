@@ -45,6 +45,12 @@ pub fn images(w: String, mode: String, tests: Bool) -> Result[Int,String] {
 fn encode(v: Int, n: Int) -> Int { if v == 1 {n} else {2*n+1} }
 fn call(s: Int, value: Int, delta: Int) -> Result[Int,String] { number(ask(s,f"{value}\n{delta}")?) }
 
+fn probe(s: Int, version: Int) -> Result[Int,String] {
+    let expected = if version == 1 {710001} else {710002}
+    check(call(s,-9000000000,0)? == expected,"Wrong module interface.")?
+    check(call(s,encode(version,3),4)? == encode(version,7),"Invalid transition.")
+}
+
 pub fn install() -> Result[String,String] {
     let candidate = mem(6012)
     let s = 45-mem(6011)
@@ -79,9 +85,10 @@ pub fn stage(w: String, version: Int, image: String, hash: String) -> Result[Str
     if image_digest(path)? != hash { return Err("Unapproved module digest.") }
     run(["/bin/chmod","700",path])?
     check(lane_spawn(s,[path]) > 0,"Cannot start worker.")?
-    let expected = if version == 1 {710001} else {710002}
-    if call(s,-9000000000,0)? != expected { stop(s); return Err("Wrong module interface.") }
-    if call(s,encode(version,3),4)? != encode(version,7) { stop(s); return Err("Invalid transition.") }
+    match probe(s,version) {
+        Ok(_) => { 0 }
+        Err(e) => { stop(s); return Err(e) }
+    }
     poke(6012,version)
     if mem(6016) != 0 { return Ok("staged") }
     install()
@@ -139,34 +146,53 @@ pub fn submit(text: String) -> Result[Int,String] {
 }
 
 pub fn begin() -> Result[Int,String] {
+    if uncertain() { return Err("Restart after an uncertain write.") }
     if mem(6016) != 0 or mem(6021) == 0 { return Err("No ready message.") }
     let delta = mem(queue(0)+1)
     let value = mem(6014)
-    put(mem(6011),f"{value}\n{delta}\n")?
-    poke(6016,1)
+    // The worker has no durable side effects. Let finish_live handle a
+    // failed send (2) and a lost reply to a successful send (1) alike.
+    match put(mem(6011),f"{value}\n{delta}\n") {
+        Ok(_) => { poke(6016,1) }
+        Err(_) => { poke(6016,2) }
+    }
     Ok(mem(6010))
 }
 
+// Retry this pure transition once, before the first attempt to commit.
+// Neither a dead process nor a rejected migration can advance the queue.
+fn retry_transition(w: String, delta: Int) -> Result[Int,String] {
+    let old = mem(6013)
+    let version = if old == 0 {mem(6010)} else {old}
+    stop(mem(6011))
+    poke(6012,0)
+    upgrade(w,version)?
+    poke(6013,0)
+    if old != 0 { poke(6015,mem(6015)+1) }
+    let s = mem(6011)
+    match call(s,mem(6014),delta) {
+        Ok(n) => { if n == encode(version,state()+delta) { return Ok(0) } }
+        Err(_) => { 0 }
+    }
+    stop(s)
+    Err("The replacement worker failed. The request is still queued.")
+}
+
 pub fn finish_live(w: String, dir: String) -> Result[Int,String] {
-    if mem(6016) == 0 { return Err("No message in progress.") }
+    let sent = mem(6016)
+    if sent == 0 { return Err("No message in progress.") }
     poke(6016,0)
     let q = queue(0)
     let delta = mem(q+1)
     let expected = encode(mem(6010),state()+delta)
     var valid = false
-    match line(mem(6011),32,2000) {
-        Ok(data) => { valid = data == text_int(expected) }
-        Err(_) => { valid = false }
+    if sent == 1 {
+        match line(mem(6011),32,2000) {
+            Ok(data) => { valid = data == text_int(expected) }
+            Err(_) => { valid = false }
+        }
     }
-    if not valid {
-        let old = mem(6013)
-        if old == 0 { return Err("Transition failed.") }
-        poke(6012,0)
-        poke(6015,mem(6015)+1)
-        upgrade(w,old)?
-        poke(6013,0)
-        check(call(mem(6011),mem(6014),delta)? == encode(old,state()+delta),"Rollback failed.")?
-    }
+    if not valid { retry_transition(w,delta)? }
     let answer = commit(dir,mem(q),delta,false)?
     poke(6014,encode(mem(6010),answer))
     poke(6020,(mem(6020)+1)%64)
