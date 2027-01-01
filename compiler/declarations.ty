@@ -21,20 +21,46 @@ fn bindname(id, t, mut) {
     slot
 }
 
+// Overloads share the source spelling but each function needs its own
+// symbol for incremental code keys. Field 50 links concrete candidates.
+fn register_alternative(root,other) {
+    let id = mem(root+8)
+    if mem(root+51) != 0 or mem(other+51) != 0 { namederror(id,"cannot overload a macro.") }
+    var f = root
+    while f != 0 {
+        if mem(f+44) != 0 or mem(other+44) != 0 or mem(f+48) != 0 or mem(other+48) != 0 or
+           mem(f+43) != 0 or mem(other+43) != 0 {
+            namederror(id,"is already in scope. Give each overload explicit, owned input types.")
+        }
+        if mem(f+3) == mem(other+3) {
+            var same = true
+            for i in 0 until mem(f+3) {
+                if paramtype(f,i) != paramtype(other,i) or paramname(f,i) != paramname(other,i) { same = false; break }
+            }
+            if same { namederror(id,"is already defined with these inputs. Change an input type or label.") }
+        }
+        f = mem(f+50)
+    }
+    poke(other+8,module_private(id))
+    poke(other+50,mem(root+50))
+    poke(root+50,other)
+}
+
 // Function descriptor: code position, body, frame size, arity, result,
 // first token, resolution state, next, name, eight (name, type) pairs,
 // runtime groups, early exits, eight extra pairs and the read mask.
 // While a direct tail call is being resolved, +0 and +1 temporarily link
 // the caller to the callee and back. +2 holds conditional type evidence.
 // Tail fields 44..49 describe generic and inferred specializations.
-fn signature() {
+fn signature(expand: Bool) {
     expect(300)
     let id = name()
-    if mem(id+3) != 0 or mem(id+4) != 0 or mem(id+5) != 0 {
+    let prior = mem(id+3)
+    if mem(id+4) != 0 or mem(id+5) != 0 {
         namederror(id, "is already defined. Give this function a different name.")
     }
     let f = newfn()
-    poke(id+3, f)
+    if prior == 0 { poke(id+3, f) }
     poke(f+8, id)
     poke(f+44,generic_formals())
     poke(147,mem(f+44))
@@ -61,6 +87,16 @@ fn signature() {
     poke(f+4, if accept(262) { readtype() } else { -1 })
     poke(f+49,mem(f+4))
     poke(147,0)
+    if expand {
+        if mem(f+43) != 0 or mem(f+44) != 0 or mem(f+48) != 0 or isname(id,"main") or isname(id,"$entry") {
+            namederror(id,"needs a unique macro name and explicit Int or Bool inputs.")
+        }
+        for i in 0 until n {
+            if paramtype(f,i) > 2 { fail("A macro input must be an Int or Bool.") }
+        }
+        poke(f+51,1)
+    }
+    if prior != 0 { register_alternative(prior,f) }
     poke(f+5, mem(3))
     expect(123)
     var depth = 1
@@ -117,14 +153,20 @@ fn project_parameter_label(f,index) {
 
 fn declarations() {
     predeclare()
+    var macros = 0
     var last = 0
     while token() != 0 {
         if token() == 314 or token() == 315 {
             datatype()
         } else {
+            let expand = word("macro")
+            if expand { advance() }
             if token() != 300 { fail("Start a function with 'fn', like 'fn main() { 42 }'.") }
-            let f = signature()
-            if mem(f+44) == 0 {
+            let f = signature(expand)
+            if expand {
+                poke(f+7,macros)
+                macros = f
+            } else if mem(f+44) == 0 {
                 if last == 0 { poke(8, f) } else { poke(last+7, f) }
                 last = f
             } else {
@@ -135,6 +177,11 @@ fn declarations() {
     }
     generic_records()
     ownership_cycles()
+    // Check even unused macros. They never join the output function list.
+    while macros != 0 {
+        resolve(macros)
+        macros = mem(macros+7)
+    }
     if mem(17) == 0 { fail("There's no main function. Add 'fn main() { 42 }' to get started.") }
     0
 }
@@ -182,6 +229,11 @@ fn resolve(f) -> Int {
         if mem(f+4) != -1 and answer != mem(f+4) {
             poke(3, mem(body+7))
             need(answer, mem(f+4))
+        }
+        if mem(f+51) != 0 {
+            poke(3,mem(f+5))
+            if answer != 1 and answer != 2 { fail("A macro must return an Int or Bool.") }
+            macro_tree(body,0,alloc(1),0)
         }
         if answer > 14 and isname(mem(f+8), "$entry") {
             poke(3, mem(body+7))

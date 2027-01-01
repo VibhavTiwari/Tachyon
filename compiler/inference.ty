@@ -245,7 +245,9 @@ fn recursive_arm_context(start) {
     if mem(p) == 123 and mem(p+4) == 270 {
         let base = mem(mem(p+5)+3)
         let f = mem(7)
-        if base != 0 and mem(base+5) == mem(f+5) {
+        // A shared spelling does not establish a recursive call. Wait
+        // for argument types and labels before using a sibling's result.
+        if base != 0 and mem(base+50) == 0 and mem(base+5) == mem(f+5) {
             t = recursive_base_case(p,true)
             // A direct tail call with a known numeric base is stronger
             // evidence than a surrounding numeric cast.

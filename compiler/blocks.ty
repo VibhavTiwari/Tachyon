@@ -98,9 +98,45 @@ fn blk_loopbody() {
     body
 }
 
+// A finite generator needs one counter and one owned item per iteration.
+// Put the item inside the ordinary loop block so break, continue, return
+// and cancellation run the same cleanup as a source-level let.
+fn blk_generate(id) {
+    advance()
+    expect(40)
+    let bound = expr(1,1,1)
+    need(typ(bound),1)
+    expect(44)
+    let inline = token() == 300
+    let callback = callback_element(1,0)
+    if inline and mem(callback+1) != 0 {
+        fail("Bind the generator to a name with 'let' to save its captures before the loop.")
+    }
+    let index = freshslot()
+    let args = linknodes(local(index,1),mem(callback+1))
+    let value = checked_call(mem(callback),args)
+    let env = mem(4)
+    let step = store(bindname(id,typ(value),0),value)
+    // The generated let is the first statement inside the loop. Its
+    // owner can move there, but cannot move from a nested scope.
+    poke(mem(4)+7,mem(150)+1)
+    let body = blk_loopbody()
+    poke(body+1,linknodes(step,mem(body+1)))
+    poke(4,env)
+    let loop = ir(18,index,num(0),bound,num(1),0)
+    poke(loop+7,body)
+    loop
+}
+
 fn blk_for() {
     let id = name()
     if not accept(307) { fail("Put 'in' after the loop variable, like 'for i in 1 to 5'.") }
+    if word("generate") and mem(mem(3)+4) == 40 and binding(value()) == 0 and ownership_builtin(value()) {
+        blk_generate(id)
+    } else { blk_collection(id) }
+}
+
+fn blk_collection(id) {
     let first = expr(1, 0, -1)
     let env = mem(4)
     var loop = 0

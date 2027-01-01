@@ -109,3 +109,21 @@ The [seeded evaluator](../tools/replay.ty) calculates expected values and visibl
 Each seed exercises six scalar cases and forty compound cases in both modes. A compound program permutes 18 operations. The reference model represents a list and its saved copy as four integers plus a separate running score. It checks snapshots, slices, records, tuples, maps, closure captures, move and borrow rules, named calls, integer arithmetic, error propagation and cancellation. For Boolean, option, result and three-variant enum matches it exercises every nonempty set of explicit cases, partial sets with a wildcard and the wildcard alone.
 
 A static error must precede all effects and produce the same diagnostic in check-only mode. Execution must match the expected output byte for byte, including any lines printed before the first trap. The evaluator deliberately changes a final value and reverses two observable argument effects to check its failure detector. Removing irrelevant operations leaves zero operations for the changed value and one for the reversed pair. The model covers these generated forms. It does not parse arbitrary source, model allocator state or prove compiler correctness.
+
+## Select an overload
+
+Use the same name for functions that accept different concrete, owned inputs. For example, `fn cost(x: Int, tax: Int) { x + tax }` and `fn cost(x: Int, rebate: Int) { x - rebate }` let you write `cost(8, tax: 1)` or `8.cost(rebate: 1)`. Calling `cost(8, 1)` is ambiguous.
+
+Tachyon compares the argument count, exact types and labels in their written positions. It never chooses by result type or declaration order. Give each overload explicit parameter types and the same visibility within one module. A callback without labels must match exactly one signature. No dispatch table is used at runtime.
+
+## Generate one item at a time
+
+In `for square in generate(5, fn(i) { i * i }) { print(square) }`, the compiler runs the callback once per index from 0 through 4. Zero or negative counts produce nothing. The bound is evaluated once. A loop exit stops the generator immediately. Each iteration releases its item when done, including on `continue`, `break`, `return` or cooperative `cancel()`.
+
+Use a named function or bind a closure with `let` before the loop to snapshot captured values. An inline closure can use its index directly. This form creates a bounded loop. It does not materialise a collection or suspend an arbitrary function.
+
+## Expand a checked expression
+
+Declare `macro fn shifted(x: Int) { let base = x + 1; base * base }`. Calling `shifted(3)` yields 16. The compiler checks the body in its defining module and expands the checked expression at each call. It stores arguments once, in order. Local slots are fresh even if the caller has variables named `base` and `x`.
+
+Macros accept explicit `Int` or `Bool` inputs. Use constants, immutable bindings, operators, conditionals and other scalar macros. An expansion is limited to 512 nodes and depth 64. Recursive macros, mutable locals, callbacks and side effects inside the definition fail at compile time. Use an ordinary function for larger calculations.
