@@ -177,3 +177,19 @@ fn main() {
     for i in 0 until 3 { n = (n * 2 - 1) % 127 }
     n
 }
+
+// case compose-static-count pass 1540355528\n-1540355528\n2999999998\n
+fn jump(seed) {
+    var n = seed
+    for i in 0 until 64 { n = (n * 8121 + 28411) % 2147483647 }
+    n
+}
+fn main() {
+    print(jump(1024))
+    var n = -1024
+    for i in 0 until 64 { n = (n * 8121 - 28411) % 2147483647 }
+    print(n)
+    n = 2
+    for i in 0 until 5 { n = (n + 3000000000) % 3000000001 }
+    n
+}
