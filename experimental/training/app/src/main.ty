@@ -28,8 +28,9 @@ fn task(w: List[Float64], rank: Int, workers: Int) {
     for id in rank until 6 step workers {
         let a = id / 2
         let b = (a + 1 + id % 2) % 3
+        let example = gradients(w, a, b)
         for k in 0 until 12 {
-            g = g.update(k, g.at(k) + gradient(w, a, b, k))
+            g = g.update(k, g.at(k) + example.at(k))
         }
         n = n + 1
     }

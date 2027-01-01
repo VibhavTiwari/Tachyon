@@ -26,7 +26,15 @@ Given two token IDs from 0 to 2, predict the first ID minus one. Train on the si
 
 The [transformer](../experimental/training/network/src/attention.ty) uses 12 trainable parameters. Three token embeddings and two position embeddings feed a single attention head with scalar query, key and value projections. Only the last position needs a prediction. It attends to itself and its predecessor. The attention output and a one-unit ReLU feed-forward layer both have residual connections. A scalar readout produces the prediction. There is no normalisation or dropout.
 
-For the two logits, the probability of the first token is the sigmoid of their difference. The implementation approximates the exponential by 16 repeated squarings and saturates above 20 or below −20. The supported model uses weights within ±8. [Learning](../experimental/training/learn/src/learn.ty) uses centred finite differences with step 0.00001 for all parameters, including the embeddings. This costs 24 forward passes per example. A full-batch gradient step uses learning rate 0.05. The method is practical for this small reference model.
+For the two logits, the probability of the first token is the sigmoid of their difference. The implementation approximates the exponential by 16 repeated squarings and saturates above 20 or below −20. The supported model uses weights within ±8. A full-batch gradient step uses learning rate 0.05.
+
+### How the worker computes gradients
+
+[Learning](../experimental/training/learn/src/learn.ty) uses `gradients(w, a, b)` to compute all 12 derivatives in one forward pass and one reverse pass. Training keeps intermediate scalars locally. The standalone scorer stays unchanged. Both paths use the same `attend` function.
+
+For a logit difference `d` and attention weight `p`, the slope inside the interval is `p * (1 - p) / (1 - d / 65536)`. The divisor accounts for repeated squaring. Outside the interval the slope is zero. The ReLU slope is zero at and below zero. Shared token embeddings receive both contributions before truncation to millionths. Each derivative must be within ±1.5 trillion so all six contributions fit in a signed 64-bit sum.
+
+The original `gradient(w, a, b, k)` remains available as a numerical reference. Checking every component by centred differences takes 24 forward passes with step 0.00001. Tests compare six weight sets, nine token pairs and twelve components. Each of the 648 comparisons must agree within one millionth. Separate tests check the slope convention at zero and in both saturated regions.
 
 ## Reproduce a failure and recovery
 
@@ -68,7 +76,11 @@ This single-request-at-a-time service binds to loopback. It offers no user authe
 
 ## Measurements and limits
 
-Run `./bin/tachyon training test` for development and production. Both modes trained from validation error 0.49220955 to 0.02698737 after 20 steps. Resuming at step 12 and killing a worker at step 14 produced the same final checkpoint as uninterrupted training in that mode. All nine predictions and validation loss were identical across both modes and worker counts. The test also rejects a damaged checkpoint, out-of-range weights with a valid digest, symlinks, mismatched worker binaries and concurrent writers, builds with the registry offline and probes a live endpoint with valid, inaccurate and over-budget versions. The probe also requests a discarded model and malformed token IDs. It verifies complete HTTP responses over the loopback connection.
+Run `./bin/tachyon training test` for development and production. Both modes trained from validation error 0.49220955 to 0.02698759 after 20 steps. The numerical reference reached 0.02698737. One final embedding differed by one millionth. The worker digest has changed, so start a fresh checkpoint directory when upgrading.
+
+Resuming at step 12 and killing a worker at step 14 produced the same final checkpoint as uninterrupted training in that mode. All nine predictions and validation loss were identical across both modes and worker counts. The test also rejects a damaged checkpoint, out-of-range weights with a valid digest, symlinks, mismatched worker binaries and concurrent writers, builds with the registry offline and probes a live endpoint with valid, inaccurate and over-budget versions. The probe also requests a discarded model and malformed token IDs. It verifies complete HTTP responses over the loopback connection.
+
+On shared x86-64 Linux, seven paired production runs timed only the derivatives and a checksum over all 12 components. Each run used the starting weights and repeated the six training pairs 1,000 times. After ten warm-up batches per method, the order alternated. The median was 13.212 ms for reverse mode and 70.650 ms for centred differences. These times exclude worker startup, communication, reduction and checkpoint writes.
 
 Before the Tachyon coordinator replaced the original launcher, nine paired 20-step production runs on shared Linux x86-64 alternated the order of one and two workers. Each run used a new directory. The native checker stays alive for the training run and closes before the final report. Timings include worker launches, gradient collection, reduction and checkpoint writes. They exclude checker compilation, initial setup and the final report.
 
