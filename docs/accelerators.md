@@ -18,7 +18,20 @@ printf '%s\n' '{"rows":2,"inner":3,"cols":2,"a":[1,2,3,4,5,6],"b":[1,2,3,4,5,6]}
 
 The result contains `"shape":[2,2]` and `"values":[22,28,49,64]`. Flat arrays use row-major order. The matrices have dimensions `rows × inner` and `inner × cols`. For `relu` or `transpose`, supply only `rows`, `inner` and `a`. All dimensions must be integers from 1 through 64. Cells must be finite numbers between −1,000 and 1,000 with at most three decimal places. Requests are limited to 128 KiB.
 
-All operations currently run on the CPU. The following command permits that fallback. The output includes the requested and actual backend and a reason.
+### Parallel CPU multiplication
+
+Use `--workers N` with `run cpu matmul` to divide the output rows across local processes. Choose 1 to 8 workers and at most one per row. The default of one runs in the original process. For small inputs, starting workers can cost more than the multiplication.
+
+```sh
+printf '%s\n' '{"rows":3,"inner":2,"cols":2,"a":[1,2,3,4,5,6],"b":[1,2,3,4]}' |
+    ./bin/tachyon accelerators run cpu matmul --workers 2
+```
+
+This returns `"workers":2` and `"values":[7,10,15,22,23,34]`. Each worker runs the same Float32 multiplication on its own rows and checks that the shared buffer preserves each result. The parent waits for every worker to finish successfully and mark its block complete before printing any values. Row order stays fixed regardless of completion order. A failed launch or incomplete block fails the request.
+
+### Device fallback
+
+All operations currently run on the CPU. The following command permits that fallback. The output includes the requested and actual backend and a reason. Device requests reject `--workers`.
 
 ```sh
 printf '%s\n' '{"rows":2,"inner":2,"a":[1,2,3,4]}' |

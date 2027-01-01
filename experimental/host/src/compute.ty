@@ -17,6 +17,7 @@ from io import test_host
 from io import reject
 from io import project
 from io import points
+from io import repeat_text
 
 fn reference(w: String) -> Result[Int,String] {
     let p = f"{w}/reference"
@@ -26,20 +27,23 @@ fn reference(w: String) -> Result[Int,String] {
     ok([tool(),concat(base("accelerators"),"/request.ty"),"--production","-o",f"{w}/request"])
 }
 
-fn matrix(w: String, op: String, input_file: String) -> Result[String,String] {
+fn matrix(w: String, op: String, input_file: String, workers: Int) -> Result[String,String] {
     let wire = f"{w}/wire"
     let out = f"{w}/numbers"
     match call([f"{w}/request",op],input_file,wire) {
         Ok(_) => 0
         Err(_) => { return Err("Check the matrix fields, dimensions and decimal cells.") }
     }
-    call([f"{w}/cpu"],wire,out)?
     let fields = lines(wire)?
     var rows = limit(fields.at(1),64)?
+    expect(workers <= rows, "Choose at most one worker per output row.")?
     let inner = limit(fields.at(2),64)?
     var cols = inner
     if op == "matmul" { cols = limit(fields.at(3+rows*inner),64)? }
     if op == "transpose" { cols = rows; rows = inner }
+    let cpu = f"{w}/cpu"
+    if workers > 1 { call([cpu,f"{workers}"],wire,out)? }
+    else { call([cpu],wire,out)? }
     let numbers = lines(out)?
     expect(numbers.len() == rows*cols,"Incomplete matrix output.")?
     var values: List[String] = []
@@ -49,7 +53,8 @@ fn matrix(w: String, op: String, input_file: String) -> Result[String,String] {
             values = values.push(text_slice(n,0,end-2))
         } else { values = values.push(n) }
     }
-    Ok(f"\"shape\":[{rows},{cols}],\"values\":[{values.join(",")}]")
+    let detail = if workers > 1 { f"\"workers\":{workers}," } else { "" }
+    Ok(f"{detail}\"shape\":[{rows},{cols}],\"values\":[{values.join(",")}]")
 }
 
 fn publish(op: String, target: String, result: String) {
@@ -58,7 +63,7 @@ fn publish(op: String, target: String, result: String) {
     0
 }
 
-fn compute(w: String, target: String, op: String, fallback: Bool) -> Result[Int,String] {
+fn compute(w: String, target: String, op: String, fallback: Bool, workers: Int) -> Result[Int,String] {
     if fallback and op == "check" { return Err("Acceptance checks forbid fallback.") }
     if target != "cpu" {
         if target != "metal" and target != "nvidia" { return Err("Choose cpu, metal or nvidia.") }
@@ -69,16 +74,16 @@ fn compute(w: String, target: String, op: String, fallback: Bool) -> Result[Int,
     if op == "check" {
         let path = f"{w}/check"
         write_scratch(path,"{\"rows\":2,\"inner\":3,\"cols\":2,\"a\":[1,2,3,4,5,6],\"b\":[1,2,3,4,5,6]}\n")?
-        publish("matmul",target,matrix(w,"matmul",path)?)
+        publish("matmul",target,matrix(w,"matmul",path,1)?)
         write_scratch(path,"{\"rows\":1,\"inner\":5,\"a\":[-2,0,0.25,1,2]}\n")?
-        publish("relu",target,matrix(w,"relu",path)?)
+        publish("relu",target,matrix(w,"relu",path,1)?)
     }
     if op == "check" or op == "train" {
         let report = exec_input(w,[f"{w}/cpu"],concat("report\n",points()?))?
         publish("train",target,report.split("\n").join(""))
     } else {
         if op != "matmul" and op != "relu" and op != "transpose" { return Err("Choose check, train, matmul, relu or transpose.") }
-        publish(op,target,matrix(w,op,"")?)
+        publish(op,target,matrix(w,op,"",workers)?)
     }
     Ok(0)
 }
@@ -89,6 +94,7 @@ fn accelerator_test(w: String) -> Result[Int,String] {
     let input_file = f"{w}/input"
     for mode in ["dev","production"] {
         let cpu = f"{w}/cpu"
+        ok([tool(),"test",f"{w}/reference",f"--{mode}"])?
         ok([tool(),f"{w}/reference",f"--{mode}","-o",cpu])?
         let trained = exec_input(w,[cpu],concat("train\n1048576\n",data))?
         let rows = trained.split("\n")
@@ -98,6 +104,15 @@ fn accelerator_test(w: String) -> Result[Int,String] {
         let retry = exec_input(w,[cpu],concat("train\n4096\n",data))?
         equal(rows.slice(0,60).join("\n"),retry.split("\n").slice(0,60).join("\n"))?
         equal(exec_input(w,[cpu],"matmul\n2\n2\n1000\n2000\n3000\n4000\n1\n500\n-500\n")?,"-0.5\n-0.5\n")?
+        let uneven = "matmul\n3\n2\n1\n0\n-3000\n4000\n1000000\n1000000\n2\n1000\n-1\n500\n-500\n"
+        let serial = exec_input(w,[cpu],uneven)?
+        for count in ["1","2","3"] { equal(exec_input(w,[cpu,count],uneven)?,serial)? }
+        let left = repeat_text("1000000\n",512)
+        let right = repeat_text("-1000000\n",64)
+        let bounded = f"matmul\n8\n64\n{left}1\n{right}"
+        equal(exec_input(w,[cpu,"8"],bounded)?,repeat_text("-64000000.0\n",8))?
+        write_scratch(input_file,uneven)?
+        for count in ["0","4","9"] { equal(reject(w,[cpu,count],input_file)?,"")? }
         equal(exec_input(w,[cpu],"relu\n1\n3\n-1000\n500\n2000\n")?,"0.0\n0.5\n2.0\n")?
         for invalid in ["matmul\n65\n","train\n0\n"] {
             write_scratch(input_file,invalid)?
@@ -107,6 +122,14 @@ fn accelerator_test(w: String) -> Result[Int,String] {
     same(f"{w}/train-dev",f"{w}/train-production")?
     print("Both native modes agreed on packed matrix operations and 960 updates after eight overflow retries.")
     let host = test_host(w)?
+    let product = [host,home(),"accelerators","run","cpu","matmul","--workers"]
+    write_scratch(input_file,"{\"rows\":3,\"inner\":2,\"cols\":2,\"a\":[1,2,3,4,5,6],\"b\":[1,2,3,4]}\n")?
+    let answer = record(w,product.push("2"),input_file,0)?
+    expect(has(answer,"\"workers\":2,\"shape\":[3,2],\"values\":[7,10,15,22,23,34]"),"Wrong row order.")?
+    for count in ["0","4","9","-1","02"] { equal(reject(w,product.push(count),input_file)?,"")? }
+    equal(reject(w,[host,home(),"accelerators","run","metal","matmul","--workers","2"],input_file)?,"")?
+    write_scratch(input_file,"{\"rows\":2,\"inner\":1,\"cols\":2,\"a\":[1,2],\"b\":[3]}\n")?
+    equal(reject(w,product.push("2"),input_file)?,"")?
     let check = record(w,[host,home(),"accelerators","run","cpu","check"],"-",0)?
     for item in ["\"values\":[22,28,49,64]","\"values\":[0,0,0.25,1,2]","\"updates\":960"] {
         expect(has(check,item),f"Missing {item}.")?
@@ -140,11 +163,20 @@ fn accelerator_test(w: String) -> Result[Int,String] {
 pub fn accelerators(w: String,a: List[String]) -> Result[Int,String] {
     if a.first() == "test" {
         if a.len() == 1 { return accelerator_test(w) }
-        if a.len() == 2 and a.last() == "--metal" { return compute(w,"metal","check",false) }
-        if a.len() == 2 and a.last() == "--nvidia" { return compute(w,"nvidia","check",false) }
+        if a.len() == 2 and a.last() == "--metal" { return compute(w,"metal","check",false,1) }
+        if a.len() == 2 and a.last() == "--nvidia" { return compute(w,"nvidia","check",false,1) }
         return Ok(2)
     }
-    if a.first()!="run" or a.len()<3 or a.len()>4 { return Err("Choose a backend and an operation.") }
+    if a.first()!="run" or a.len()<3 or a.len()>5 { return Err("Choose a backend and an operation.") }
+    if a.len() == 5 {
+        if a.at(1)!="cpu" or a.at(2)!="matmul" or a.at(3)!="--workers" {
+            return Err("Use --workers only with run cpu matmul.")
+        }
+        let workers = match limit(a.last(),8) { Ok(n) => n, Err(_) => 0 }
+        expect(workers >= 1, "Choose between 1 and 8 workers.")?
+        return compute(w,"cpu","matmul",false,workers)
+    }
+    if a.len()==4 and a.last()=="--workers" { return Err("Supply a worker count from 1 to 8.") }
     if a.len()==4 and a.last()!="--allow-cpu" { return Err("Unknown fallback option.") }
-    compute(w,a.at(1),a.at(2),a.len()==4)
+    compute(w,a.at(1),a.at(2),a.len()==4,1)
 }
