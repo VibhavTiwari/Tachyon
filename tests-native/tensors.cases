@@ -599,3 +599,45 @@ fn main() {
     let item = v.at(1)
     v.at(3).sum() + item.at(1)
 }
+
+// case tensor-tile-float32-tail pass 3.0\n24.0\n27.0\n-6.0\n-9.0\n
+fn main() {
+    let a = Float32(tensor([[1,3],[2,-4]])).transpose()
+    let b = Float32(tensor([[1,2,3,4,5,6,7,8,9],[1,2,3,4,5,6,7,8,9]]))
+    let c = a.matmul(b)
+    print(c.at(0,0))
+    print(c.at(0,7))
+    print(c.at(0,8))
+    print(c.at(1,5))
+    c.at(1,8)
+}
+
+// case tensor-tile-float64-order pass 0.0\n1.0\n0.0\n1.0\n
+fn main() {
+    let a = fill(1.0, [1,3])
+    let b = tensor([[1e20, 1e20, 1e20, 1e20], [1.0, -1e20, 1.0, -1e20], [-1e20, 1.0, -1e20, 1.0]])
+    let c = a.matmul(b)
+    for j in 0 until 4 { print(c.at(0,j)) }
+}
+
+// case tensor-tile-float32-round-product pass 0.0\n
+fn main() {
+    let a = Float32(tensor([[-1.0,1.0000001192092896]]))
+    let b = Float32(tensor([[1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0],
+        [0.9999998807907104,0.0,0.0,0.0,0.0,0.0,0.0,0.0]]))
+    a.matmul(b).at(0,0)
+}
+
+// case tensor-tile-float32-last-lane numeric
+fn main() {
+    let a = fill(Float32(3e38),[1,2])
+    let b = Float32(tensor([[0,0,0,0,0,0,0,2],[0,0,0,0,0,0,0,-2]]))
+    a.matmul(b).at(0,0)
+}
+
+// case tensor-tile-float64-intermediate numeric
+fn main() {
+    let a = fill(1e308, [1,3])
+    let b = Float64(tensor([[0,1,0,0],[0,1,0,0],[0,-1,0,0]]))
+    a.matmul(b).at(0,0)
+}

@@ -244,7 +244,13 @@ fn tensor_binary(id, n, item) {
     }
     linknodes(operand, num(dtype(item)))
     let result = type2(27, item, 0)
-    if isname(id, "matmul") { native("rt_matmul", n, result, 0) }
+    if isname(id, "matmul") {
+        if mem(7) != 0 {
+            if dtype(item) == 7 { require_runtime(64) }
+            if dtype(item) == 8 { require_runtime(65) }
+        }
+        native("rt_matmul", n, result, 0)
+    }
     else { native("rt_tensor_add", n, result, 0) }
 }
 

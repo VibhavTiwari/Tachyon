@@ -90,3 +90,9 @@ Each input frame contains 160 mono samples of signed little-endian PCM16 at 8 kH
 The held-out set uses separate seeds, unseen wave periods and stronger noise. Both Linux modes computed a threshold of 4,858 / 10,000. Of 96 noisy triangular waves, 90 passed. Of 96 white or filtered noise frames, none passed. These results describe only the generated data. Real speech, silence detection under changing conditions, transcription and device latency remain untested.
 
 `classify(samples, threshold)` accepts one to eight complete frames and returns one decision per frame. Invalid samples or a partial frame fail the whole batch. The `detect` command reads a single frame at a time, reuses a 320-byte input workspace and emits one binary byte, 1 for a score above the threshold or 0 otherwise. The workspace figure excludes temporary lists, training, stack and runtime storage. The command stops after 4,096 frames. A truncated final frame or input beyond the cap returns status 2. Earlier complete frames remain on the output stream. Close standard input to signal completion.
+
+## Native floating-point matrix products
+
+In production, `Float32` and `Float64` matrix multiplication on x86-64 and Arm64 uses two 128-bit accumulators when the right input has consecutive columns. One left value feeds eight single-precision or four double-precision columns. The loop follows the actual row and column strides. Short tails, mapped views and unsupported layouts use the scalar implementation. Development builds retain the scalar path.
+
+Each lane multiplies and adds separately in the original order. This preserves per-operation rounding. Infinity or NaN in a product or running sum stays nonfinite through later additions. A check across both accumulators rejects a nonfinite lane before either vector is stored. The [regression cases](../tests-native/tensors.cases) include cancellation, separate rounding, a transposed input, an odd tail and overflow in the last lane.
