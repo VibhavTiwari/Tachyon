@@ -142,4 +142,4 @@ See the [compiler overview](docs/compiler.md) for the build process, platform su
 
 The [L2 review](docs/l2.md) lists the tested scope and the open work for all 40 areas. Use the [package guide](docs/development.md#pin-the-publisher) to pin signing keys for offline builds.
 
-See the [development roadmap](https://github.com/VibhavTiwari/Tachyon/blob/main/docs/Tachyon-Roadmap.xlsx), [P1 results](docs/p1.md), [P2 results](docs/p2.md), [P3 results](docs/p3.md), [compatibility policy](docs/compatibility.md), [Vulcan benchmarks](docs/vulcan.md), [platform checks](docs/platforms.md) and [release checks](docs/releasing.md).
+See [P1 results](docs/p1.md), [P2 results](docs/p2.md), [P3 results](docs/p3.md), [compatibility policy](docs/compatibility.md), [Vulcan benchmarks](docs/vulcan.md), [platform checks](docs/platforms.md) and [release checks](docs/releasing.md).

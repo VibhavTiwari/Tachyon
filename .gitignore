@@ -3,3 +3,7 @@
 /a.out
 
 /bin/tachyon
+
+# Local planning files
+/docs/Tachyon-Roadmap.xlsx
+/docs/roadmap.md

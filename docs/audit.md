@@ -1,8 +1,8 @@
 # Implementation audit
 
-## 31 December 2026. Review of the 40 roadmap areas
+## 31 December 2026. Review of the 40 capabilities
 
-The [current assessment](l2.md) lists the evidence and remaining gaps for all 40 areas following `da8ab68`. Compiler, launcher, worker coordination, developer commands, test harnesses and release tooling now have Tachyon implementations. The two mobile probes still have platform entry points written in Java and Swift. The [roadmap](Tachyon-Roadmap.xlsx) keeps all security reviews pending.
+The [current assessment](l2.md) lists the evidence and remaining gaps for all 40 areas following `da8ab68`. Compiler, launcher, worker coordination, developer commands, test harnesses and release tooling now have Tachyon implementations. The two mobile probes still have platform entry points written in Java and Swift. All security reviews remain pending.
 
 ## Earlier reviews
 
@@ -10,7 +10,7 @@ The remaining sections describe earlier revisions. Script counts, performance nu
 
 ## 31 December 2026. Ownership, compiler checks and module permissions
 
-**Tachyon remains pre-alpha.** This review follows revision `57b184f`. The [roadmap](Tachyon-Roadmap.xlsx) records 38 areas at L1 and two at L0. All 40 security decisions are pending. Of the 16 security controls, 13 have partial coverage and three are planned. The three are command injection, cross-site scripting and secret disclosure. A passing local regression test cannot establish production readiness.
+**Tachyon remains pre-alpha.** This review follows revision `57b184f`. This assessment recorded 38 areas at L1 and two at L0. All 40 security decisions are pending. Of the 16 security controls, 13 have partial coverage and three are planned. The three are command injection, cross-site scripting and secret disclosure. A passing local regression test cannot establish production readiness.
 
 ### What changed
 
@@ -58,7 +58,7 @@ The first useful end-to-end exercise is a small service that accepts requests, c
 
 ## Earlier security and production readiness review on 31 December 2026
 
-**Pre-alpha. No area has reached L5.** The [roadmap](Tachyon-Roadmap.xlsx) records 38 areas at L1 and two at L0. Model-assisted proofs and accelerator execution lack their defining implementation. For each of the 40 areas, the Maturity sheet keeps the original acceptance test and sets out the evidence needed for promotion. Programme 6 covers security across all areas. A local test or a successful build alone cannot establish production readiness.
+**Pre-alpha. No area has reached L5.** This assessment recorded 38 areas at L1 and two at L0. Model-assisted proofs and accelerator execution lack their defining implementation. Programme 6 covers security across all areas. A local test or a successful build alone cannot establish production readiness.
 
 ### Changes since d042101
 
@@ -96,7 +96,7 @@ The standard gate exercised 1,184 source cases in each of check, development and
 
 ## Earlier implementation snapshot on 31 December 2026
 
-The release remains pre-alpha. All 40 [roadmap areas](Tachyon-Roadmap.xlsx) have work in progress. None has passed its entire acceptance criterion. The results here are local Linux x86-64 checks. A cross-built image alone does not establish that a target works.
+The release remains pre-alpha. All 40 capabilities have work in progress. None has passed its entire acceptance criterion. The results here are local Linux x86-64 checks. A cross-built image alone does not establish that a target works.
 
 ### Latest checks
 
@@ -139,7 +139,7 @@ The production 512-helper clean build took 12 ms at the median. A one-function i
 
 The review covered the tracked source and script inventory, bootstrap and package contents, compiler changes, runtime ownership, actor queues, proof acceptance, examples, documentation, numerical controls and platform tests. It included targeted source review, negative cases, differential execution, fault injection, release-gate checks and timings against [the previous revision](https://github.com/VibhavTiwari/Tachyon/commit/5e2d948fcc6ad2f0be8641cb3bc1939398642ac8). It was a repository-wide engineering review. It cannot certify every line or substitute for independent review and physical-device testing.
 
-The [roadmap](Tachyon-Roadmap.xlsx) tracks the original backlog separately from ranks 1–40. The additional speech recognition sheet lists numerical and training work and requires equal accuracy in the end-to-end speed comparison. Those targets remain unverified.
+An end-to-end speed comparison for speech recognition requires equal accuracy. This remains unverified.
 
 ### Findings and changes
 

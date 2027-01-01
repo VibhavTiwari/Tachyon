@@ -1,6 +1,6 @@
 # Programme 6. Security
 
-Security applies to each of the 40 areas in the [roadmap](Tachyon-Roadmap.xlsx). A passing compiler check covers a specific rule. Production approval also requires evidence for the platform, deployment and data being protected.
+Security applies to each of the 40 areas in the [capability review](l2.md). A passing compiler check covers a specific rule. Production approval also requires evidence for the platform, deployment and data being protected.
 
 ## Verify package identity
 
