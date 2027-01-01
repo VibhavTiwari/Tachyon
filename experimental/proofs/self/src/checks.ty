@@ -47,6 +47,35 @@ fn proves(signal: Signal, expected: Int) -> Bool {
     signal.valid == 1 and signal.bits.len() == 1 and signal.bits.at(0) == expected
 }
 
+// The discarded operand must be a literal, even if a nonliteral node
+// happens to contain 1 in its data field. Only the low bit may be set.
+fn literal_one(which: Int) -> Int {
+    let bits = operand(which).bits
+    var match_one = both(variable(which), bits.at(0))
+    for i in 1 until 64 { match_one = both(match_one, flip(bits.at(i))) }
+    match_one
+}
+
+// Check the two shortcut conditions taken directly from Vulcan.
+// Multiplying by one on either side or dividing by one on the right
+// preserves every signed input, including Int.min. Remainder has no
+// such identity. The general constant evaluator is outside this check.
+pub fn verify_identities(left: String, right: String) -> String {
+    let a_one = literal_one(0)
+    let b_one = literal_one(1)
+    for op in [42, 47, 37] {
+        let keep_left = if op == 37 { 0 } else { b_one }
+        let keep_right = if op == 42 { a_one } else { 0 }
+        if not proves(evaluate(left, op, "rewrite"), keep_left) {
+            return f"Opcode {op} has an incorrect shortcut for keeping the left operand."
+        }
+        if not proves(evaluate(right, op, "rewrite"), keep_right) {
+            return f"Opcode {op} has an incorrect shortcut for keeping the right operand."
+        }
+    }
+    ""
+}
+
 pub fn verify_rule(op: Int, guard: String, result: String, left: String, right: String) -> String {
     if op != 43 and op != 45 { return "Unsupported arithmetic operation." }
     let a = operand(0)

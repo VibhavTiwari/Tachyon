@@ -136,6 +136,7 @@ The [source reader](../experimental/proofs/self/src/source.ty) checks the layout
 | --- | --- |
 | Checked addition and subtraction | The overflow guard always runs safely and is true exactly when the mathematical answer falls outside the signed 64-bit range. Every safe pair produces the exact answer. The overflow branch keeps the original operation. |
 | Integer shortcuts | For these two operations, keeping the left operand requires a literal zero on the right. Keeping the right operand requires addition with a literal zero on the left. Each shortcut preserves the retained operand and cannot hide arithmetic overflow. The two literal flags vary independently of the operand data, so a nonliteral with zero in its data field cannot be dropped. |
+| Multiplication, division and remainder shortcuts | The checker verifies exactly when Vulcan may return an operand. It allows `x * 1`, `1 * x` and `x / 1` when the one is a literal. It rejects a shortcut for `1 / x` or any remainder. The expression that supplies `x` must still run. |
 | Six comparisons | The shortcuts cannot intercept a comparison. For literal operands, each folded comparison agrees with signed ordering or equality, even if subtracting the operands would overflow. |
 
 The [interpreter](../experimental/proofs/self/src/circuit.ty) represents each result bit and the absence of a trap as Boolean functions. It tracks which side of `and` or `or` actually runs. The [specification](../experimental/proofs/self/src/checks.ty) uses a separate subtraction circuit with a borrow bit and detects overflow from operand and result signs. The interpreter uses a two's-complement adder and the carries into and out of the sign bit. The specification derives signed order from the sign of the difference corrected for overflow.
@@ -144,7 +145,7 @@ The [interpreter](../experimental/proofs/self/src/circuit.ty) represents each re
 
 The checker accepts at most 65,536 bytes and 2,048 lines per file, 512 bytes per line, 256 bytes per extracted expression and 24 recursive parsing levels below the root. It stops before allocating node 262,144 or exceeding five million uncached decision steps. Only a successful run establishes the listed properties.
 
-This proof assumes well-formed compiler sources with unique declarations, correctly typed input nodes, the documented operator codes, literal semantics and working memory primitives. It trusts the checker, compiler and runtime that execute it. It covers the listed source rules only. Multiplication, division, the rest of Vulcan, memory safety and general code generation still require separate verification.
+This proof assumes well-formed compiler sources with unique declarations, correctly typed input nodes, the documented operator codes, literal semantics and working memory primitives. It trusts the checker, compiler and runtime that execute it. For `*`, `/` and `%` it checks the shortcut conditions only. It assumes the usual arithmetic identities for one. General constant folding for these operations, the remaining optimiser passes, memory safety and code generation still require separate verification.
 
 ## Generate and replay a proof
 
