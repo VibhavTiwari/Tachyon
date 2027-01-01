@@ -144,18 +144,19 @@ fn subscript(obj) -> Int {
     }
 }
 
-fn propagate(value) {
+fn propagate(value,first) {
     let t = typ(value)
-    if kind(t) != 29 { fail("Use '?' after a Result. This value has no error to pass on.") }
     let f = mem(7)
     let result = mem(f+4)
-    if kind(result) != 29 { fail("To pass an error on, give the function a Result return type or use match here.") }
-    need(mem(t+2),mem(result+2))
+    if kind(t) != 29 or kind(result) != 29 or mem(t+2) != mem(result+2) {
+        propagation_error(first,t,result)
+    }
     poke(f+26,1)
     ir(24,value,0,0,0,itemtype(t))
 }
 
 fn expr(minimum,joined,hint) -> Int {
+    let first = mem(3)
     var left = atom(joined,hint)
     while true {
         if accept(46) {
@@ -169,7 +170,7 @@ fn expr(minimum,joined,hint) -> Int {
         } else if token() == 91 and (joined == 1 or not newline()) {
             left = subscript(left)
         } else if token() == 63 and not newline() {
-            left = propagate(left)
+            left = propagate(left,first)
             advance()
         } else { break }
     }

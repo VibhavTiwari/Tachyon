@@ -130,6 +130,30 @@ fn one(compiler: List[String], prefix: List[String], runner: String, mode: Strin
             find_text(err, ":3:5")
             find_text(err, "Did you mean 'price'?")
         }
+        if name == "diagnostics-question-chain" {
+            find_text(err, ":3:12")
+            ensure(lines(err).contains("           ^^^^^^^^^^"), "Underline only 3.parse()?")
+            find_text(err, "errors of type String. This function returns errors of type Bool.")
+            find_text(err, "Use 'match'")
+        }
+        if name == "diagnostics-question-wide" {
+            find_text(err, ":1:28")
+            find_text(err, "\"測\"; >>>3?<<<")
+        }
+        if name == "diagnostics-question-clipped" {
+            find_text(err, "...é")
+            find_text(err, "é\"; >>>4?<<<")
+        }
+        if name == "invalid-utf8-comment" or name == "invalid-utf8-literal" {
+            find_text(err, "Save it as UTF-8")
+        }
+        if name == "diagnostics-question-multiline" {
+            find_text(err, ":3:8")
+            find_text(err, "5:6")
+            ensure(lines(err).contains("     ^"), "Show the question mark on its own line.")
+        }
+        if name == "propagate-outside-result" { find_text(err, "Give this function a Result return type") }
+        if name == "propagate-non-result" { find_text(err, "'?' needs a Result. This expression gives Int.") }
         if mode != "check" { compare(f"check-{name}.build-err", err) }
     } else if mode == "check" {
         ensure(rc == 0 and path_kind(id) == 0 and empty(out) and empty(err), f"Check-only failed for {id}.")

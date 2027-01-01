@@ -214,7 +214,7 @@ demo.ty:3:5
 'prcie' isn't defined here. Did you mean 'price'?
 ```
 
-The first line points to line 3, column 5. The carets mark the name. Correct the spelling and run the check again. Errors that occur while the program runs, such as division by zero, currently omit the source location.
+The first line points to line 3, column 5. Columns count UTF-8 bytes from 1. The carets mark the name. If a character could change the alignment, the compiler marks the expression in place, like `>>>3?<<<`. Correct the spelling and run the check again. Errors that occur while the program runs, such as division by zero, currently omit the source location.
 
 ### Read standard input
 
@@ -310,6 +310,8 @@ Age cannot be negative.
 ```
 
 The `?` takes the value from `Ok`. With `Err`, it returns the error immediately. Give the enclosing function a `Result` return type with the same error type. `return value` leaves the function at that line. A bare `return` leaves a function with no result. The compiler releases owned temporaries on both paths.
+
+If you change `next_age` to return `Result[Int, Bool]`, the compiler underlines `read_input[Int]()?`. The reader returns a `String` error, but `next_age` promises a `Bool` error. Keep the error type as `String` or use `match` to handle the error yourself.
 
 Both readers accept the same prompt and input types. The recoverable reader reports `integer`, `boolean`, `overflow`, `utf8`, `read` or `eof`. A blank line is valid text. End of file is a separate result.
 

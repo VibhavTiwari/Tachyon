@@ -46,7 +46,10 @@ fn reportint(value) {
     warn(i, 2048 - i)
 }
 
-fn location(p) {
+fn location(p) { location_span(p,0) }
+
+// stop is exclusive. Zero selects the name or character at p.
+fn location_span(p,stop) {
     var i = mem(2)
     var end = mem(12)
     let m = module_at(p)
@@ -69,7 +72,7 @@ fn location(p) {
     reportint(p - start + 1)
     report("\n")
     while i < end and octet(i) != 10 { i = i + 1 }
-    excerpt(start,p,i)
+    excerpt(start,p,i,stop)
 }
 
 fn fail(message: String) -> Int {
