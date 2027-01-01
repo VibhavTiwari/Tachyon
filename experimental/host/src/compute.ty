@@ -33,6 +33,10 @@ fn reference(w: String) -> Result[Int,String] {
 }
 
 fn matrix(w: String, op: String, input_file: String, workers: Int) -> Result[String,String] {
+    dispatch(w,op,input_file,workers,f"{w}/cpu")
+}
+
+fn dispatch(w: String, op: String, input_file: String, workers: Int, backend: String) -> Result[String,String] {
     let wire = f"{w}/wire"
     let out = f"{w}/numbers"
     match call([f"{w}/request",op],input_file,wire) {
@@ -46,9 +50,8 @@ fn matrix(w: String, op: String, input_file: String, workers: Int) -> Result[Str
     var cols = inner
     if op == "matmul" { cols = limit(fields.at(3+rows*inner),64)? }
     if op == "transpose" { cols = rows; rows = inner }
-    let cpu = f"{w}/cpu"
-    if workers > 1 { call([cpu,f"{workers}"],wire,out)? }
-    else { call([cpu],wire,out)? }
+    if workers > 1 { call([backend,f"{workers}"],wire,out)? }
+    else { call([backend],wire,out)? }
     let numbers = lines(out)?
     expect(numbers.len() == rows*cols,"Incomplete matrix output.")?
     var values: List[String] = []
@@ -68,8 +71,33 @@ fn publish(op: String, target: String, result: String) {
     0
 }
 
+// A device error after dispatch always stops the request. Never retry
+// a partially executed product on a different backend.
+fn metal(w: String, check: Bool) -> Result[Int,String] {
+    let bin = f"{w}/metal"
+    let adapter = concat(base("accelerators"),"/metal.ty")
+    if check {
+        for mode in ["--dev","--production"] {
+            ok([tool(),adapter,mode,"--require-permissions","-o",bin])?
+            let rectangle = "matmul\n2\n3\n1000\n2000\n3000\n4000\n5000\n6000\n2\n1000\n2000\n3000\n4000\n5000\n6000\n"
+            equal(exec_input(w,[bin],rectangle)?,"22.0\n28.0\n49.0\n64.0\n")?
+            equal(exec_input(w,[bin],"matmul\n1\n2\n1000\n2000\n1\n500\n-500\n")?,"-0.5\n")?
+        }
+        print("Metal matrix checks passed in both modes.")
+    } else {
+        ok([tool(),adapter,"--production","--require-permissions","-o",bin])?
+        ok([tool(),concat(base("accelerators"),"/request.ty"),"--production","-o",f"{w}/request"])?
+        let result = dispatch(w,"matmul","",1,bin)?
+        print(f"{{\"op\":\"matmul\",\"requested\":\"metal\",\"executed\":\"metal\",\"reason\":null,{result}}}")
+    }
+    Ok(0)
+}
+
 fn compute(w: String, target: String, op: String, fallback: Bool, workers: Int) -> Result[Int,String] {
     if fallback and op == "check" { return Err("Acceptance checks forbid fallback.") }
+    if target == "metal" and target_id() == 0 and (op == "matmul" or op == "check") {
+        return metal(w,op == "check")
+    }
     if target != "cpu" {
         if target != "metal" and target != "nvidia" { return Err("Choose cpu, metal or nvidia.") }
         if not fallback { return Err("Device execution unsupported in this build.") }
@@ -214,6 +242,10 @@ fn accelerator_test(w: String) -> Result[Int,String] {
     same(f"{w}/train-dev",f"{w}/train-production")?
     print("Both native modes agreed on packed matrix operations and 960 updates after eight overflow retries.")
     let host = test_host(w)?
+    if target_id() != 0 {
+        reject(w,[host,home(),"accelerators","test","--metal"],"-")?
+        expect(has(contents(f"{w}/err")?,"unsupported"),"Expected macOS-only Metal.")?
+    }
     let product = [host,home(),"accelerators","run","cpu","matmul","--workers"]
     write_scratch(input_file,"{\"rows\":3,\"inner\":2,\"cols\":2,\"a\":[1,2,3,4,5,6],\"b\":[1,2,3,4]}\n")?
     let compare = [host,home(),"accelerators","compare","matmul"]

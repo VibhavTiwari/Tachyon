@@ -228,6 +228,8 @@ fn metal_checks(dir: String) -> Result[Int, String] {
     let body = "fn main() { let a = fill(Float32(2),[2,3]); a.metal_matmul(fill(Float32(3),[3,2])).flatten().sum() }\n"
     write_file(src,concat(grant,body))?
     for mode in ["--dev","--production"] {
+        command(["./bin/tachyon","experimental/accelerators/metal.ty","--target","macos-arm64",mode,
+            "--require-permissions","-o",f"{dir}/adapter"])?
         command(["./bin/tachyon",src,"--target","macos-arm64",mode,"--require-permissions","-o",app])?
         inspect("macos-arm64",app)?
         let n = read_image(app)?
