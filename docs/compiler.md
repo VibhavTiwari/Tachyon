@@ -36,6 +36,22 @@ On ARM64 and x86-64, production builds can add or subtract packed bytes in group
 
 The [Mach-O writer](../compiler/image.ty) signs each executable. Compilers running on Apple Silicon use [hardware SHA-256 instructions](../compiler/sha.ty) for compression. Other hosts use the portable implementation. Both paths produce the same page hashes.
 
+## Project edit measurements
+
+On 1 January 2027, 20 paired production runs on shared x86-64 Linux used four modules and 128 arithmetic helpers. Both clients called the same shared function. Each round started with empty compiler caches and warm OS files. The order of compilers alternated. Rust 1.85.1 used `-C opt-level=3 -C overflow-checks=yes -C incremental=inc`. Tachyon used `--production --incremental`. Elapsed time includes launch and linking. Peak RSS uses GNU time's maximum resident size, not the sum of simultaneous processes.
+
+| Change | Tachyon median / p95 (ms) | Rust median / p95 (ms) | Tachyon peak (KiB) | Rust peak (KiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Empty cache | 29.59 / 41.30 | 382.99 / 618.53 | 2,432 | 132,916 |
+| One caller | 32.98 / 52.97 | 316.31 / 483.17 | 2,432 | 125,428 |
+| Shared calculation | 36.12 / 47.41 | 321.88 / 416.01 | 2,432 | 125,956 |
+| Public parameter and both callers | 35.96 / 49.37 | 377.89 / 442.93 | 2,432 | 129,156 |
+| Module rename and both imports | 37.21 / 53.79 | 399.28 / 477.28 | 2,432 | 130,424 |
+
+Each helper adds its index from 1 through 64 to its input. The left and right modules each sum their 64 results for inputs 3 and 4, apply the shared adjustment and add a local offset. The edit sequence changes the left offset from 1 to 7, the shared offset from 3 to 4, then adds a parameter with value 1 to both calls. It renames the shared module and finally deletes it. Both compilers rejected the deletion. Every successful Tachyon build matched its clean binary. Both programs returned the expected answer at every step. The [project tests](../tests-native/projects.ty) check the same edit categories in both modes.
+
+A separate [arithmetic comparison](../tools/compare-rust.ty) ran 30 alternating pairs on the same host with overflow checks. Median build CPU times were 8.39 ms for Tachyon and 415.38 ms for Rust. Median execution CPU times for ten million modular updates were 160.44 ms for Tachyon and 60.42 ms for Rust. These small programs do not predict the speed of an arbitrary project.
+
 ## Incremental and parallel builds
 
 ```sh

@@ -118,12 +118,44 @@ fn create_project() -> Result[Int, String] {
     write_file("src/unused.ty", "fn broken(\n")
 }
 
+// A changed public signature must invalidate both callers. A missing
+// module must never leave an apparently successful stale build.
+fn dependency_edits(tool: List[String], mode: String) -> Result[Int, String] {
+    let old = concat(lines("src/left.ty")?,"\n")
+    let right = concat(lines("src/right.ty")?,"\n")
+    write_file("src/left.ty",old.split("x + 1").join("x + 6"))?
+    same(tool, mode, 22)?
+    write_file("src/left.ty",old)?
+    write_file("src/common.ty","module common\npub fn twice(x, delta) { x*2 + delta }\n")?
+    reject(tool, [".",mode,"--incremental","-o","cached"],f"signature{mode}",["src/left.ty:"])?
+    compare("clean","cached")?
+    for side in ["left","right"] {
+        let path = f"src/{side}.ty"
+        write_file(path,lines(path)?.split("twice(x)").join("twice(x, 2)"))?
+    }
+    same(tool, mode, 21)?
+    command(["/bin/mv","src/common.ty","src/revised.ty"])?
+    reject(tool, [".",mode,"--incremental","-o","cached"],f"rename{mode}",["has no matching file"])?
+    compare("clean","cached")?
+    write_file("src/revised.ty","module revised\npub fn twice(x, delta) { x*2 + delta + 1 }\n")?
+    for side in ["left","right"] {
+        let path = f"src/{side}.ty"
+        write_file(path,lines(path)?.split("from common").join("from revised"))?
+    }
+    same(tool,mode,23)?
+    command(["/bin/rm","src/revised.ty"])?
+    write_file("src/common.ty",common())?
+    write_file("src/left.ty",old)?
+    write_file("src/right.ty",right)
+}
+
 fn exercise(tool: List[String], mode: String) -> Result[Int, String] {
     same(tool, mode, 17)?
     if not change_directory("..") { return Err("Cannot enter the parent directory.") }
     command(invoke(tool, ["test project", mode, "-o", "test project/elsewhere"]))?
     if not change_directory("test project") { return Err("Cannot re-enter the project.") }
     compare("clean", "elsewhere")?
+    dependency_edits(tool,mode)?
     let all = "two sides\neffects happen once\n7\nTests passed.\n"
     check_output(tool, ["test", ".", mode], f"all{mode}", 0, all)?
     check_output(tool, ["test", ".", mode, "--filter", "two sides"], f"filter{mode}", 0, "two sides\nTests passed.\n")?
