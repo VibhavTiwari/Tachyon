@@ -991,11 +991,55 @@ fn cg_series(slot, op, factor, scalar) {
     }
 }
 
+// For 0 until N or 1 to N, N is also the number of iterations. A
+// triangular sum uses N*(N-1)/2 or N*(N+1)/2. The bound guarantees the
+// unhalved product fits an unsigned word, so a logical shift gives the
+// exact, nonnegative signed factor. Multiplication by an invariant can
+// still overflow, in which case the original checked loop decides.
+fn cg_runtime_series(n, slot, op, term, scalar, product: Bool) {
+    let adjacent = mem(n) == 17
+    cg_direct(mem(n + 3), 9)
+    cg_compare(9, 31)
+    let empty = emit(0)
+    var large = 0
+    if scalar == 0 or product {
+        cg_immediate(10, if adjacent { 4294967295 } else { 4294967296 })
+        cg_compare(9, 10)
+        large = emit(0)
+        if adjacent { r_add_imm(0, 9, 1) } else { r_sub_imm(0, 9, 1) }
+        r_mul(9, 9, 0)
+        emit(3544251392 + 65536 + 9 * 32 + 9) // lsr x9,x9,#1
+    }
+    var overflow = 0
+    if scalar == 0 { cg_move(0, 9) }
+    else {
+        cg_direct(scalar, 0)
+        if not machine_x86() { r_smulh(10, 9, 0) }
+        r_mul(0, 9, 0)
+        if not machine_x86() {
+            emit(2474638347) // asr x11,x0,#63
+            cg_compare(10, 11)
+        }
+        overflow = emit(0)
+    }
+    cg_load(9, 31, slot)
+    cg_binary(op, 0)
+    cg_save(0, slot)
+    let done = emit(0)
+    if large != 0 { cg_when(large, pos(), 8) }
+    if overflow != 0 { cg_when(overflow, pos(), if machine_x86() { 6 } else { 1 }) }
+    cg_register_range(n, slot, term, 1, op, product)
+    cg_end(done)
+    cg_when(empty, pos(), 13)
+    cg_immediate(0, 0)
+    true
+}
+
 fn cg_sum_range(n, slot, term, op, product: Bool) -> Bool {
     let bound = mem(n + 3)
     let count = mem(bound + 1)
     let counter = mem(n + 1)
-    if mem(bound) != 1 or count < 2 or count > 4294967296 { false }
+    if mem(bound) == 1 and (count < 2 or count > 4294967296) { false }
     else {
         var scalar = term
         if product {
@@ -1006,7 +1050,9 @@ fn cg_sum_range(n, slot, term, op, product: Bool) -> Bool {
         }
         let index = not product and cg_range_slot(term, counter)
         if scalar == 0 or cg_range_slot(scalar, slot) or (product and cg_range_slot(scalar, counter)) { false }
-        else {
+        else if mem(bound) != 1 or mem(n) == 17 {
+            cg_runtime_series(n, slot, op, term, if index { 0 } else { scalar }, product)
+        } else {
             // Divide the even factor first. The triangular number fits up
             // to N = 2^32, but the undivided product need not.
             let factor = if not index and not product { count }
@@ -1026,13 +1072,15 @@ fn cg_update_range(n, free, slot, rhs, step) -> Bool {
     let op = mem(rhs + 1)
     let term = mem(rhs + 3)
     let product = mem(term) == 9 and mem(term + 1) == 42 and op != 42
-    let zero_based = step == 1 and mem(n) == 18 and mem(mem(n + 2)) == 1 and mem(mem(n + 2) + 1) == 0
+    let start = mem(n + 2)
+    let zero_based = step == 1 and mem(n) == 18 and mem(start) == 1 and mem(start + 1) == 0
+    let one_based = step == 1 and mem(n) == 17 and mem(start) == 1 and mem(start + 1) == 1
     if op == 37 and zero_based { cg_residue_range(n, free, slot, rhs) }
     else if op != 43 and op != 45 and op != 42 { false }
     else if not cg_range_slot(mem(rhs + 2), slot) { false }
     else if product and (not cg_simple(mem(term + 2)) or not cg_simple(mem(term + 3))) { false }
     else if not product and not cg_simple(term) { false }
-    else if zero_based and op != 42 and cg_sum_range(n, slot, term, op, product) { true }
+    else if (zero_based or one_based) and op != 42 and cg_sum_range(n, slot, term, op, product) { true }
     else { cg_register_range(n, slot, term, step, op, product) }
 }
 

@@ -323,3 +323,53 @@ fn main() {
     for i in 0 until 7 { x = (x * 2 + 1) % d }
     x
 }
+
+// case runtime-series-origin pass 0\n0\n30\n-30\n-3\n16\n
+fn triangular(count, gain) {
+    var x = 0
+    for i in 1 to count { x = x + gain * i }
+    x
+}
+fn signed_total(count, gain) {
+    var x = 0
+    for i in 0 until count { x = x - gain * i }
+    x
+}
+fn main() {
+    print(triangular(0, 8))
+    print(triangular(-5, -9223372036854775808))
+    print(triangular(5, 2))
+    print(signed_total(6, 2))
+    print(triangular(2, -1))
+    var n = 4
+    for i in 0 until n { n = n + 3 }
+    n
+}
+
+// case runtime-series-boundary pass 2776627963145224192\n-9223372036854775808\n0\n
+fn ramp(value, count, rate) {
+    var n = value
+    for i in 0 until count { n = n + i * rate }
+    n
+}
+fn main() {
+    print(ramp(-9223372036854775808, 3, 4000000000000000000))
+    print(ramp(0, 2, -9223372036854775808))
+    ramp(0, 1, -9223372036854775808)
+}
+
+// case runtime-series-factor-overflow overflow
+fn ramp(count) {
+    var n = -9223372036854775808
+    for i in 1 to count { n = n + i * 4611686018427387904 }
+    n
+}
+fn main() { ramp(2) }
+
+// case runtime-series-result-overflow overflow
+fn series(count) {
+    var x = 9223372036854775799
+    for i in 1 to count { x = x + i }
+    x
+}
+fn main() { series(4) }
