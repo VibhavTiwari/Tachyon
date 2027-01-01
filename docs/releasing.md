@@ -1,5 +1,11 @@
 # Preparing an alpha
 
+## Replay checks on a signed archive
+
+From a trusted installation, run `./bin/tachyon verify-package dist allowed-signers --proofs`. Supply the allowed signers separately. The tool snapshots the package, verifies the signature and both hashes, then uses the system gzip reader with a 15 second deadline. It accepts the current distribution list in the exact order and format produced by this packager. A different file inventory requires a matching trusted installation.
+
+The local [proof checker](proofs.md) reads three source files from the archive. No program from the archive runs. This checks selected rewrite rules. It cannot establish that the packaged compiler was built from that source. Keep the independent rebuild and binary comparison. Without `--proofs`, verification stops after authenticating the signed digests.
+
 ## Build and verify a local package
 
 Start in a trusted, clean checkout. The package includes the current source files, the two pinned seeds, the examples, tests and a compiler built for the host. It leaves the existing installation alone. On macOS, run these commands outside Rosetta.
