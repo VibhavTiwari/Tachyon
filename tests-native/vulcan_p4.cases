@@ -373,3 +373,63 @@ fn series(count) {
     x
 }
 fn main() { series(4) }
+
+// case range-rotation pass 6\n8\n-4\n5\n
+fn rotate(seed, pivot, turns) {
+    var x = seed
+    for i in 0 until turns {
+        if x >= pivot { x = x - 4 } else { x = x + 5 }
+    }
+    x
+}
+fn main() {
+    print(rotate(4, 7, 13))
+    print(rotate(2, 7, 21))
+    print(rotate(-8, -6, 17))
+    var x = 3
+    for i in 0 until 67 {
+        if x <= 6 { x = x + 5 } else { x = x - 4 }
+    }
+    x
+}
+
+// case range-rotation-fallback pass 15\n-15\n
+fn main() {
+    var x = 0
+    for i in 0 until 3 {
+        if x > 9223372036854775807 { x = x - 4 } else { x = x + 5 }
+    }
+    print(x)
+    x = 0
+    for i in 0 until 3 {
+        if x >= -9223372036854775808 { x = x - 5 } else { x = x + 4 }
+    }
+    x
+}
+
+// case range-rotation-guard-overflow overflow
+fn main() {
+    var n = 9223372036854775806
+    for i in 0 until 9 {
+        if n >= 9223372036854775807 { n = n - 2 } else { n = n + 3 }
+    }
+    n
+}
+
+// case unrolled-range-index pass 464\n
+fn main() {
+    var n = 0
+    for i in 0 until 64 {
+        if i < 32 { n = n + i } else { n = n - 1 }
+    }
+    n
+}
+
+// case unrolled-range-trap overflow
+fn main() {
+    var x = 9223372036854775807
+    for i in 0 until 64 {
+        if i == 0 { x = x - 1 } else { x = x + i }
+    }
+    x
+}
