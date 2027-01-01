@@ -30,7 +30,7 @@ fn register_alternative(root,other) {
     while f != 0 {
         if mem(f+44) != 0 or mem(other+44) != 0 or mem(f+48) != 0 or mem(other+48) != 0 or
            mem(f+43) != 0 or mem(other+43) != 0 {
-            namederror(id,"needs explicit, owned input types on each overload.")
+            namederror(id,"is already in scope. Give each overload explicit, owned input types.")
         }
         if mem(f+3) == mem(other+3) {
             var same = true
