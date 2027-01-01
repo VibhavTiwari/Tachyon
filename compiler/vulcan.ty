@@ -225,6 +225,8 @@ fn v_visit(n, ctx) -> Int {
         if c == 0 and mem(n + 4) == 0 and mem(b) == 1 and (typ(b) == 1 or typ(b) == 2) {
             poke(ctx + 1 + a, b)
             v_unit(n)
+        } else if c == 0 and mem(n+4) == 0 and (mem(b) == 15 or mem(b) == 4) {
+            scalar_candidate(n,b,ctx-1)
         }
     } else if op == 4 {
         v_block(n, ctx)
@@ -275,12 +277,13 @@ fn optimize() {
         let entry = mem(pending)
         let f = mem(entry)
         poke(pending, mem(entry + 1))
-        let ctx = alloc(1 + mem(f + 2))
+        let ctx = alloc(2 + mem(f + 2))+1
         poke(ctx, pending)
         // File and text helpers include internal calls that the optimiser
         // cannot inspect. Keep their complete lifetime support.
         if band(mem(f+25),192) != 0 { poke(110,1) }
         v_visit(mem(f + 1), ctx)
+        if mem(ctx-1) != 0 { scalar_locals(f,ctx) }
     }
     v_static_text()
 }

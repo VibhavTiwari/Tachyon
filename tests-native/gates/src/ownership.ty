@@ -33,7 +33,8 @@ pub fn owners(root: String) {
         command(prefix.push(app), "lines", mode, "")
         // The changed list stays alive. After input, the read buffer and
         // the weak string table remain until the application exits.
-        exact(mode, "0\n1\n1\n100003\n0\n2\n2\n2\n")
+        let scalar = if mode == "dev" { 20000 } else { 0 }
+        exact(mode, f"0\n1\n1\n100003\n0\n2\n2\n{scalar}\n2\n")
     }
     check_rewrites(root)
     print("Read, unique-update and lifetime checks passed in both modes.")
