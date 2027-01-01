@@ -16,6 +16,11 @@ type Build {
     stats: Bool
 }
 
+type Cache {
+    root: String
+    owner: String
+}
+
 fn load(path: String, at: Int, limit: Int) -> Result[Int,String] {
     if path_kind(path) != 1 { return Err("missing file") }
     let file = open_file(path)?
@@ -39,18 +44,18 @@ fn capture(cmd: List[String], input_name: String, record: String) -> Result[Stri
     line(record)
 }
 
-fn metadata(path: String, log: String) -> Result[String,String] {
-    let cmd = if target_id() == 0 { ["/usr/bin/stat","-f","%u:%Lp",path] }
+fn metadata(path: String) -> List[String] {
+    if target_id() == 0 { ["/usr/bin/stat","-f","%u:%Lp",path] }
         else { ["/usr/bin/stat","-c","%u:%a",path] }
-    capture(cmd,"-",log)
 }
 
-fn digest(path: String, log: String) -> Result[String,String] {
-    let mac = target_id() == 0
-    let cmd = if mac { ["/usr/bin/openssl","dgst","-sha256"] } else { ["/usr/bin/sha256sum"] }
-    let row = capture(cmd,path,log)?
+fn hash_command() -> List[String] {
+    if target_id() == 0 { ["/usr/bin/openssl","dgst","-sha256"] } else { ["/usr/bin/sha256sum"] }
+}
+
+fn checked_hash(row: String) -> Result[String,String] {
     if textlen(row) < 64 { return Err("hash") }
-    let start = if mac { textlen(row)-64 } else { 0 }
+    let start = if target_id() == 0 { textlen(row)-64 } else { 0 }
     let hash = text_slice(row,start,start+64)
     for i in 0 until 64 {
         let c = textbyte(hash,i)
@@ -59,10 +64,24 @@ fn digest(path: String, log: String) -> Result[String,String] {
     Ok(hash)
 }
 
-fn private_root(b: Build, owner: String) -> Result[String,String] {
+fn digest(path: String, log: String) -> Result[String,String] {
+    checked_hash(capture(hash_command(),path,log)?)
+}
+
+fn private_root(b: Build) -> Result[Cache,String] {
     let home = b.home
     if textbyte(home,0) != 47 or path_kind(home) != 2 { return Err("home") }
-    let info = metadata(home,f"{b.temp}/home-mode")?.split(":")
+    let owner = capture(["/usr/bin/id","-u"],"-",f"{b.temp}/owner")?
+    // stat reports one numeric row per argument in order. Only inspect
+    // directory metadata until both ownership checks have passed.
+    let root = f"{home}/.tachyon-cache"
+    let existing = path_kind(root) == 2
+    var cmd = metadata(home)
+    if existing { cmd = cmd.push(root) }
+    let log = f"{b.temp}/home-mode"
+    if run_files(cmd,"-",log,"-") != 0 { return Err("stat") }
+    let rows = open_file(log)?
+    let info = read_line(rows)?.split(":")
     if info.len() != 2 or info.first() != owner { return Err("owner") }
     let mode = info.last()
     if textlen(mode) != 3 { return Err("home mode") }
@@ -70,16 +89,18 @@ fn private_root(b: Build, owner: String) -> Result[String,String] {
         let c = textbyte(mode,i)
         if c != 48 and c != 49 and c != 52 and c != 53 { return Err("home permissions") }
     }
-    let root = f"{home}/.tachyon-cache"
-    if path_kind(root) == 0 { make_directory(root) }
-    if path_kind(root) != 2 or metadata(root,f"{b.temp}/root-mode")? != f"{owner}:700" {
+    let root_mode = if existing { read_line(rows)? } else {
+        if path_kind(root) == 0 { make_directory(root) }
+        if path_kind(root) != 2 { return Err("cache directory") }
+        capture(metadata(root),"-",f"{b.temp}/root-mode")?
+    }
+    if path_kind(root) != 2 or root_mode != f"{owner}:700" {
         return Err("cache permissions")
     }
-    Ok(root)
+    Ok(Cache(root: root, owner: owner))
 }
 
-fn entry_path(b: Build, root: String) -> Result[String,String] {
-    let compiler_id = digest(b.compiler,f"{b.temp}/compiler-id")?
+fn entry_path(b: Build, root: String, compiler_id: String) -> Result[String,String] {
     let key = f"{b.temp}/key"
     let at = WORK
     let prefix = f"Tachyon-1\n{compiler_id}\n"
@@ -141,7 +162,7 @@ fn matches(n: Int) -> Bool {
 // Keep the validated snapshot private. Never reopen a cache path after
 // checking the contents. A matching source reuses the complete image.
 fn previous(b: Build, entry: String, owner: String) -> Result[Int,String] {
-    if path_kind(entry) != 1 or metadata(entry,f"{b.temp}/entry-mode")? != f"{owner}:600" { return Err("entry") }
+    if path_kind(entry) != 1 or capture(metadata(entry),"-",f"{b.temp}/entry-mode")? != f"{owner}:600" { return Err("entry") }
     let size = load(entry,OLD,LIMIT)?
     if size <= BASE+14 or octet(OLD+64) != 10 { return Err("header") }
     let n = decimal(OLD+65)
@@ -273,10 +294,16 @@ fn build() -> Result[Int,String] {
     let size = load(f"{tmp}/input",BASE,LIMIT-BASE)?
     if size < 1 { return Err("empty source") }
     let b = Build(compiler: compiler, temp: tmp, home: home, source: source, jobs: n, size: size, stats: octet(BASE) < 97)
-    let owner = capture(["/usr/bin/id","-u"],"-",f"{tmp}/owner")?
-    let root = private_root(b,owner)?
-    let entry = entry_path(b,root)?
-    let prior = match previous(b,entry,owner) { Ok(length) => length, Err(_) => 0 }
+    // Hashing the compiler is independent of directory checks. Always
+    // reap the child before propagating an error or starting workers.
+    let log = f"{tmp}/compiler-id"
+    if spawn_files(hash_command(),compiler,log,"-",1) <= 0 { return Err("hash launch") }
+    let checked = private_root(b)
+    if worker_join(1) != 0 { return Err("hash failed") }
+    let cache = checked?
+    let compiler_id = checked_hash(line(log)?)?
+    let entry = entry_path(b,cache.root,compiler_id)?
+    let prior = match previous(b,entry,cache.owner) { Ok(length) => length, Err(_) => 0 }
     if n == 1 { serial(b,prior)? } else { parallel(b,prior)? }
     let result = load(f"{tmp}/out",BASE+size,LIMIT)?
     let count_bytes = bundle(BASE+size,result)
