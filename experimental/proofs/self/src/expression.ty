@@ -37,6 +37,10 @@ fn precedence(op: String) -> Int {
 }
 
 fn leaf(s: String, op: Int, scope: String) -> Signal {
+    if scope == "visit" {
+        if s == "value" { return operand(0) }
+        if s == "a" or s == "b" { return invalid() }
+    }
     if s == "a" { return operand(0) }
     if s == "b" { return operand(1) }
     if s == "op" { return integer(op) }

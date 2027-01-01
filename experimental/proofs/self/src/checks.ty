@@ -47,6 +47,17 @@ fn proves(signal: Signal, expected: Int) -> Bool {
     signal.valid == 1 and signal.bits.len() == 1 and signal.bits.at(0) == expected
 }
 
+// The source template fixes the literal check and both visit sites.
+// For every possible left value, prove when the right visit may be skipped.
+pub fn verify_short_circuit(condition: String) -> Bool {
+    let is_false = zero(operand(0))
+    for op in [43, 45, 42, 47, 37, 60, 62, 256, 257, 258, 259, 260, 261] {
+        let skip = if op == 260 { is_false } else if op == 261 { flip(is_false) } else { 0 }
+        if not proves(evaluate(condition, op, "visit"), skip) { return false }
+    }
+    true
+}
+
 // The discarded operand must be a literal, even if a nonliteral node
 // happens to contain 1 in its data field. Only the low bit may be set.
 fn literal_one(which: Int) -> Int {

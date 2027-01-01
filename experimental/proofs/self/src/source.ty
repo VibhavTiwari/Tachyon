@@ -1,6 +1,7 @@
 module source
 from checks import verify_rule
 from checks import verify_identities
+from checks import verify_short_circuit
 from checks import verify_comparisons
 from bdd import setup
 from bdd import variable
@@ -97,6 +98,25 @@ fn vulcan() -> List[String] {
     ]
 }
 
+fn visit_shape() -> List[String] {
+    [
+        "fn v_binary(n, ctx) {",
+        "let op = mem(n + 1)",
+        "let left = mem(n + 2)",
+        "let right = mem(n + 3)",
+        "v_visit(left, ctx)",
+        "let value = mem(left + 1)",
+        "if mem(left) == 1 and (@) {",
+        "v_replace(n, left)",
+        "} else {",
+        "v_visit(right, ctx)",
+        "v_replace(n, vulcan(n))",
+        "}",
+        "0",
+        "}"
+    ]
+}
+
 fn extract(lines: List[String], shape: List[String]) -> Result[List[String], String] {
     var start = -1
     let header = shape.at(0)
@@ -153,6 +173,10 @@ fn check(core: List[String], constants: List[String], optimizer: List[String]) -
     let guards = extract(constants, overflow())?
     let results = extract(constants, evaluate_shape())?
     let rules = extract(optimizer, vulcan())?
+    let visit = extract(optimizer, visit_shape())?
+    if visit.len() != 1 or not verify_short_circuit(visit.first()) {
+        return Err("Only a false left operand of 'and' or a true left operand of 'or' can skip the right side.")
+    }
     if layout.len() != 0 or guards.len() != 2 or results.len() != 2 or rules.len() != 8 {
         return Err("Unexpected expression count. Check the proof templates.")
     }
@@ -165,7 +189,7 @@ fn check(core: List[String], constants: List[String], optimizer: List[String]) -
     if identity_error != "" { return Err(identity_error) }
     let failure = verify_comparisons(rules)
     if failure != "" { return Err(failure) }
-    Ok("Verified Vulcan Int addition, subtraction, six comparisons and the shortcut guards for *, / and % over signed 64-bit operands.")
+    Ok("Verified Vulcan Int addition, subtraction, six comparisons, arithmetic shortcuts and Boolean short-circuit guards.")
 }
 
 pub fn verify(directory: String) -> Result[String, String] {
@@ -214,12 +238,19 @@ test "Vulcan source proofs reject incorrect guards, traps and dropped effects" {
         "(b > 0 and a < lo+b) or (b < 0 and a > hi+b)"
     ])
     let constants = join_text([guards, "\n", fill(evaluate_shape(), ["a+b", "a-b"])])
-    let optimizer = fill(vulcan(), [
+    let arithmetic = fill(vulcan(), [
         "r and ((b == 0 and (op == 43 or op == 45)) or (b == 1 and (op == 42 or op == 47)))",
         "l and ((a == 0 and op == 43) or (a == 1 and op == 42))",
         "a < b", "a > b", "a == b", "a != b", "a <= b", "a >= b"
     ])
+    let visit = fill(visit_shape(), ["(op == 260 and value == 0) or (op == 261 and value != 0)"])
+    let optimizer = join_text([arithmetic, "\n", visit])
     assert passes(core, constants, optimizer)
+    assert passes(core, constants, optimizer.split("value == 0").join("0 == value"))
+    assert not passes(core, constants, optimizer.split("value == 0").join("value != 0"))
+    assert not passes(core, constants, optimizer.split("op == 261 and value").join("op == 257 and value"))
+    assert not passes(core, constants, optimizer.split("mem(left) == 1 and").join("mem(left) != 1 and"))
+    assert not passes(core, constants, optimizer.split("v_visit(right, ctx)").join("v_visit(left, ctx)"))
     assert passes(core, constants.split("a+b").join("b+a"), optimizer)
     assert passes(core, constants, optimizer.split("a < b").join("b > a"))
     assert not passes(core, constants.split("a > hi-b").join("a >= hi-b"), optimizer)

@@ -52,3 +52,19 @@ fn main() {
 // case identity-divisor-trap divzero
 fn quotient(x) { 1 / x }
 fn main() { quotient(0) }
+
+// case boolean-shortcut-effects pass false\ntrue\n1\ntrue\n2\nfalse\n
+fn observed(n) { print(n); n == 1 }
+fn main() {
+    print(false and observed(3))
+    print(true or observed(4))
+    print(true and observed(1))
+    false or observed(2)
+}
+
+// case boolean-shortcut-trap divzero false\ntrue\n
+fn main() {
+    print(false and (1 / 0 == 0))
+    print(true or (1 / 0 == 0))
+    false or (1 / 0 == 0)
+}
