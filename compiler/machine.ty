@@ -6,6 +6,15 @@ fn machine_arm() {
     cpu != 2 and cpu != 4 and cpu != 6
 }
 
+fn machine_x86() -> Bool { mem(40) == 2 or mem(40) == 6 }
+
+// Private x86 operations in the reserved UDF range. Each occupies one
+// relocatable instruction site. Only cg_binary, after its guards, can
+// request these. Raw runtime divisions still have independent semantics.
+fn x86_quotient_word() { 47 }
+fn x86_remainder_word() { 37 }
+fn x86_remainder_except_minus_one_word() { 38 }
+
 // Overlay pending operations on the target address table. Marked data is
 // negative, ordinary code is zero and positive values carry the operation.
 // Relocations are still resolved against final addresses after lowering.

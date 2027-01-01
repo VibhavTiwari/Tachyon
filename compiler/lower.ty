@@ -181,6 +181,11 @@ fn cg_binary(op, right) {
     if op == 43 or op == 45 {
         if op == 43 { emit(2868904224) } else { emit(3942646048) } // adds, subs
         cg_test(6, rt("err_overflow"))
+    } else if op == 42 and machine_x86() {
+        // The x86 multiply sets OF exactly when the signed product
+        // cannot fit in Int. Use it before another operation changes it.
+        r_mul(0, 9, 0)
+        cg_test(6, rt("err_overflow"))
     } else if op == 42 {
         emit(2604694826) // smulh x10, x9, x0
         emit(2600500512) // mul x0, x9, x0
@@ -205,7 +210,12 @@ fn cg_binary(op, right) {
                 cg_test(0, rt("err_overflow"))
                 cg_when(divide, pos(), 1)
             }
-            emit(2596277536) // sdiv x0, x9, x0
+            if machine_x86() { emit(x86_quotient_word()) }
+            else { emit(2596277536) } // sdiv x0, x9, x0
+        } else if machine_x86() {
+            if not known { emit(x86_remainder_word()) }
+            else if divisor == -1 { cg_immediate(0, 0) }
+            else { emit(x86_remainder_except_minus_one_word()) }
         } else {
             emit(2596277546) // sdiv x10, x9, x0
             emit(2600510784) // msub x0, x10, x0, x9

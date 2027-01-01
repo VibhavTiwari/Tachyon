@@ -223,6 +223,21 @@ fn x86_immediate(op,w,d,n) {
     0
 }
 
+// The checked Int operators receive x9 as dividend and x0 as divisor.
+// cg_binary guards zero, and MIN / -1 for quotient. MIN % -1 is zero:
+// keep that pair away from IDIV even when the divisor is dynamic.
+fn x86_checked_division(word) {
+    x86_get(0,9)
+    if word == x86_remainder_word() {
+        x86_2(49,210) // xor edx,edx
+        x86_4(73,131,252,255) // cmp r12,-1
+        x86_2(116,5) // je past cqo and idiv
+    }
+    x86_2(72,153) // cqo
+    x86_3(73,247,252) // idiv r12
+    x86_save(0,if word == x86_quotient_word() {0} else {2})
+}
+
 fn x86_division(signed: Bool) {
     // RAX / RCX. A zero divisor or MIN / -1 cannot be given to IDIV:
     // preserve the target-independent guards and the semantics of remainder.
@@ -243,6 +258,20 @@ fn x86_division(signed: Bool) {
     }
     0
 }
+
+// IMUL writes the low half and sets the signed overflow flag. Multiplication
+// commutes, so keep a right operand already in the destination in place.
+// Any spill uses MOV, which preserves OF until the overflow branch.
+fn x86_product(d,n,m) {
+    let dst = x86_reg(d)
+    let reg = if dst < 0 {0} else {dst}
+    x86_get(reg,if d == m {m} else {n})
+    let rhs = x86_read(if d == m {n} else {m},1)
+    x86_4(x86_rex(reg,rhs),15,175,192+x86_mod(reg,rhs))
+    if dst < 0 { x86_save(d,reg) }
+    0
+}
+
 // A two-operand x86 instruction may overwrite its left input. Stage the
 // right input first when it aliases the destination or needs a shift.
 fn x86_binary(code,d,n,m,shift) {
@@ -273,11 +302,13 @@ fn x86_math(w,d,n,m) {
     } else if op == 2315255808 { x86_binary(33,d,n,m,0) }
     else if op == 2852126720 { x86_binary(9,d,n,m,0) }
     else if op == 3388997632 { x86_binary(49,d,n,m,0) }
+    else if op == 2600500224 { x86_product(d,n,m) }
+    else if w == x86_quotient_word() or w == x86_remainder_word() or
+        w == x86_remainder_except_minus_one_word() { x86_checked_division(w) }
     else {
         x86_get(0,n)
         x86_get(1,m)
-        if op == 2600500224 { x86_4(72,15,175,193) }
-        else if op == 2604694528 {
+        if op == 2604694528 {
             x86_3(72,247,233)
             x86_3(72,137,208)
         } else if band(w,4292902912) == 2600501248 {
