@@ -238,6 +238,42 @@ fn x86_checked_division(word) {
     x86_save(0,if word == x86_quotient_word() {0} else {2})
 }
 
+// IMUL writes the low half and sets the signed overflow flag. Multiplication
+// commutes, so keep a right operand already in the destination in place.
+// Any spill uses MOV, which preserves OF until the overflow branch.
+fn x86_imul(reg,rhs) {
+    x86_4(x86_rex(reg,rhs),15,175,192+x86_mod(reg,rhs))
+}
+fn x86_product(d,n,m) {
+    let dst = x86_reg(d)
+    let reg = if dst < 0 {0} else {dst}
+    x86_get(reg,if d == m {m} else {n})
+    x86_imul(reg,x86_read(if d == m {n} else {m},1))
+    if dst < 0 { x86_save(d,reg) }
+    0
+}
+
+// The one-operand signed multiply leaves the high half in RDX.
+fn x86_high_product(d,n,m) {
+    x86_get(0,n)
+    let rhs = x86_read(m,1)
+    x86_3(x86_rex(0,rhs),247,232+band(rhs,7))
+    x86_save(d,2)
+}
+
+// d = a - n*m. Both multipliers are consumed before d can overwrite
+// either input. Keeping the product in RAX lets us subtract in place.
+fn x86_subtract_product(d,n,m,a) {
+    x86_get(0,n)
+    x86_imul(0,x86_read(m,1))
+    let dst = x86_reg(d)
+    let reg = if dst < 0 {1} else {dst}
+    x86_get(reg,a)
+    x86_rr(41,reg,0)
+    if dst < 0 { x86_save(d,reg) }
+    0
+}
+
 fn x86_division(signed: Bool) {
     // RAX / RCX. A zero divisor or MIN / -1 cannot be given to IDIV:
     // preserve the target-independent guards and the semantics of remainder.
@@ -258,20 +294,6 @@ fn x86_division(signed: Bool) {
     }
     0
 }
-
-// IMUL writes the low half and sets the signed overflow flag. Multiplication
-// commutes, so keep a right operand already in the destination in place.
-// Any spill uses MOV, which preserves OF until the overflow branch.
-fn x86_product(d,n,m) {
-    let dst = x86_reg(d)
-    let reg = if dst < 0 {0} else {dst}
-    x86_get(reg,if d == m {m} else {n})
-    let rhs = x86_read(if d == m {n} else {m},1)
-    x86_4(x86_rex(reg,rhs),15,175,192+x86_mod(reg,rhs))
-    if dst < 0 { x86_save(d,reg) }
-    0
-}
-
 // A two-operand x86 instruction may overwrite its left input. Stage the
 // right input first when it aliases the destination or needs a shift.
 fn x86_binary(code,d,n,m,shift) {
@@ -303,20 +325,14 @@ fn x86_math(w,d,n,m) {
     else if op == 2852126720 { x86_binary(9,d,n,m,0) }
     else if op == 3388997632 { x86_binary(49,d,n,m,0) }
     else if op == 2600500224 { x86_product(d,n,m) }
+    else if op == 2604694528 { x86_high_product(d,n,m) }
+    else if band(w,4292902912) == 2600501248 { x86_subtract_product(d,n,m,band(shr(w,10),31)) }
     else if w == x86_quotient_word() or w == x86_remainder_word() or
         w == x86_remainder_except_minus_one_word() { x86_checked_division(w) }
     else {
         x86_get(0,n)
         x86_get(1,m)
-        if op == 2604694528 {
-            x86_3(72,247,233)
-            x86_3(72,137,208)
-        } else if band(w,4292902912) == 2600501248 {
-            x86_4(72,15,175,193)
-            x86_get(1,band(shr(w,10),31))
-            x86_3(72,41,193)
-            x86_3(72,137,200)
-        } else if op == 2596276224 or op == 2596277248 {
+        if op == 2596276224 or op == 2596277248 {
             x86_division(op == 2596277248)
         } else if op == 2596282368 { x86_3(72,211,224) }
         else if op == 2596283392 { x86_3(72,211,232) }
