@@ -102,6 +102,33 @@ fn signatures(dir: String, home: String) -> Result[Int, String] {
     Ok(0)
 }
 
+// Each declaration can be the entry point for static resolution. Compare
+// each layout with its own annotated control because layout affects offsets.
+fn recursive_groups(dir: String, home: String) -> Result[Int,String] {
+    let defs = ["fn first(n: Int) { middle(n) }", "fn middle(n: Int) { last(n) }",
+        "fn last(n: Int) { if n > 0 { 0.25 + first(n-1) } else { 1.5 } }"]
+    let expected = f"{dir}/decimal"
+    write_file(expected,"2.5\n")?
+    for i in 0 until 3 {
+        for j in 0 until 3 {
+            if i == j { continue }
+            let unit = f"{dir}/cycle{i}{j}"
+            let text = [defs.at(i),defs.at(j),defs.at(3-i-j),"fn main() { first(4) }"].join("\n")
+            let annotated = text.split("n: Int) {").join("n: Int) -> Float64 {")
+            write_file(f"{unit}.ty",text)?
+            write_file(f"{unit}-fixed.ty",annotated)?
+            for mode in ["--dev","--production"] {
+                let output = f"{unit}{mode}"
+                build(home,f"{unit}.ty",mode,output)?
+                build(home,f"{unit}-fixed.ty",mode,f"{output}-fixed")?
+                compare(output,f"{output}-fixed")?
+                execute(output,f"{output}.out",expected)?
+            }
+        }
+    }
+    Ok(0)
+}
+
 fn specializations(dir: String, home: String) -> Result[Int, String] {
     let source = f"{dir}/source.ty"
     var pass = 0
@@ -156,6 +183,7 @@ fn run() -> Result[Int, String] {
     let home = f"HOME={folder}"
     byte_checks(dir)?
     signatures(dir, home)?
+    recursive_groups(dir,home)?
     specializations(dir, home)?
     field_names(dir, home)?
     let bad = f"{dir}/bad.ty"

@@ -18,7 +18,11 @@ fn odd(n) { if n == 0 { false } else { even(n-1) } }
 fn main() { even(4) }
 ```
 
-The two stopping cases agree on `Bool`, so this prints `true`. Each combination of input types is checked separately. A cycle inferred from these stopping cases rejects conflicting types, including a mix of whole numbers and decimals. Give an explicit result type when a conversion is intended. A cycle made only of forwarding calls needs a declared result on at least one member. More complex recursive expressions without usable evidence can still default to `Int`.
+The two stopping cases agree on `Bool`, so this prints `true`. Each combination of input types is checked separately. A cycle inferred from these stopping cases rejects conflicting types, including a mix of whole numbers and decimals. Give an explicit result type when a conversion is intended. A cycle made only of forwarding calls needs a declared result on at least one member. If the compiler cannot establish a recursive result, it asks for a base case or an explicit result type.
+
+For example, `fn sum(n) { if n > 0 { 0.25 + sum(n-1) } else { 1.5 } }` returns a decimal. The known arm can also come first. A function forwarding the whole result of a call shares its result constraint. An operator or field access breaks that connection. An exact Boolean condition and the other items in a simple list can constrain a recursive call in those positions.
+
+Fixed tensor dimensions participate in the check. Two direct recursive calls with incompatible fixed result shapes fail during compilation. When the supplied shape is only known at run time, the call still checks the dimensions before using its input. A successful type check cannot prove termination.
 
 File constants use `const NAME = value` on a separate line or before a semicolon. Integer initializers can refer to earlier integer constants in that file. They support parentheses, unary minus and checked arithmetic. A compiler error stops a build with an invalid or overflowing initializer, even for an unused name. Boolean and string initializers are literals. A constant reserves its name in that file. Choose unique names that do not collide with fields or local declarations.
 

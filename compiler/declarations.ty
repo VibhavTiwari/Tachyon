@@ -24,8 +24,8 @@ fn bindname(id, t, mut) {
 // Function descriptor: code position, body, frame size, arity, result,
 // first token, resolution state, next, name, eight (name, type) pairs,
 // runtime groups, early exits, eight extra pairs and the read mask.
-// During resolution, +1 and +2 hold a direct tail caller and a pending
-// base case type. Both slots are replaced when the body has been checked.
+// While a direct tail call is being resolved, +0 and +1 temporarily link
+// the caller to the callee and back. +2 holds conditional type evidence.
 // Tail fields 44..49 describe generic and inferred specializations.
 fn signature() {
     expect(300)
@@ -143,7 +143,11 @@ fn declarations() {
 // A recursive edge must see a stable type before the body has finished.
 fn resolve(f) -> Int {
     if mem(f+6) == 0 {
-        if mem(f+4) == -1 { poke(f+1,tail_caller()) }
+        if mem(f+4) == -1 {
+            let caller = tail_caller()
+            poke(f+1,caller)
+            if caller != 0 { poke(caller,f) }
+        }
         let saved = alloc(5)
         for i in 0 until 5 {
             poke(saved+i, mem(3+i))
@@ -187,6 +191,7 @@ fn resolve(f) -> Int {
             poke(3, mem(body+7))
             fail("A test ends with a step like 'assert result == 42'. Use assert to check this value.")
         }
+        if mem(f+1) != 0 { poke(mem(f+1),0) }
         poke(f+4, answer)
         poke(f+1, body)
         poke(f+2, mem(5))

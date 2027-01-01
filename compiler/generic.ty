@@ -154,7 +154,7 @@ fn generic_match(formal,t,args) -> Int {
     0
 }
 
-fn generic_add(f) {
+fn generic_add(f) -> Int {
     poke(f+7,mem(8))
     poke(8,f)
     resolve(f)

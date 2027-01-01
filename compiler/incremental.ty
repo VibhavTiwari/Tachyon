@@ -79,7 +79,7 @@ fn inc_signature(f) {
     for i in 0 until mem(f+3) { inc_type(paramtype(f,i)) }
     inc_type(mem(f+4))
 }
-fn inc_list(head) {
+fn inc_list(head) -> Int {
     inc_word(countargs(head))
     var arg = head
     while arg != 0 {
