@@ -125,3 +125,42 @@ fn main() { left(4,2) }
 fn left[T](n:Int,x:T) -> T { right[T](n,x) }
 fn right[T](n:Int,x:T) { left[T](n,x) }
 fn main() { if false { left(4,2) } else { 1 } }
+
+// case recursive-tail-base-first pass 1.5\n
+fn rate(n: Int) { if n == 0 { 1.5 } else { rate(n-1) } }
+fn main() { rate(3) }
+
+// case mutual-tail-opposite-arms pass true\nfalse\n
+fn ping(n: Int) { if n > 0 { pong(n-1) } else { true } }
+fn pong(n: Int) { if n == 0 { false } else { ping(n-1) } }
+fn main() { print(ping(4)); pong(4) }
+
+// case mutual-tail-opposite-arms-reversed pass true\nfalse\n
+fn pong(n: Int) { if n == 0 { false } else { ping(n-1) } }
+fn ping(n: Int) { if n > 0 { pong(n-1) } else { true } }
+fn main() { print(ping(4)); pong(4) }
+
+// case mutual-tail-signed-decimals pass -1.5\n2.5\n
+fn debit(n) { if n > 0 { credit(n-1) } else { -1.5 } }
+fn credit(n) { if n == 0 { 2.5 } else { debit(n-1) } }
+fn main() { print(credit(3)); debit(3) }
+
+// case mutual-tail-base-first-generic pass -9223372036854775808\n
+fn debit[T](n:Int,x:T) { if n > 0 { credit[T](n-1,x) } else { (x, -9223372036854775808) } }
+fn credit[T](n:Int,x:T) { if n == 0 { (x, 5) } else { debit[T](n-1,x) } }
+fn main() { credit(3,true)[1] }
+
+// case mutual-tail-base-first-incompatible reject
+fn a(n: Int) { if n == 0 { 1.0 } else { b(n-1) } }
+fn b(n: Int) { if n == 0 { 1 } else { a(n-1) } }
+fn main() { a(2) }
+
+// case mutual-tail-base-first-incompatible-reversed reject
+fn b(n: Int) { if n == 0 { 1 } else { a(n-1) } }
+fn a(n: Int) { if n == 0 { 1.0 } else { b(n-1) } }
+fn main() { a(2) }
+
+// case tail-base-first-no-context-leak pass 2.0\n1\n
+fn cost(flag) { if flag { 1.5 } else { base() } }
+fn base() { 2 }
+fn main() { print(cost(false)); base() - 1 }
