@@ -108,7 +108,7 @@ fn blk_generate(id) {
     need(typ(bound),1)
     expect(44)
     let inline = token() == 300
-    let callback = callback_target(local(0,type2(20,1,0)),0)
+    let callback = callback_element(1,0)
     if inline and mem(callback+1) != 0 {
         fail("Bind the generator to a name with 'let' to save its captures before the loop.")
     }

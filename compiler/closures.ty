@@ -152,7 +152,10 @@ fn closure_call(entry,receiver) -> Int {
 }
 
 fn callback_target(obj,initial) -> Int {
-    let item = itemtype(typ(obj))
+    callback_element(itemtype(typ(obj)),initial)
+}
+
+fn callback_element(item,initial) -> Int {
     var selected = 0
     let at = mem(3)
     let index = if initial == 0 {0} else {1}
