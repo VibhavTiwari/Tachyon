@@ -193,3 +193,35 @@ fn main() {
     for i in 0 until 5 { n = (n + 3000000000) % 3000000001 }
     n
 }
+
+// case range-sum-cancellation pass 2776627963145224192\n-30\n16\n64\n
+fn series(x, k) {
+    var n = x
+    for i in 0 until 3 { n = n + i * k }
+    n
+}
+fn main() {
+    print(series(-9223372036854775808, 4000000000000000000))
+    print(series(0, -10))
+    var n = 1
+    for i in 0 until 6 { n = n + i }
+    print(n)
+    for i in 0 until 4 { n = n - -12 }
+    n
+}
+
+// case range-sum-product-trap overflow
+fn main() {
+    var n = -9223372036854775808
+    for i in 0 until 3 { n = n + 4611686018427387904 * i }
+    n
+}
+
+// case range-sum-nonlinear pass 30\n720\n
+fn main() {
+    var n = 0
+    for i in 0 until 5 { n = n + i * i }
+    print(n)
+    for i in 0 until 4 { n = n + i * n }
+    n
+}
