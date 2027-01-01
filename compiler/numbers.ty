@@ -248,6 +248,7 @@ fn tensor_binary(id, n, item) {
         if mem(7) != 0 {
             if dtype(item) == 7 { require_runtime(64) }
             if dtype(item) == 8 { require_runtime(65) }
+            if dtype(item) == 0 { require_runtime(66) }
         }
         native("rt_matmul", n, result, 0)
     }

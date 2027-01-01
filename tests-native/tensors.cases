@@ -641,3 +641,37 @@ fn main() {
     let b = Float64(tensor([[0,1,0,0],[0,1,0,0],[0,-1,0,0]]))
     a.matmul(b).at(0,0)
 }
+
+// case tensor-tile-int-extremes pass 3221225472\n-3221127168\n-6\n
+fn main() {
+    let a = fill(-32768, [4,3])
+    print(a.matmul(fill(-32768, [3,5])).at(3,3))
+    print(a.matmul(fill(32767, [3,5])).at(1,4))
+    fill(2,[4,3]).matmul(fill(-1,[3,5])).at(2,1)
+}
+
+// case tensor-tile-int-scalar-fallback pass 65536\n-65538\n0\n
+fn main() {
+    print(fill(32768,[4,2]).matmul(fill(1,[2,4])).at(0,0))
+    print(fill(1,[4,2]).matmul(fill(-32769,[2,4])).at(3,3))
+    fill(7,[4,0]).matmul(fill(8,[0,4])).at(3,3)
+}
+
+// case tensor-tile-int-last-column pass 14\n36\n
+fn main() {
+    let a = fill(2,[4,2])
+    let b = tensor([[1,2,3,4,5,6,7,8,9],[1,2,3,3,5,6,7,8,9]])
+    let c = a.matmul(b)
+    print(c.at(0,3))
+    c.at(3,8)
+}
+
+// case tensor-tile-int-input-overflow overflow
+fn main() {
+    fill(2,[4,2]).matmul(tensor([[0,0,0,0],[0,0,0,9223372036854775807]])).at(0,0)
+}
+
+// case tensor-tile-int-accumulator-overflow overflow
+fn main() {
+    fill(4611686018427387904,[4,2]).matmul(fill(1,[2,4])).at(0,0)
+}

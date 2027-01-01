@@ -96,6 +96,33 @@ fn x86_matrix(w) {
         x86_4(15,194,210,3) // cmpunordps/pd xmm2,xmm2
         x86_3(15,80,194) // movmskps eax,xmm2
         x86_save(16,0)
+    } else if w == 1798 {
+        x86_get(0,16)
+        x86_4(102,72,15,110)
+        x86_byte(192) // movq xmm0,rax
+        x86_4(102,15,108,192) // punpcklqdq xmm0,xmm0
+        x86_3(15,40,200) // movaps xmm1,xmm0
+        x86_byte(184)
+        x86_u32(2147483648)
+        x86_4(102,15,110,232) // movd xmm5,eax
+        x86_4(102,15,108,237) // punpcklqdq xmm5,xmm5
+    } else if w == 1799 {
+        // Only the low word in each 64-bit lane of A is nonzero. PMADDWD
+        // therefore returns [signed product, 0] for each lane.
+        let base = x86_base(10)
+        if base >= 8 { x86_byte(65) }
+        x86_2(15,183)
+        x86_offset(0,base,0) // movzx eax,word [A]
+        x86_4(102,15,110,208) // movd xmm2,eax
+        x86_4(102,15,108,210) // punpcklqdq xmm2,xmm2
+        x86_matrix_mem(0,16,3,9,0)
+        x86_matrix_mem(0,16,4,9,16)
+        x86_4(102,15,245,218) // pmaddwd xmm3,xmm2
+        x86_4(102,15,245,226) // pmaddwd xmm4,xmm2
+        x86_4(102,15,239,221) // pxor xmm3,xmm5
+        x86_4(102,15,239,229) // pxor xmm4,xmm5
+        x86_4(102,15,212,195) // paddq xmm0,xmm3
+        x86_4(102,15,212,204) // paddq xmm1,xmm4
     } else {
         x86_matrix_mem(0,17,0,14,0)
         x86_matrix_mem(0,17,1,14,16)
@@ -146,7 +173,7 @@ fn x86_instruction(i,w) {
         x86_double(w,d,n,m)
     } else if w == 3556773889 {
         x86_system(i)
-    } else if w >= 1792 and w <= 1797 {
+    } else if w >= 1792 and w <= 1799 {
         x86_matrix(w)
     } else if w != 3573751839 {
         x86_math(w,d,n,m)
