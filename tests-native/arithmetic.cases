@@ -625,3 +625,46 @@ fn main() { let x = 5 - 7 let ok = x == -2 if ok { 9 } else { 6 } }
 
 // case optimizer-and-call-equivalence-43 pass 5\n
 fn main() { let x = -3 let y = x * x y + x - 1 }
+
+// case checked-product-exact-limits pass -9223372036854775808\n9223372036854775807\n9\n
+fn product(x,y) { let z = x*y; if z < 0 { z } else { z % -9223372036854775808 } }
+fn main() {
+    print(product(-4611686018427387904,2))
+    print(product(1317624576693539401,7))
+    product(-3,-3)
+}
+
+// case checked-product-negative-overflow overflow 3\n
+fn product(x,y) { print(y); x*y }
+fn main() { product(-3074457345618258603,3) }
+
+// case checked-product-min-negated overflow -1\n
+fn product(x,y) { print(y); x*y }
+fn main() { product(-9223372036854775808,-1) }
+
+// case checked-remainder-signs pass 0\n-1\n-2\n2\n0\n0\n
+fn remainder(x,y) { let r = x%y; if r == 0 { 0 } else { r } }
+fn main() {
+    print(remainder(-9223372036854775808,-1))
+    print(remainder(-9223372036854775808,-7))
+    print(remainder(-23,3))
+    print(remainder(23,-3))
+    print(remainder(-1,-1))
+    remainder(0,1)
+}
+
+// case checked-remainder-effects pass -9223372036854775808\n0\n-23\n-2\n
+fn observed(x) { print(x); x }
+fn main() { print(observed(-9223372036854775808) % -1); observed(-23) % 7 }
+
+// case checked-remainder-zero divzero 0\n
+fn remainder(x,y) { print(y); x%y }
+fn main() { remainder(-9223372036854775808,0) }
+
+// case checked-division-overflow overflow -1\n
+fn quotient(x,y) { print(y); x/y }
+fn main() { quotient(-9223372036854775808,-1) }
+
+// case checked-division-zero divzero 0\n
+fn quotient(x,y) { print(y); x/y }
+fn main() { quotient(-9223372036854775808,0) }

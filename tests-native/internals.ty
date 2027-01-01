@@ -29,7 +29,24 @@ fn expect_bytes(base, expected: String) {
     0
 }
 
+fn check_x86_products() {
+    let base = alloc(12)*8
+    poke(70, base)
+    poke(73, 0)
+    poke(74, 96)
+    x86_product(0, 9, 0)
+    x86_high_product(2, 0, 10)
+    x86_subtract_product(0, 2, 11, 0)
+    expect_bytes(base, "4c0fafe34c89e049f7ef4989d64c89f0490fafc34929c4")
+    // Both operands spilled, the destination aliases the right input.
+    x86_product(3, 4, 3)
+    expect_bytes(base+23, "488b4598488b4da0480fafc148894598")
+    x86_checked_division(x86_remainder_word())
+    expect_bytes(base+39, "4889d831d24983fcff7405489949f7fc4989d4")
+}
+
 fn check_instructions() {
+    check_x86_products()
     let base = mem(21) * 8 + pos() * 4
     r_stp_pre(29, 30, 31, -16)
     r_add_imm(29, 31, 0)
