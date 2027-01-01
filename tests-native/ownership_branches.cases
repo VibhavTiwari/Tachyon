@@ -283,3 +283,40 @@ fn main() {
     let xs = [7]
     total(xs, if true { return 7 } else { 3 })
 }
+
+// case pending-read-propagate pass 9\n12\n9\nmissing\n
+fn obtain(read xs: List[Int], yes: Bool) -> Result[Int,String] {
+    print(xs.sum())
+    if yes { Ok(xs.first()) } else { Err("missing") }
+}
+fn add(read xs: List[Int], n) { xs.sum() + n }
+fn run(yes: Bool) -> Result[Int,String] {
+    let xs = [3,6]
+    let view = borrow(xs)
+    Ok(add(view, obtain(view, yes)?))
+}
+fn main() {
+    for yes in [true,false] {
+        match run(yes) { Ok(n) => print(n), Err(reason) => print(reason) }
+    }
+}
+
+// case pending-read-propagate-rebind reject
+fn obtain(n: Int) -> Result[Int,String] { Ok(n) }
+fn add(read xs: List[Int], n) { xs.sum() + n }
+fn run() -> Result[Int,String] {
+    var xs = [7]
+    Ok(add(xs, obtain(if true { xs = [5]; 1 } else { 0 })?))
+}
+fn main() { 0 }
+
+// case pending-read-propagate-writer reject
+fn obtain(n: Int) -> Result[Int,String] { Ok(n) }
+fn add(read xs: List[Int], read ys: List[Int], n) { xs.sum() + ys.sum() + n }
+fn run() -> Result[Int,String] {
+    let xs = [8]
+    var ys = [7]
+    let writer = exclusive(ys)
+    Ok(add(xs, writer, obtain(if true { writer = [5]; 1 } else { 0 })?))
+}
+fn main() { 0 }

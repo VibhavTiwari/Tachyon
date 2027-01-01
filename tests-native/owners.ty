@@ -149,6 +149,38 @@ fn check_loan_paths() {
     0
 }
 
+fn checked_row(path: Int) -> Result[List[Int],String] {
+    if path == 1 { return Err("unavailable") }
+    if path == 2 { cancel() }
+    Ok([4,5])
+}
+
+fn combine_rows(read left: List[Int], extra: List[Int], read right: List[Int], last: List[Int]) {
+    left.sum() + extra.sum() + right.sum() + last.sum()
+}
+
+// On the two failing paths the call never takes ownership of the staged
+// temporary [3]. Neither read may add another drop for the shared slot.
+fn pending_read(path: Int) -> Result[Int,String] {
+    let data = [1,2]
+    let view = borrow(data)
+    Ok(combine_rows(view, [3], view, checked_row(path)?))
+}
+
+fn check_pending_reads() {
+    let baseline = live_blocks()
+    for i in 0 until 3000 {
+        let path = i % 3
+        match pending_read(path) {
+            Ok(n) => { if path != 0 or n != 18 { quit(1) } },
+            Err(reason) => {
+                if path == 0 or reason != (if path == 1 { "unavailable" } else { "cancelled" }) { quit(1) }
+            }
+        }
+        if live_blocks() != baseline { quit(1) }
+    }
+}
+
 fn stop(n) -> Result[Int, String] {
     for j in 1 to 2 {
         let file = open_file("examples/report/orders.csv")?
@@ -281,6 +313,7 @@ fn main() {
     transfer_checks()
     views()
     check_loan_paths()
+    check_pending_reads()
     check_tensor_tree()
     tensor_sizes()
     verify_exits()

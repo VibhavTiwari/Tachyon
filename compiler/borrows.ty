@@ -229,12 +229,14 @@ fn call_argument(f,index,hint) -> Int {
 // Later inputs may use nested calls or branches. A callee has a
 // separate frame. Check its argument expressions in the current frame.
 // Reject writes to a pending read slot, even through a writer with a
-// different name. Stay conservative for exits, loops and unknown nodes.
+// different name. A propagated Err skips the call and unwinds the staged
+// owners. On success the operand of '?' must satisfy the same checks as
+// any other expression. Stay conservative for explicit exits and loops.
 fn stable_argument(node,depth,first,stop,f) -> Bool {
     let op = mem(node)
     if node == 0 or op == 1 or op == 2 or op == 14 { true }
     else if depth == 0 { false }
-    else if op == 10 or op == 11 or op == 16 {
+    else if op == 10 or op == 11 or op == 16 or op == 24 {
         stable_argument(mem(node+1),depth-1,first,stop,f)
     } else if op == 9 {
         stable_argument(mem(node+2),depth-1,first,stop,f) and

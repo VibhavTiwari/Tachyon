@@ -70,7 +70,9 @@ fn main() {
 }
 ```
 
-This prints 17. The compiler checks later arguments before allowing the first read to stay active. Nested calls, field reads and conditional expressions can use the same data. A later argument may change an unrelated variable. It cannot replace any pending read's storage, even via an exclusive view with a different name. For later arguments containing loops, early exits or expressions beyond the checker's depth limit, calculate the value in a separate statement first.
+This prints 17. The compiler checks later arguments before allowing the first read to stay active. Nested calls, field reads and conditional expressions can use the same data. A later argument may change an unrelated variable. It cannot replace any pending read's storage, even via an exclusive view with a different name.
+
+A later argument can use `?`, as in `combine(view, read_input[Int]()?)` inside a function returning `Result[Int, String]`. The compiler checks the expression before `?` for writes to the borrowed storage. If it returns an error, the function releases the arguments it already owns and returns the error without calling `combine`. A borrowed argument adds no owner to release. For later arguments containing loops, explicit early returns or expressions beyond the checker's depth limit, calculate the value in a separate statement first.
 
 ## Pass an owner through a call
 
