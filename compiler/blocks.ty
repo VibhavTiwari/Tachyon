@@ -288,7 +288,7 @@ fn parseblock(hint) -> Int {
         let node = blk_statement(hint)
         // Functions with only scalars and literal text have no owners.
         if mem(41) != 0 or band(mem(mem(7)+25),1) != 0 {
-            if mem(node) == 3 or mem(node) == 12 or mem(node) == 15 or mem(node) == 23 {
+            if mem(node) == 3 or mem(node) == 12 or mem(node) == 13 or mem(node) == 15 or mem(node) == 23 {
                 ownership_step(node)
             }
         }

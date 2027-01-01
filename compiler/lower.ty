@@ -368,6 +368,20 @@ fn cg_update(slot, flag, target, borrowed: Bool) {
     if borrowed { done } else { cg_end(done); 0 }
 }
 
+// A successful in-place edit returns its receiver. With a plain borrow
+// skip the redundant drop and store. A temporary still needs an owner
+// for the result before cleanup releases the staged inputs.
+fn cg_edit_result(slot, free, borrowed: Bool) {
+    cg_load(9,31,if borrowed { slot } else { free })
+    cg_compare(0,9)
+    let copy = emit(0)
+    var skip = 0
+    if borrowed { skip = emit(0) }
+    else { cg_call_native(rt("rt_retain")) }
+    cg_when(copy,pos(),1)
+    skip
+}
+
 fn cg_call(n, free, tail, update, stop, replacement) {
     let native = mem(n) == 13
     let target = if native { native_target(mem(n + 1)) } else { mem(n + 1) }
@@ -396,18 +410,20 @@ fn cg_call(n, free, tail, update, stop, replacement) {
     // parameters together after evaluating the last argument. No future
     // argument can read a slot after we start replacing its value.
     let transfer = again and mem(105) != 0 and count == staged
+    let borrowed = update >= 0 and (staged == 0 or edit_args(first))
     // Evaluate complex arguments from left to right. A suffix of plain
     // scalar loads cannot modify any earlier arguments.
     arg = first
     var i = 0
     while i < staged {
-        if taken != 0 and band(taken,shl(1,i)) != 0 { cg_direct(arg,0) }
+        let receiver = i == 0 and borrowed
+        if receiver or (taken != 0 and band(taken,shl(1,i)) != 0) { cg_direct(arg,0) }
         else { cg_expr(arg, free + i, 0) }
         if transfer and i + 1 == count {
             cg_save(0, i)
         } else if staged != 1 or again or cg_owned(arg) {
             cg_save(0, free + i)
-            if cg_owned(arg) { cg_owner(free + i) }
+            if not receiver and cg_owned(arg) { cg_owner(free + i) }
         }
         i = i + 1
         arg = mem(arg + 5)
@@ -442,17 +458,18 @@ fn cg_call(n, free, tail, update, stop, replacement) {
     if native {
         let action = cg_intrinsic(target)
         if update >= 0 and mem(n+3) == 11 {
-            cg_immediate(2,if staged == 0 {1} else {2})
+            cg_immediate(2,if borrowed {1} else {2})
             cg_load(3,31,update)
             cg_call_native(rt("rt_grow_push"))
+            skip = cg_edit_result(update,free,borrowed)
         } else if update >= 0 and (mem(n+3) == 8 or mem(n+3) == 9) {
-            cg_immediate(3,if staged == 0 {1} else {2})
+            cg_immediate(3,if borrowed {1} else {2})
             cg_load(4,31,update)
             cg_immediate(5,if mem(n+3) == 8 {16} else {8})
             cg_call_native(rt("rt_index_edit"))
-            cg_native_result(n,if staged == 0 {update} else {free})
+            skip = cg_edit_result(update,free,borrowed)
         } else if update >= 0 {
-            skip = cg_update(update, mem(n + 3), target, staged == 0)
+            skip = cg_update(update, mem(n + 3), target, borrowed)
         } else if action != 0 {
             cg_inline(action)
         } else {
@@ -552,10 +569,9 @@ fn cg_field(n, free) {
 
 fn cg_bind(slot, rhs, replacing, free) {
     var reuse = false
-    if replacing != 0 and mem(rhs) == 13 and layout(mem(rhs + 6)) == 0 {
-        let flag = mem(rhs + 3)
+    if replacing != 0 and mem(rhs) == 13 and inline_edit(rhs) {
         let receiver = mem(rhs + 2)
-        reuse = (flag == 5 or flag == 6 or flag == 8 or flag == 9 or flag == 11) and mem(receiver) == 2 and mem(receiver + 1) == slot
+        reuse = mem(receiver) == 2 and mem(receiver + 1) == slot
     }
     let replacement = if replacing != 0 and mem(rhs) == 12 and cg_owned(rhs) {
         cg_replacement(slot,rhs)
@@ -1272,6 +1288,17 @@ fn cg_expr(n, free, tail) -> Int {
         cg_expr(a, free, 0)
         cg_immediate(9, 1)
         emit(3405775136) // sub x0, x9, x0
+    } else if op == 13 and b != 0 and mem(b) == 2 and mem(b+4) == 2 and inline_edit(n) and
+            edit_args(b) and cg_take(mem(159),b) {
+        // The receiver is dead in this scope. Transfer its owner to the
+        // result on identity, otherwise release it after the copy succeeds.
+        let slot = mem(b+1)
+        let skip = cg_call(n, free, 0, slot, -1, 0)
+        cg_move(24,0)
+        cg_load(0,31,slot)
+        cg_call_native(rt("rt_drop"))
+        cg_move(0,24)
+        cg_end(skip)
     } else if op == 12 or op == 13 {
         cg_call(n, free, tail, -1, -1, 0)
     } else if op == 14 {

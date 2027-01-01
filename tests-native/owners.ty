@@ -96,7 +96,34 @@ fn last_use() {
     if retains() != baseline or allocations() != start + 2 { quit(1) }
     0
 }
+fn edit_pair(xs: List[Int], n) {
+    let first = xs.update(0, n * 2)
+    first.update(1, n + 1)
+}
+
+fn edit_chain() {
+    var xs = [0, 0]
+    var data = bytes([0, 0])
+    var table = {1: 0}
+    var values = set([7])
+    let before = allocations()
+    let calls = retains()
+    for i in 1 to 10000 {
+        xs = edit_pair(xs, i)
+        data = data.update(i % 2, i % 128)
+        table = table.put(1, i + 1)
+        values = values.insert(7)
+    }
+    if allocations() != before or retains() != calls { quit(1) }
+    if xs.sum() != 30001 or data.sum() != 31 or table.get_or(1, 0) != 10001 or values.len() != 1 { quit(1) }
+    let old = xs
+    xs = edit_pair(xs, 3)
+    if allocations() != before + 1 or old.sum() != 30001 or xs.sum() != 10 { quit(1) }
+    0
+}
+
 fn transfer_checks() {
+    edit_chain()
     let initial = retains()
     let count = allocations()
     let first = [4, 5]
@@ -332,7 +359,9 @@ fn verify_exits() {
 fn append_growth() {
     let before = allocations()
     var xs: List[Int] = []
+    let calls = retains()
     for i in 1 to 131072 { xs = xs.push(i) }
+    if retains() != calls { quit(1) }
     if allocations()-before > 18 { quit(1) }
     if xs.len() != 131072 or xs.sum() != 8590000128 { quit(1) }
     let old = xs

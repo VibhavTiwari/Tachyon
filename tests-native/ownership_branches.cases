@@ -320,3 +320,74 @@ fn run() -> Result[Int,String] {
     Ok(add(xs, writer, obtain(if true { writer = [5]; 1 } else { 0 })?))
 }
 fn main() { 0 }
+
+// case edit-direct-and-alias pass 8\n6\n8\n
+fn edit(xs: List[Int], n) {
+    let first = xs.update(0, n + 1)
+    first.update(1, n - 1)
+}
+fn main() {
+    let xs = [2, 4]
+    let saved = xs
+    let result = edit(xs, 4)
+    print(result.sum())
+    print(saved.sum())
+    result.sum()
+}
+
+// case edit-live-view pass 9\n6\n
+fn main() {
+    let a = [2, 4]
+    let original = a.slice(0, 2)
+    let result = a.update(0, 5)
+    print(result.sum())
+    original.sum()
+}
+
+// case edit-live-borrow pass 12\n9\n
+fn main() {
+    let xs = [4, 5]
+    let view = borrow(xs)
+    let ys = xs.update(0, 7)
+    print(ys.sum())
+    view.sum()
+}
+
+// case edit-append-rebound pass 13\n
+fn main() {
+    var xs = [2, 3]
+    xs = xs.push(1)
+    xs = xs.push(if true { xs = [200]; 7 } else { 0 })
+    xs.sum()
+}
+
+// case edit-read-input reject
+fn changed(read xs: List[Int]) { xs.update(0, 5) }
+fn main() {
+    let a = [2, 4]
+    print(changed(a).sum())
+    a.sum()
+}
+
+// case edit-bytes-view pass 7\n5\n
+fn main() {
+    let data = bytes([2, 3])
+    let first = data.slice(0, 2)
+    let result = data.update(1, 5)
+    print(result.sum())
+    first.sum()
+}
+
+// case edit-in-place-bounds bounds
+fn main() {
+    let xs = [2, 4]
+    let result = xs.update(2, 9)
+    result.sum()
+}
+
+// case edit-in-place-order overflow
+fn main() {
+    let xs = [2, 4]
+    let result = xs.update(2, 9223372036854775807 + 1)
+    result.sum()
+}

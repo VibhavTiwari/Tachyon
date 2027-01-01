@@ -78,6 +78,23 @@ This prints 17. The compiler checks later arguments before allowing the first re
 
 A later argument can use `?`, as in `combine(view, read_input[Int]()?)` inside a function returning `Result[Int, String]`. The compiler checks the expression before `?` for writes to the borrowed storage. If it returns an error, the function releases the arguments it already owns and returns the error without calling `combine`. A borrowed argument adds no owner to release. For later arguments containing loops, explicit early returns or expressions beyond the checker's depth limit, calculate the value in a separate statement first.
 
+## Edit a buffer on its last use
+
+```tachyon
+fn set_pair(values: List[Int], n) {
+    let first = values.update(0, n * 2)
+    first.update(1, n + 1)
+}
+
+fn main() { set_pair([0, 0], 4).sum() }
+```
+
+This returns 13. The two names can use the same storage. Each edit is the last use of its input, and the compiler can transfer that input's cleanup responsibility to its result. Calling code that still needs the previous contents keeps an independent owner. A shared buffer or view forces a copy on the first write.
+
+This works for scalar list and byte updates, scalar list appends, map writes and set insertions with inline contents. The compiler can also borrow the receiver while evaluating a simple scalar expression such as `n + 1`. It preserves bounds, byte range and overflow checks. Calls and expressions that could replace the receiver or exit early keep the ordinary staged evaluation.
+
+[Instrumented tests](../tests-native/owners.ty) exercise 10,000 rounds of list, byte, map and set edits in each mode. After initialisation they require zero allocations and zero retains. Keeping another owner of the list then requires exactly one copy for both edits.
+
 ## Pass an owner through a call
 
 ```tachyon
