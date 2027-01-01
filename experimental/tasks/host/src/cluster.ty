@@ -61,6 +61,46 @@ fn test_events(w: String) -> Result[Int,String] {
     Ok(0)
 }
 
+fn test_worker_loss(w: String) -> Result[Int,String] {
+    let dir = f"{w}/worker-loss"
+    start(w,dir)?
+    check(apply_live(w,dir,"v1 30 7")? == 7,"First transition.")?
+    submit("v1 32 5")?
+    submit("v1 31 -3")?
+    begin()?
+    // Let the old process compute the reply, then discard its socket.
+    let s = mem(6011)
+    check(lane_ready(s,2000) == 1 and worker_cancel(s) == -2,"Cannot interrupt counter.")?
+    close(s)
+    check(finish_live(w,dir)? == 12 and count() == 2,"Lost or repeated update.")?
+    check(apply_live(w,dir,"v1 32 5")? == 12 and count() == 2,"Duplicate queued retry.")?
+    check(not yes(submit("v1 32 4")),"Conflicting retry.")?
+    // Losing a worker before the write must not bypass image validation.
+    let next = mem(6011)
+    check(worker_cancel(next) == -2,"Cannot stop counter.")?
+    close(next)
+    let path = f"{w}/v1.sha"
+    let digest = header_line(path)?
+    write_file(path,"wrong")?
+    check(not yes(apply_live(w,dir,"v1 31 -3")) and count() == 2 and state() == 12,"Untrusted recovery.")?
+    write_file(path,digest)?
+    let previous = header_line(f"{dir}/head")?
+    check(apply_live(w,dir,"v1 31 -3")? == 9 and count() == 3,"Missing queued command.")?
+    shutdown()
+    // Simulate a crash after the last full append but before advancing
+    // the marker. Recovery must resolve the ambiguity before accepting IDs.
+    let log = open_file(f"{dir}/log")?
+    read_line(log)?
+    read_line(log)?
+    write_file(f"{dir}/pending",concat(read_line(log)?,"\n"))?
+    write_file(f"{dir}/head",concat(previous,"\n"))?
+    start(w,dir)?
+    check(apply_live(w,dir,"v1 31 -3")? == 9,"Ambiguous append retried twice.")?
+    check(apply_live(w,dir,"v2 32 add 5")? == 12 and count() == 3 and state() == 9,"Recovery changed history.")?
+    shutdown()
+    Ok(0)
+}
+
 pub fn swaps(w: String, dir: String, round: Int) -> Result[Int,String] {
     let id = round*2
     let next = id+1
@@ -261,6 +301,7 @@ pub fn test_live(work: String) -> Result[Int,String] {
         directory(w)?
         images(w,mode,true)?
         test_events(w)?
+        test_worker_loss(w)?
         test_upgrade(w)?
         replicas(w)?
         print(f"Crash recovery, migration, replication and rollback checks passed {mode}.")
