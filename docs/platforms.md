@@ -119,8 +119,11 @@ Run from a trusted checkout on Linux x86-64 or Apple Silicon. The [comparison to
 ```text
 ./bin/tachyon run tools/compare-rust.ty --production -- --control control
 ./bin/tachyon run tools/compare-rust.ty --production -- /absolute/path/to/rustc trial
+./bin/tachyon run tools/compare-rust.ty --production -- /absolute/path/to/rustc counted --runtime-count
 ```
 
 The second command prints the Rust version, warms both compilers once and runs 30 alternating pairs. It writes the two programs, executables and raw data under `build/comparison-trial`. The directory must be new. It runs both binaries with the same input, checks the answer after ten million multiply, add and remainder steps and rejects failed runs. Rust uses optimisation level 3 and overflow checks. Tachyon uses production mode.
+
+The third command gives both programs an extra input at launch. The byte `A` selects ten million iterations. This keeps the loop count unknown during compilation. Use it to measure the loop separately from any optimisation that combines a fixed number of updates. You can run the same control without Rust by passing `--control counted --runtime-count` in a fresh directory.
 
 Each row records build CPU time and execution CPU time separately, in microseconds. Build time includes each tool's launcher and linker. Execution includes process startup and validation. This is a small integer workload with two input seeds. The previous 3.24× result in the [audit](audit.md) compared two Tachyon revisions compiling generic records. It says nothing about Rust or the speed of programs compiled by either language.
