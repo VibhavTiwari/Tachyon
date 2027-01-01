@@ -234,6 +234,7 @@ fn generic_target(base,args,values,at) -> Int {
         poke(base+45,f)
         poke(f+3,mem(base+3))
         poke(f+4,generic_substitute(mem(base+4),args))
+        poke(f+49,mem(f+4))
         poke(f+5,mem(base+5))
         for i in 0 until mem(base+3) {
             let position = paramposition(f,i)

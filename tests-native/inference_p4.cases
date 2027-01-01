@@ -115,3 +115,13 @@ fn forward(n: Int) { step(n) }
 fn step(n: Int) { if n > 0 { relay(n-1) } else { 2.5 } }
 fn relay(n: Int) { forward(n) }
 fn main() { forward(7) }
+
+// case mutual-tail-generic-no-base reject
+fn left[T](n:Int,x:T) { right[T](n,x) }
+fn right[T](n:Int,x:T) { left[T](n,x) }
+fn main() { left(4,2) }
+
+// case mutual-tail-generic-explicit-base pass 1\n
+fn left[T](n:Int,x:T) -> T { right[T](n,x) }
+fn right[T](n:Int,x:T) { left[T](n,x) }
+fn main() { if false { left(4,2) } else { 1 } }

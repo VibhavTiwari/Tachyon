@@ -44,6 +44,7 @@ fn inferred_target(base,head) -> Int {
                 f = newfn()
                 poke(f+3,mem(base+3))
                 poke(f+4,mem(base+49))
+                poke(f+49,mem(f+4))
                 poke(f+5,mem(base+5))
                 poke(f+8,module_private(mem(base+8)))
                 poke(f+43,mem(base+43))
