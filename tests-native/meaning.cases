@@ -367,3 +367,46 @@ fn main() { let twice = 7; 3.twice() }
 
 // case generate-shadowed-by-scalar reject
 fn main() { let generate = 2; for x in generate(3, fn(i) { i }) { print(x) } }
+
+// case overload-sibling-base-first pass 1.5\n0.0\n
+fn amount(x: Int) { if x > 0 { amount(false) } else { 0 } }
+fn amount(x: Bool) { 1.5 }
+fn main() { print(amount(1)); amount(0) }
+
+// case overload-sibling-base-reversed pass 1.5\n0.0\n
+fn amount(x: Bool) { 1.5 }
+fn amount(x: Int) { if x > 0 { amount(false) } else { 0 } }
+fn main() { print(amount(1)); amount(0) }
+
+// case generate-own-scope-move pass 0\n1\n
+fn row(i) { [i] }
+fn main() {
+    for xs in generate(2, row) {
+        let moved = move(xs)
+        print(moved.first())
+    }
+}
+
+// case generate-reuse-after-move reject
+fn row(i) { [i] }
+fn main() {
+    for xs in generate(2, row) {
+        let moved = move(xs)
+        print(xs.first())
+    }
+}
+
+// case generate-nested-move reject
+fn row(i) { [i] }
+fn main() {
+    for xs in generate(2, row) {
+        if xs.first() > 0 { let moved = move(xs); print(moved.first()) }
+    }
+}
+
+// case generate-shadowed-owner reject
+fn row(i) { [i] }
+fn main() {
+    let xs = [5]
+    for xs in generate(2, row) { print(xs.first()) }
+}

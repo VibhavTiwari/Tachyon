@@ -117,6 +117,9 @@ fn blk_generate(id) {
     let value = checked_call(mem(callback),args)
     let env = mem(4)
     let step = store(bindname(id,typ(value),0),value)
+    // The generated let is the first statement inside the loop. Its
+    // owner can move there, but cannot move from a nested scope.
+    poke(mem(4)+7,mem(150)+1)
     let body = blk_loopbody()
     poke(body+1,linknodes(step,mem(body+1)))
     poke(4,env)
