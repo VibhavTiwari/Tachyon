@@ -719,17 +719,37 @@ fn cg_register_range(n, slot, term, step, op, product: Bool) -> Bool {
     true
 }
 
+// Composition of two affine maps is affine. For a known trip count, square
+// the map once per bit and apply the composed map to the runtime seed. This
+// needs at most 63 rounds. The caller has proved the original loop cannot
+// overflow. The second bound d*d <= MAX covers composition and final use.
+fn cg_compose_residue(count, scale, bias, d) {
+    var m = 1
+    var c = 0
+    var a = scale % d
+    var b = bias % d
+    var bits = count
+    while bits > 0 {
+        if band(bits, 1) != 0 {
+            m = (a * m) % d
+            c = (a * c + b) % d
+        }
+        b = (a * b + b) % d
+        a = (a * a) % d
+        bits = shr(bits, 1)
+    }
+    cg_immediate(9, m)
+    r_mul(0, 0, 9)
+    cg_immediate(10, c)
+    r_add(0, 0, 10)
+    r_sdiv(2, 0, 11)
+    r_msub(0, 2, 11, 0)
+}
+
 // Keep a representative in [0, 2*d) between iterations, then reduce it
 // once on exit. No intermediate value is visible outside this one assignment.
 // mode = -1 for a power of two, k for 2^k-1, 0 for a reciprocal.
-fn cg_residue_loop(slot, scale, bias, d, mode, negative: Bool) {
-    cg_load(0, 31, slot)
-    // Negating MIN wraps at instruction level. The unsigned guard below
-    // also rejects that bit pattern. The fallback rereads the original slot.
-    if negative { r_sub(0, 31, 0) }
-    cg_immediate(11, d)
-    cg_compare(0, 11)
-    let fallback = emit(0)
+fn cg_residue_loop(scale, bias, d, mode) {
     if mode == -1 { r_sub_imm(11, 11, 1) }
     if scale != 1 { cg_immediate(9, scale) }
     if mode == 0 {
@@ -761,9 +781,7 @@ fn cg_residue_loop(slot, scale, bias, d, mode, negative: Bool) {
         r_sub(0, 0, 11)
         cg_when(small, pos(), 3)
     }
-    if negative { r_sub(0, 31, 0) }
-    cg_save(0, slot)
-    fallback
+    0
 }
 
 fn cg_residue_mode(scale, bias, d) {
@@ -805,16 +823,31 @@ fn cg_residue_range(n, free, slot, rhs) -> Bool {
     else if not cg_range_slot(value, slot) or scale < 1 or bias < 0 { false }
     else if scale > (9223372036854775807 - bias) / (if band(d, d - 1) == 0 { d - 1 } else { 2 * d - 1 }) { false }
     else {
-        let mode = cg_residue_mode(scale, bias, d)
-        cg_direct(mem(n + 3), 1)
-        cg_compare(1, 31)
-        let empty = emit(0)
-        let fallback = cg_residue_loop(slot, scale, bias, d, mode, negative)
+        let bound = mem(n + 3)
+        let count = if mem(bound) == 1 { mem(bound + 1) } else { 0 }
+        cg_load(0, 31, slot)
+        // Negating MIN wraps at instruction level. The unsigned guard also
+        // rejects that bit pattern. The fallback rereads the original slot.
+        if negative { r_sub(0, 31, 0) }
+        cg_immediate(11, d)
+        cg_compare(0, 11)
+        let fallback = emit(0)
+        var empty = 0
+        if count >= 2 and d <= 3037000499 {
+            cg_compose_residue(count, scale, bias, d)
+        } else {
+            cg_direct(bound, 1)
+            cg_compare(1, 31)
+            empty = emit(0)
+            cg_residue_loop(scale, bias, d, cg_residue_mode(scale, bias, d))
+        }
+        if negative { r_sub(0, 31, 0) }
+        cg_save(0, slot)
         let done = emit(0)
         cg_when(fallback, pos(), 2)
         cg_checked_range(n, free)
         cg_end(done)
-        cg_when(empty, pos(), 13)
+        if empty != 0 { cg_when(empty, pos(), 13) }
         cg_immediate(0, 0)
         true
     }
