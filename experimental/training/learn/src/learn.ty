@@ -1,4 +1,5 @@
 module learn
+from attention import attend
 from attention import score
 
 /// A deterministic starting point for the position and token embeddings and layer weights.
@@ -10,13 +11,61 @@ fn loss(w: List[Float64], a: Int, b: Int) {
     e * e
 }
 
-/// One gradient component in millionths for a single example.
+/// Centred difference for one component in millionths. Used as a test oracle.
 pub fn gradient(w: List[Float64], a: Int, b: Int, k: Int) {
     let delta = 0.00001
     let plus = w.update(k, w.at(k) + delta)
     let minus = w.update(k, w.at(k) - delta)
     let diff = loss(plus, a, b) - loss(minus, a, b)
     Int(diff * 1000000.0 / (2.0 * delta))
+}
+
+// Leave room for the checked sum of all six examples in a signed Int.
+fn millionths(value: Float64) {
+    if not (value >= -1500000000000.0 and value <= 1500000000000.0) { quit(1) }
+    Int(value * 1000000.0)
+}
+
+/// Squared-error derivatives in weight order, in millionths per example.
+pub fn gradients(w: List[Float64], a: Int, b: Int) {
+    if w.len() != 12 or a < 0 or a > 2 or b < 0 or b > 2 { quit(1) }
+    for weight in w {
+        if not (weight >= -8.0 and weight <= 8.0) { quit(1) }
+    }
+    // Keep intermediate scalars only for training. Scoring needs no tape.
+    let x = w.at(a) + w.at(3)
+    let y = w.at(b) + w.at(4)
+    let query = y * w.at(5)
+    let d = query * (x - y) * w.at(6)
+    let alpha = attend(d)
+    let mix = alpha * x + (1.0 - alpha) * y
+    let hidden = y + mix * w.at(7)
+    let gate = hidden * w.at(8) + w.at(9)
+    let active = if gate > 0.0 { gate } else { 0.0 }
+    let residual = hidden + active * w.at(10)
+
+    let error = residual * w.at(11) - Float64(a - 1)
+    let dr = 2.0 * error * w.at(11)
+    let dg = if gate > 0.0 { dr * w.at(10) } else { 0.0 }
+    let dh = dr + dg * w.at(8)
+    let dm = dh * w.at(7)
+    // Differentiate (1-d/N)^N with N=65536, including the base divisor.
+    let slope = if d > 20.0 or d < -20.0 { 0.0 }
+        else { alpha * (1.0 - alpha) / (1.0 - d / 65536.0) }
+    let dd = dm * (x - y) * slope
+    let dq = dd * (x - y) * w.at(6)
+    let dx = dm * alpha + dd * query * w.at(6)
+    let dy = dh + dm * (1.0 - alpha) - dd * query * w.at(6) + dq * w.at(5)
+
+    // Both positions can refer to the same token. Sum before truncating.
+    var tokens = [0.0, 0.0, 0.0]
+    tokens = tokens.update(a, dx)
+    tokens = tokens.update(b, tokens.at(b) + dy)
+    [millionths(tokens.at(0)), millionths(tokens.at(1)), millionths(tokens.at(2)),
+        millionths(dx), millionths(dy), millionths(dq * y),
+        millionths(dd * query * (x - y)), millionths(dh * mix),
+        millionths(dg * hidden), millionths(dg), millionths(dr * active),
+        millionths(2.0 * error * residual)]
 }
 
 /// Return mean square error over the three held-out sequences.
