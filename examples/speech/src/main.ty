@@ -1,6 +1,9 @@
 module main
 from metrics import distance
 from metrics import words
+from metrics import vocabulary
+from metrics import winner
+from metrics import emit_word
 
 type Score { errors: Int, count: Int }
 
@@ -8,7 +11,11 @@ fn add(score: Score, line: String) -> Result[Score, String] {
     let fields = line.split("\t")
     if fields.len() != 2 { return Err("Separate the reference and transcript with one tab.") }
     let reference = words(fields.first())
-    let errors = distance(reference, words(fields.at(1)))?
+    combine(score, reference, words(fields.at(1)))
+}
+
+fn combine(score: Score, reference: List[String], heard: List[String]) -> Result[Score, String] {
+    let errors = distance(reference, heard)?
     if score.errors > 9223372036854775807 - errors or score.count > 9223372036854775807 - reference.len() {
         return Err("The totals are too large.")
     }
@@ -20,14 +27,55 @@ fn rate(score: Score) -> Result[Float64, String] {
     Ok(100.0 * Float64(score.errors) / Float64(score.count))
 }
 
+// A period ends an utterance. EOF cannot silently score a partial one.
+fn decode(source: File, labels: List[String]) -> Result[List[String], String] {
+    var previous = 0
+    var heard: List[String] = []
+    for frame in 0 to 65536 {
+        let line = match read_line(source) {
+            Ok(text) => text
+            Err(_) => { return Err("End each utterance with a period on its own line.") }
+        }
+        if line == "." {
+            if frame == 0 { return Err("Supply at least one frame.") }
+            return Ok(heard)
+        }
+        if frame == 65536 { return Err("Too many frames.") }
+        let token = winner(line, labels.len())?
+        if emit_word(previous,token) {
+            if heard.len() == 1024 { return Err("Too many decoded words.") }
+            heard = heard.push(labels.at(token))
+        }
+        previous = token
+    }
+    Err("Incomplete utterance.")
+}
+
 fn evaluate() -> Result[Float64, String] {
-    let source = open_file(arg(0)?)?
+    let path = arg(0)?
+    let ctc = path == "--ctc"
+    let source = open_file(if ctc { arg(1)? } else { path })?
+    var labels: List[String] = []
+    if ctc { labels = vocabulary(read_line(source)?)? }
     var score = Score(errors: 0, count: 0)
     var number = 0
     while true {
         match read_line(source) {
             Ok(line) => {
                 number = number + 1
+                if ctc {
+                    if textlen(line) == 0 or textbyte(line,0) != 62 or line.split("\t").len() != 1 {
+                        return Err(f"Start reference {number} with > and put scores on separate lines.")
+                    }
+                    let reference = words(text_slice(line,1,textlen(line)))
+                    if reference.len() > 1024 { return Err("Too many reference words.") }
+                    let heard = match decode(source, labels) {
+                        Ok(tokens) => tokens
+                        Err(problem) => { return Err(f"Utterance {number}. {problem}") }
+                    }
+                    score = combine(score, reference, heard)?
+                    continue
+                }
                 match add(score, line) {
                     Ok(next) => { score = next }
                     Err(problem) => { return Err(f"Row {number}. {problem}") }

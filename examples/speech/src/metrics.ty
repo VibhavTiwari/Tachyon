@@ -8,6 +8,86 @@ pub fn words(text: String) -> List[String] {
     tokens
 }
 
+// All classes in a frame use the same quantisation scale. The maximum
+// therefore gives the greedy CTC choice without computing probabilities.
+fn signed_score(s: String) -> Result[Int, String] {
+    let n = textlen(s)
+    if n < 1 or n > 4 { return Err("Use signed 8-bit scores.") }
+    let negative = textbyte(s,0) == 45
+    let start = if negative { 1 } else { 0 }
+    if n == start { return Err("Missing score.") }
+    var value = 0
+    for i in start until n {
+        let digit = textbyte(s,i) - 48
+        if digit < 0 or digit > 9 { return Err("Use an integer for each score.") }
+        value = 10 * value + digit
+    }
+    let result = if negative { -value } else { value }
+    if result < -128 or result > 127 { return Err("Scores must be between -128 and 127.") }
+    Ok(result)
+}
+
+pub fn vocabulary(header: String) -> Result[List[String], String] {
+    if textlen(header) > 8192 { return Err("Vocabulary exceeds 8 KiB.") }
+    let labels = header.split("\t")
+    if labels.len() < 2 or labels.len() > 256 or labels.first() != "<blank>" {
+        return Err("Start with <blank> and 1 to 255 words separated by tabs.")
+    }
+    for i in 1 until labels.len() {
+        let word = labels.at(i)
+        if word == "" or word.trim() != word or word.split(" ").len() != 1 {
+            return Err("Use one word per label.")
+        }
+        for j in 0 until i {
+            if word == labels.at(j) { return Err("Repeated label.") }
+        }
+    }
+    Ok(labels)
+}
+
+pub fn winner(line: String, width: Int) -> Result[Int, String] {
+    if width < 2 or width > 256 or textlen(line) > width*5-1 {
+        return Err("Invalid score row size.")
+    }
+    let scores = line.split("\t")
+    if scores.len() != width { return Err("Supply one score per label.") }
+    var best = 0
+    var highest = -129
+    for i in 0 until width {
+        let value = signed_score(scores.at(i))?
+        if value > highest { best = i; highest = value }
+    }
+    Ok(best)
+}
+
+pub fn emit_word(previous: Int, token: Int) -> Bool {
+    token != 0 and token != previous
+}
+
+test "CTC keeps the first maximum and separates repeats with a blank" {
+    var last = 0
+    var emitted: List[Int] = []
+    for line in ["-128\t0\t0", "1\t127\t0", "-1\t-1\t-1", "1\t3\t0", "0\t0\t1"] {
+        match winner(line,3) {
+            Ok(token) => {
+                if emit_word(last,token) { emitted = emitted.push(token) }
+                last = token
+            }
+            Err(_) => { assert false }
+        }
+    }
+    assert emitted.len() == 3 and emitted.at(0) == 1 and emitted.at(1) == 1 and emitted.at(2) == 2
+}
+
+test "reject ambiguous vocabularies and malformed score rows" {
+    for bad in ["<blank>", "x\ty", "<blank>\t", "<blank>\tgo\tgo", "<blank>\tgo now"] {
+        match vocabulary(bad) { Ok(_) => { assert false }, Err(_) => { assert true } }
+    }
+    for bad in ["", "0", "0\t1\t2", "-129\t127", "0\t128", "0\t-", "2\t1.0", "1\t"] {
+        match winner(bad,2) { Ok(_) => { assert false }, Err(_) => { assert true } }
+    }
+}
+
 fn smaller(a: Int, b: Int) { if a < b { a } else { b } }
 
 // Keep just the previous row. Before overwriting each cell, save
