@@ -84,6 +84,28 @@ fn check(dir: String, label: String, hit: Bool) -> Result[Int,String] {
     Ok(0)
 }
 
+fn permissions(dir: String, entry: String) -> Result[Int,String] {
+    let cache = f"{dir}/.tachyon-cache"
+    // Change one mode at a time, leaving the source and digest intact.
+    // Restore the private mode even if a check failed.
+    for path in [dir,cache,entry] {
+        let mode = if path == dir { "720" } else if path == cache { "750" } else { "640" }
+        if run_process(["/bin/chmod",mode,path]) != 0 { return Err("Cannot set test permissions.") }
+        let result = check(dir,f"shared-{mode}",false)
+        let restore = if path == entry { "600" } else { "700" }
+        if run_process(["/bin/chmod",restore,path]) != 0 { return Err("Cannot restore test permissions.") }
+        result?
+        check(dir,f"private-{mode}",true)?
+    }
+    let target = f"{dir}/saved-entry"
+    if run_process(["/bin/mv",entry,target]) != 0 or run_process(["/bin/ln","-s",target,entry]) != 0 {
+        return Err("Cannot stage a cache link.")
+    }
+    check(dir,"linked-entry",false)?
+    if path_kind(entry) != 3 { return Err("The driver replaced a cache link.") }
+    Ok(0)
+}
+
 fn snapshot(path: String) -> Result[Int,String] {
     let file = open_file(path)?
     var n = 0
@@ -125,7 +147,8 @@ fn exercise() -> Result[Int,String] {
         check(dir,f"length{len}",false)?
         check(dir,f"repaired-length{len}",true)?
     }
-    print("Concurrent publication, slot reuse, stale snapshots, corruption and truncation passed.")
+    permissions(dir,path)?
+    print("Concurrent publication, slot reuse, stale snapshots, corruption, truncation and permissions passed.")
     Ok(0)
 }
 
