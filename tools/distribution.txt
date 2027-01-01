@@ -99,6 +99,9 @@ docs/vulcan.md
 examples/chains.ty
 examples/collections.ty
 examples/compact.ty
+examples/desk/Tachyon.toml
+examples/desk/dependencies.txt
+examples/desk/src/main.ty
 examples/factorial.ty
 examples/fold.ty
 examples/gcd.ty
@@ -270,6 +273,7 @@ experimental/training/batch.ty
 experimental/training/learn/dependencies.txt
 experimental/training/learn/src/learn.ty
 experimental/training/network/src/attention.ty
+libraries/requests/src/requests.ty
 tests-native/README.md
 tests-native/actor_isolation.ty
 tests-native/arithmetic.cases
@@ -332,6 +336,7 @@ tests-native/profile.ty
 tests-native/projects.ty
 tests-native/publishers.ty
 tests-native/receipts.ty
+tests-native/requests.ty
 tests-native/results.cases
 tests-native/safety.cases
 tests-native/security.ty
