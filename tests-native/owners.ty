@@ -213,9 +213,41 @@ fn tree_sum(tree: Tree) -> Int {
     }
 }
 
+// Every level borrows from the same value, then moves one owned tree
+// into the next call. Two branches share a subtree on the way out.
+fn advance_tree(tree: Tree, read trail: List[Int], depth, stop, abort: Bool) -> Result[Tree, String] {
+    let owned = move(tree)
+    let retained = [owned, owned]
+    if depth == stop {
+        if abort { cancel() }
+        return Err("stopped")
+    }
+    if depth == 0 { return Ok(retained.first()) }
+    let child = advance_tree(owned, trail, depth-1, stop, abort)?
+    if trail.sum() != 10 { quit(1) }
+    Ok(Branch(tensor([child, child])))
+}
+
+fn moved_tree(stop, abort: Bool) {
+    let trail = [2,3,5]
+    let view = borrow(trail)
+    let seed = Leaf(7)
+    let root = move(seed)
+    match advance_tree(root, view, 6, stop, abort) {
+        Ok(tree) => { if stop <= 6 or tree_sum(tree) != 448 { quit(1) } },
+        Err(e) => {
+            if stop > 6 or e != (if abort { "cancelled" } else { "stopped" }) { quit(1) }
+        }
+    }
+    if view.sum() != 10 { quit(1) }
+    0
+}
+
 fn check_tensor_tree() {
     let before = live_blocks()
     for i in 0 until 1000 {
+        moved_tree(i % 8, i % 16 < 8)
+        if live_blocks() != before { quit(1) }
         let stop = i % 2 == 0
         match tensor_tree(stop) {
             Ok(root) => { if stop or tree_sum(root) != 14 { quit(1) } },

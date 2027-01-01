@@ -1,5 +1,9 @@
 // Make a private instrumented compiler. Refuse to run if a site moved,
 // vanished or appears twice. The installed compiler contains no counters.
+// The test frame ends in a dense set of 256 live addresses. Refuse
+// duplicate allocation, a second free or an untracked pointer even when
+// the net allocation count would otherwise conceal one error with another.
+// The cursor occupies byte 32. Save the extra scratch register at byte 40.
 fn emit() -> Result[Int,String] {
     let source = open_file(arg(0)?)?
     var active = false
@@ -46,6 +50,8 @@ fn emit() -> Result[Int,String] {
                     print("    r_str(31,27,original_size()+8)")
                     print("    r_str(31,27,original_size()+16)")
                     print("    r_str(31,27,original_size()+24)")
+                    print("    r_add_imm(16,27,original_size()+48)")
+                    print("    r_str(16,27,original_size()+32)")
                 } else if key == labels.at(3) {
                     print("    r_ldr(16,27,original_size()+24)")
                     print("    r_add(16,16,0)")
@@ -55,6 +61,25 @@ fn emit() -> Result[Int,String] {
                     print("    r_add_imm(16,16,1)")
                     print("    r_str(16,27,original_size()+8)")
                 } else if key == labels.at(5) {
+                    print("    r_str(15,27,original_size()+40)")
+                    print("    r_ldr(16,27,original_size()+32)")
+                    print("    r_add_imm(17,27,original_size()+2096)")
+                    print("    r_cmp(16,17)")
+                    print("    r_b_cond(2,\"err_free\")")
+                    print("    r_add_imm(17,27,original_size()+48)")
+                    print("    r_label(\".probe.next\")")
+                    print("    r_cmp(17,16)")
+                    print("    r_b_cond(0,\".probe.insert\")")
+                    print("    r_ldr(15,17,0)")
+                    print("    r_cmp(15,0)")
+                    print("    r_b_cond(0,\"err_free\")")
+                    print("    r_add_imm(17,17,8)")
+                    print("    r_b(\".probe.next\")")
+                    print("    r_label(\".probe.insert\")")
+                    print("    r_str(0,16,0)")
+                    print("    r_add_imm(16,16,8)")
+                    print("    r_str(16,27,original_size()+32)")
+                    print("    r_ldr(15,27,original_size()+40)")
                     print("    r_ldr(16,27,original_size()+16)")
                     print("    r_add_imm(16,16,1)")
                     print("    r_str(16,27,original_size()+16)")
@@ -62,6 +87,23 @@ fn emit() -> Result[Int,String] {
                     print("    r_add_imm(16,16,1)")
                     print("    r_str(16,27,original_size())")
                 } else if key == labels.at(6) {
+                    print("    r_str(15,27,original_size()+40)")
+                    print("    r_ldr(16,27,original_size()+32)")
+                    print("    r_add_imm(17,27,original_size()+48)")
+                    print("    r_label(\".probe.search\")")
+                    print("    r_cmp(17,16)")
+                    print("    r_b_cond(0,\"err_free\")")
+                    print("    r_ldr(15,17,0)")
+                    print("    r_cmp(15,0)")
+                    print("    r_b_cond(0,\".probe.remove\")")
+                    print("    r_add_imm(17,17,8)")
+                    print("    r_b(\".probe.search\")")
+                    print("    r_label(\".probe.remove\")")
+                    print("    r_sub_imm(16,16,8)")
+                    print("    r_ldr(15,16,0)")
+                    print("    r_str(15,17,0)")
+                    print("    r_str(16,27,original_size()+32)")
+                    print("    r_ldr(15,27,original_size()+40)")
                     print("    r_ldr(16,27,original_size())")
                     print("    r_cmp(16,31)")
                     print("    r_b_cond(0,\"err_free\")")
@@ -91,7 +133,7 @@ fn emit() -> Result[Int,String] {
         }
     }
     if active or hits.len() != labels.len() { return Err("missing probe") }
-    print("fn runtime_frame_size() { original_size() + 32 }")
+    print("fn runtime_frame_size() { original_size() + 2096 }")
     Ok(0)
 }
 

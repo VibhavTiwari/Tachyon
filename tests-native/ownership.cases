@@ -216,3 +216,25 @@ fn main() { Node(children: tensor([[], []])).children.len() }
 // case ownership-tensor-cycle-optional pass 1\n
 type Node { children: Tensor[Option[Node], 1] }
 fn main() { Node(children: tensor([None])).children.len() }
+
+// case ownership-borrow-return-through-call reject
+fn own(xs: List[Int]) { xs }
+fn hidden(read xs: List[Int]) { own(xs) }
+fn main() { let xs = [5]; hidden(xs).first() }
+
+// case ownership-move-through-view-call reject
+fn take(read xs: List[Int]) { let next = move(xs); next.sum() }
+fn main() { let data = [1]; take(data) }
+
+// case ownership-cycle-choice-no-base reject
+type Circle { path: Result[Back, Tuple[Bool, Tensor[Circle, 1]]] }
+enum Back { Again(Circle), More(Tuple[Circle, Int]) }
+fn main() { 0 }
+
+// case ownership-cycle-choice-with-base pass 7\n
+type Circle { path: Result[Back, Tuple[Bool, Tensor[Circle, 1]]] }
+enum Back { Again(Circle), More(Tuple[Circle, Int]), Stop }
+fn main() {
+    let item = Circle(path: Ok(Stop))
+    match item.path { Ok(_) => 7, Err(_) => 0 }
+}
