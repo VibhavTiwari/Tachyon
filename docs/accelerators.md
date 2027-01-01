@@ -40,6 +40,14 @@ printf '%s\n' '{"rows":2,"inner":2,"a":[1,2,3,4]}' |
 
 Without the flag the same request fails. The target absolute error limit for a future backend is `0.00001 + 0.00001 × abs(reference)` per output cell. A device error after dispatch must stop the operation.
 
+## Compare an external adapter
+
+Run `./bin/tachyon accelerators compare matmul /absolute/path/to/adapter` with the same JSON on standard input. The last argument launches an executable with your permissions. Use only an adapter you trust. The command first validates the request and runs the CPU calculation. It never uses fallback.
+
+The adapter receives one item per line. Read the operation, rows, inner dimension and the row-major cells of A. For `matmul`, read the output column count followed by B. Each input cell is an integer in thousandths. For instance, `1250` means 1.25. The other operations are `relu` and `transpose`. Return the row-major output as decimal values in ordinary units, each followed by a newline. Exit with status 0.
+
+The exchange allows five seconds and 30 ASCII characters per cell. A wrong count, non-finite value, extra output, failed process or error beyond the per-cell tolerance fails the comparison. A successful comparison prints `"matched":true` and `"device_verified":false`. Agreement measures the adapter's answer. The host cannot tell which device computed it. The bundled test uses a CPU process.
+
 ## Mixed precision
 
 Run `./bin/tachyon accelerators run cpu train`. It uses the same 121 examples, seed 42, six weights, split, sample order, ten epochs and learning rate as the [original network](../experimental/data/src/dense.ty). A single work item preserves online gradient descent order. This is a correctness experiment. It does not measure parallel training throughput.
