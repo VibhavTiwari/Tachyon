@@ -83,9 +83,9 @@ fn collect(m: Model, second: Bool) -> Result[List[Int], String] {
     Ok(g)
 }
 
-// Exercise the actual collection path with a child that exits after
-// writing a partial shard. Its first word must never count as a result.
-fn interrupt_shard(m: Model) -> Result[Bool, String] {
+// Neither a partial shard nor a complete shard with a failed exit may
+// advance momentum. The collection path must require both signals.
+fn interrupt_shard(m: Model, complete: Bool) -> Result[Bool, String] {
     if not start_worker(m, 0) { return Err("The control worker could not start.") }
     shared_store(6, 0)
     shared_store(8, 0)
@@ -93,15 +93,22 @@ fn interrupt_shard(m: Model) -> Result[Bool, String] {
     if child == 0 {
         match gradient(m, 8, 16) {
             Ok(g) => {
-                shared_store(7, g.at(0))
-                shared_store(8, 112233)
+                if complete {
+                    for j in 0 until 4 { shared_store(7 + j, g.at(j)) }
+                    shared_store(6, m.steps + 1)
+                } else {
+                    shared_store(7, g.at(0))
+                    shared_store(8, 112233)
+                }
                 quit(29)
             }
             Err(_) => quit(1)
         }
     }
     let failed = match collect(m, child > 0) { Ok(_) => false, Err(_) => true }
-    Ok(failed and child > 0 and shared_load(1) == m.steps + 1 and shared_load(6) == 0 and shared_load(8) == 112233)
+    if not failed or child <= 0 or shared_load(1) != m.steps + 1 { return Ok(false) }
+    if complete { return Ok(shared_load(6) == m.steps + 1) }
+    Ok(shared_load(6) == 0 and shared_load(8) == 112233)
 }
 
 fn step_model(m: Model, parallel: Bool) -> Result[Model, String] {
@@ -250,7 +257,15 @@ pub fn checkpoint_checks() -> Result[Bool, String] {
     let serial = train_to(initial(), 32, false)?
     if encode(state) != encode(serial) { return Ok(false) }
     let snapshot = encode(state)
-    if workers_supported() and not interrupt_shard(state)? { return Ok(false) }
+    if workers_supported() {
+        let control = step_model(serial, false)?
+        for complete in [false,true] {
+            if not interrupt_shard(state, complete)? { return Ok(false) }
+            if encode(state) != snapshot { return Ok(false) }
+            let retry = step_model(decode(snapshot)?, true)?
+            if encode(retry) != encode(control) { return Ok(false) }
+        }
+    }
     let resumed = decode(snapshot)?
     if prediction(resumed) != prediction(state) { return Ok(false) }
     let a = train_to(resumed, 33, workers_supported())?
