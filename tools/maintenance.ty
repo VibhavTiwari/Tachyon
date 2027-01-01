@@ -346,7 +346,7 @@ fn archive_bytes(items: List[String]) -> Result[Int,String] {
         let body = offset+512
         let end = copy_source(file,body)?
         let next = (end+511)/512*512
-        if next > workspace_size()-1024 { return Err("Archive exceeds the staging workspace.") }
+        if next > workspace_size()-1536 { return Err("Archive exceeds the staging workspace.") }
         for i in end until next { setbyte(i,0) }
         member_header(offset,path,end-body)?
         offset = next
@@ -406,6 +406,11 @@ fn proof_sources(root: String, w: String, size: Int) -> Result[Int,String] {
         }
         for i in start+length until next {
             if octet(i)!=0 { return Err("Invalid package padding.") }
+        }
+        if path == "MANIFEST.sha256" {
+            let copy = f"{w}/embedded"
+            write_scratch_block(copy,start,length)?
+            compare(copy,f"{w}/signed/MANIFEST.sha256")?
         }
         if sources.contains(path) {
             if length>65536 { return Err("Proof input exceeds 64 KiB.") }

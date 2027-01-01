@@ -37,10 +37,24 @@ fn records(root: String) -> Result[Int,String] {
     Ok(0)
 }
 
+fn resign(cli: String,archive: String) -> Result[Int,String] {
+    check(["/bin/rm","SHA256SUMS","SHA256SUMS.sig"])?
+    if run_files([cli,"digest",archive,"MANIFEST.sha256"],"-","SHA256SUMS","")!=0 or
+       run_files(["/usr/bin/ssh-keygen","-q","-Y","sign","-f","../signer","-n","tachyon-archive-v1"],"SHA256SUMS","SHA256SUMS.sig","")!=0 {
+        return Err("Cannot sign fixture.")
+    }
+    check([cli,"verify-package",".","../signer.allowed"])?
+    reject([cli,"verify-package",".","../signer.allowed","--proofs"])
+}
+
 // Re-sign a package whose Vulcan source no longer matches a checked
 // binding. Its signature is valid. Proof replay must independently fail.
 fn changed_source(cli: String,work: String,archive: String) -> Result[Int,String] {
     if not change_directory("repeat") { return Err("Missing second package.") }
+    check(["/bin/cp","MANIFEST.sha256","original"])?
+    if lane_append("MANIFEST.sha256","extra")!=0 { return Err("Cannot change manifest.") }
+    resign(cli,archive)?
+    check(["/bin/mv","original","MANIFEST.sha256"])?
     if run_files(["/usr/bin/env","-u","GZIP","/usr/bin/gzip","-dc"],archive,"body","")!=0 {
         return Err("Cannot open fixture.")
     }
@@ -66,14 +80,11 @@ fn changed_source(cli: String,work: String,archive: String) -> Result[Int,String
     }
     if changed!=1 { return Err(f"Expected one binding. Found {changed}.") }
     write_scratch_block("changed",0,n)?
-    check(["/bin/rm",archive,"SHA256SUMS","SHA256SUMS.sig"])?
-    if run_files(["/usr/bin/env","-u","GZIP","/usr/bin/gzip","-nc"],"changed",archive,"")!=0 or
-       run_files([cli,"digest",archive,"MANIFEST.sha256"],"-","SHA256SUMS","")!=0 or
-       run_files(["/usr/bin/ssh-keygen","-q","-Y","sign","-f","../signer","-n","tachyon-archive-v1"],"SHA256SUMS","SHA256SUMS.sig","")!=0 {
-        return Err("Cannot sign fixture.")
+    check(["/bin/rm",archive])?
+    if run_files(["/usr/bin/env","-u","GZIP","/usr/bin/gzip","-nc"],"changed",archive,"")!=0 {
+        return Err("Cannot compress fixture.")
     }
-    check([cli,"verify-package",".","../signer.allowed"])?
-    reject([cli,"verify-package",".","../signer.allowed","--proofs"])?
+    resign(cli,archive)?
     if not change_directory(work) { return Err("Cannot leave second package.") }
     print("Proof replay rejected changed Vulcan source with a valid signature.")
     Ok(0)
