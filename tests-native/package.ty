@@ -37,6 +37,48 @@ fn records(root: String) -> Result[Int,String] {
     Ok(0)
 }
 
+// Re-sign a package whose Vulcan source no longer matches a checked
+// binding. Its signature is valid. Proof replay must independently fail.
+fn changed_source(cli: String,work: String,archive: String) -> Result[Int,String] {
+    if not change_directory("repeat") { return Err("Missing second package.") }
+    if run_files(["/usr/bin/env","-u","GZIP","/usr/bin/gzip","-dc"],archive,"body","")!=0 {
+        return Err("Cannot open fixture.")
+    }
+    let file = open_file("body")?
+    var n = 0
+    while true {
+        let count = read_block(file,n,workspace_size()-n)
+        if count<0 or n+count>=workspace_size() { return Err("Invalid fixture size.") }
+        if count==0 { break }
+        n = n+count
+    }
+    let binding = "fn vulcan(n) {\n    let op = mem(n+1)"
+    var changed = 0
+    for i in 0 to n-textlen(binding) {
+        if octet(i)==102 {
+            var j = 0
+            while j<textlen(binding) and octet(i+j)==textbyte(binding,j) { j = j+1 }
+            if j==textlen(binding) {
+                setbyte(i+j-2,50)
+                changed = changed+1
+            }
+        }
+    }
+    if changed!=1 { return Err(f"Expected one binding. Found {changed}.") }
+    write_scratch_block("changed",0,n)?
+    check(["/bin/rm",archive,"SHA256SUMS","SHA256SUMS.sig"])?
+    if run_files(["/usr/bin/env","-u","GZIP","/usr/bin/gzip","-nc"],"changed",archive,"")!=0 or
+       run_files([cli,"digest",archive,"MANIFEST.sha256"],"-","SHA256SUMS","")!=0 or
+       run_files(["/usr/bin/ssh-keygen","-q","-Y","sign","-f","../signer","-n","tachyon-archive-v1"],"SHA256SUMS","SHA256SUMS.sig","")!=0 {
+        return Err("Cannot sign fixture.")
+    }
+    check([cli,"verify-package",".","../signer.allowed"])?
+    reject([cli,"verify-package",".","../signer.allowed","--proofs"])?
+    if not change_directory(work) { return Err("Cannot leave second package.") }
+    print("Proof replay rejected changed Vulcan source with a valid signature.")
+    Ok(0)
+}
+
 fn exercise(root: String, work: String) -> Result[Int,String] {
     if not change_directory(work) or not make_directory("installation") { return Err("Cannot reserve test directory.") }
     let cli = f"{root}/bin/tachyon"
@@ -56,12 +98,16 @@ fn exercise(root: String, work: String) -> Result[Int,String] {
     print("Two clean packages and their Ed25519 signatures matched byte for byte.")
     check([cli,"verify-package","dist","signer.allowed"])?
     reject([cli,"verify-package","dist","other.allowed"])?
+    check([cli,"verify-package","dist","signer.allowed","--proofs"])?
+    reject([cli,"verify-package","dist","other.allowed","--proofs"])?
+    changed_source(cli,work,archive)?
     if not change_directory("dist") { return Err("No package.") }
     check([cli,"digest","-c","SHA256SUMS"])?
     check(["/usr/bin/env","-u","TAR_OPTIONS","-u","GZIP","tar","-xzf",archive,"-C",f"{work}/installation"])?
     if lane_append(archive,"damaged") != 0 { return Err("Cannot mutate archive.") }
     reject([cli,"digest","-c","SHA256SUMS"])?
     reject([cli,"verify-package",".","../signer.allowed"])?
+    reject([cli,"verify-package",".","../signer.allowed","--proofs"])?
     let installed = f"{work}/installation/tachyon"
     if not change_directory(installed) { return Err("Missing installation.") }
     check(["/usr/bin/cmp","MANIFEST.sha256",f"{work}/dist/MANIFEST.sha256"])?
@@ -93,6 +139,7 @@ fn run() -> Result[Int,String] {
 }
 
 fn main() {
+    workspace(4194304)
     match run() {
         Ok(n) => quit(n)
         Err(problem) => { print(problem); quit(1) }

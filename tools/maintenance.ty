@@ -315,6 +315,27 @@ fn octal(offset: Int, width: Int, value: Int) -> Result[Int,String] {
     Ok(0)
 }
 
+// Generate the same header when writing and checking an archive. This
+// fixes the order, type, path, encoding and metadata of every member.
+fn member_header(offset: Int, path: String, size: Int) -> Result[Int,String] {
+    for i in 0 until 64 { poke(offset/8+i,0) }
+    bytes(offset,f"tachyon/{path}")
+    let app = path == "bin/tachyon" or path == "build/tachyon" or seeds().contains(path)
+    octal(offset+100,7,if app { 493 } else { 420 })?
+    octal(offset+108,7,0)?
+    octal(offset+116,7,0)?
+    octal(offset+124,11,size)?
+    octal(offset+136,11,0)?
+    bytes(offset+148,"        0")
+    bytes(offset+257,"ustar")
+    bytes(offset+263,"00")
+    var total = 0
+    for i in offset until offset+512 { total = total+octet(i) }
+    octal(offset+148,6,total)?
+    setbyte(offset+154,0)
+    Ok(0)
+}
+
 fn archive_bytes(items: List[String]) -> Result[Int,String] {
     var offset = 0
     for path in items {
@@ -327,25 +348,97 @@ fn archive_bytes(items: List[String]) -> Result[Int,String] {
         let next = (end+511)/512*512
         if next > workspace_size()-1024 { return Err("Archive exceeds the staging workspace.") }
         for i in end until next { setbyte(i,0) }
-        for i in 0 until 64 { poke(offset/8+i,0) }
-        bytes(offset,file)
-        let app = path == "bin/tachyon" or path == "build/tachyon" or seeds().contains(path)
-        octal(offset+100,7,if app { 493 } else { 420 })?
-        octal(offset+108,7,0)?
-        octal(offset+116,7,0)?
-        octal(offset+124,11,end-body)?
-        octal(offset+136,11,0)?
-        bytes(offset+148,"        0")
-        bytes(offset+257,"ustar")
-        bytes(offset+263,"00")
-        var total = 0
-        for i in offset until body { total = total+octet(i) }
-        octal(offset+148,6,total)?
-        setbyte(offset+154,0)
+        member_header(offset,path,end-body)?
         offset = next
     }
     for i in 0 until 128 { poke(offset/8+i,0) }
     Ok(offset+1024)
+}
+
+// Read the signed gzip stream into a bounded private window. Leave
+// 512 bytes free for header comparisons and one byte to detect overflow.
+fn inflate(deadline: Int) -> Result[Int,String] {
+    let cap = workspace_size()-512
+    var size = 0
+    while true {
+        let now = monotonic_us()
+        if now<0 or now>=deadline or lane_ready(1,(deadline-now+999)/1000)<=0 {
+            return Err("Archive read timed out.")
+        }
+        let n = lane_read(1,size,cap+1-size)
+        if n<0 or size+n>cap { return Err("Invalid or oversized package.") }
+        if n==0 { break }
+        size = size+n
+    }
+    while true {
+        let code = worker_poll(1)
+        if code==0 { return Ok(size) }
+        let now = monotonic_us()
+        if code!= -3 or now<0 or now>=deadline { return Err("Package decompression failed.") }
+        lane_sleep(1)
+    }
+    Err("Incomplete package.")
+}
+
+// Read only the local allowlist. Never extract using a path from the
+// archive. Links, duplicates, noncanonical headers and appended data fail.
+fn proof_sources(root: String, w: String, size: Int) -> Result[Int,String] {
+    let header = workspace_size()-512
+    let sources = ["compiler/core.ty","compiler/constants.ty","compiler/vulcan.ty"]
+    let items = lines(f"{root}/tools/distribution.txt")?
+    let paths = items.push("build/tachyon").push("build/modules").push("bin/tachyon").push("MANIFEST.sha256")
+    var offset = 0
+    fresh(f"{w}/compiler")?
+    for path in paths {
+        if textlen(path)>=92 or offset+512>size { return Err("Unexpected package layout.") }
+        var length = 0
+        for i in 124 until 135 {
+            let digit = octet(offset+i)-48
+            if digit<0 or digit>7 { return Err("Invalid package member size.") }
+            length = length*8+digit
+        }
+        let start = offset+512
+        let next = start+((length+511)/512)*512
+        if next>size { return Err("Incomplete package member.") }
+        member_header(header,path,length)?
+        for i in 0 until 64 {
+            if mem(header/8+i)!=mem(offset/8+i) { return Err(f"Expected a regular package member at {path}.") }
+        }
+        for i in start+length until next {
+            if octet(i)!=0 { return Err("Invalid package padding.") }
+        }
+        if sources.contains(path) {
+            if length>65536 { return Err("Proof input exceeds 64 KiB.") }
+            write_scratch_block(f"{w}/{path}",start,length)?
+        }
+        offset = next
+    }
+    if offset+1024!=size { return Err("Unexpected package trailer.") }
+    for i in offset until size { if octet(i)!=0 { return Err("Invalid package trailer.") } }
+    Ok(0)
+}
+
+fn verify_proofs(root: String,dest: String,allowed: String,w: String) -> Result[Int,String] {
+    let stage = f"{w}/signed"
+    let archive = f"tachyon-{platform()}.tar.gz"
+    fresh(stage)?
+    require(dest,2)?
+    for path in ["SHA256SUMS","SHA256SUMS.sig","MANIFEST.sha256",archive] {
+        let size = copy_source(f"{dest}/{path}",0)?
+        write_scratch_block(f"{stage}/{path}",0,size)?
+    }
+    verify_package(stage,allowed,w)?
+    let now = monotonic_us()
+    if now<0 or lane_spawn(1,["/usr/bin/env","-i","LC_ALL=C","/usr/bin/gzip","-dc",archive])<=0 {
+        return Err("Cannot open the signed package.")
+    }
+    let length = inflate(now+15000000)
+    lane_close(1)
+    if worker_poll(1)== -3 { worker_cancel(1) }
+    proof_sources(root,w,length?)?
+    cd(root)?
+    // Compile and run the trusted local checker. Package code stays data.
+    check([f"{root}/bin/tachyon","run",f"{root}/experimental/proofs/self","--production","--",f"{w}/compiler"])
 }
 
 fn package(root: String, dest: String, w: String, key: String) -> Result[Int,String] {
@@ -555,6 +648,9 @@ fn command(root: String, w: String) -> Result[Int,String] {
     if action == "package" and missing(4) {
         let key = if missing(3) { "" } else { full(b)? }
         return package(root,full(a)?,w,key)
+    }
+    if action == "verify-package" and c == "--proofs" and missing(5) {
+        return verify_proofs(root,full(a)?,full(b)?,w)
     }
     if action == "verify-package" and missing(4) { return verify_package(full(a)?,full(b)?,w) }
     if action == "upgrade-check" and missing(3) { return upgrade(root,full(a)?,w) }
