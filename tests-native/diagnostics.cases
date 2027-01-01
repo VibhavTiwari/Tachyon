@@ -73,6 +73,34 @@ fn main() {
 	missing
 }
 
+// case diagnostics-question-chain reject
+fn parse(n: Int) -> Result[Int, String] { Ok(n) }
+fn wrap() -> Result[Int, Bool] {
+    Ok(1 + 3.parse()? + 2)
+}
+fn main() { 0 }
+
+// case diagnostics-question-multiline reject
+fn parse(n: Int) -> Result[Int, String] { Ok(n) }
+fn wrap() -> Result[Int, Bool] {
+    Ok(parse(
+        5
+    )?)
+}
+fn main() { 0 }
+
+// case diagnostics-question-matching pass 6\nbad\n
+fn parse(n: Int) -> Result[Int, String] {
+    if n == 0 { return Err("bad") }
+    Ok(n)
+}
+fn wrap(n) -> Result[Int, String] { Ok(1 + n.parse()? + 2) }
+fn main() {
+    for n in [3,0] {
+        match wrap(n) { Ok(x) => print(x), Err(reason) => print(reason) }
+    }
+}
+
 // case syntax-lines-end-complete-expressions-regardless-of-indentation-1 reject
 fn main() {
     3

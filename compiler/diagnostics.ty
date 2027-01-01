@@ -44,17 +44,20 @@ fn unknown(id, functions: Bool) {
     quit(1)
 }
 
-fn excerpt(start, p, end) {
-    // Limit the excerpt on generated lines and never replay control codes.
-    var i = start
-    if p-start > 56 {
-        i = p-56
-        report("...")
+fn excerpt(start, p, end, highlight_end) {
+    // Budget for tab expansion so a long prefix cannot hide the error.
+    var i = p
+    var prefix = 0
+    while i > start and prefix < 56 {
+        i = i-1
+        prefix = prefix + (if octet(i) == 9 { 4 } else { 1 })
     }
+    if i > start { report("...") }
     let first = i
     let scratch = 1280
     var column = 0
     var mark = 0
+    var width = 1
     while i < end and column < 100 {
         if i == p { mark = column }
         let c = octet(i)
@@ -68,6 +71,7 @@ fn excerpt(start, p, end) {
             setbyte(scratch+column,if c < 32 or c == 127 {63} else {c})
             column = column+1
         }
+        if i >= p and i < highlight_end { width = column-mark }
         i = i+1
     }
     if p >= i { mark = column }
@@ -75,8 +79,7 @@ fn excerpt(start, p, end) {
     if i < end { report("...") }
     report("\n")
     if first != start { mark = mark+3 }
-    var width = 1
-    if p < end and alpha(octet(p)) {
+    if highlight_end == 0 and p < end and alpha(octet(p)) {
         while width < 32 and p+width < end and (alpha(octet(p+width)) or digit(octet(p+width))) {
             width = width+1
         }
@@ -85,4 +88,27 @@ fn excerpt(start, p, end) {
     for j in 0 until width { setbyte(scratch+mark+j,94) }
     setbyte(scratch+mark+width,10)
     warn(scratch,mark+width+1)
+    i
+}
+
+fn propagation_error(first,actual,result) {
+    let question = mem(mem(3)+2)
+    // Also show the operator when it falls outside the first excerpt.
+    if location_span(mem(first+2),question+1) <= question { location(question) }
+    if kind(actual) != 29 {
+        report("'?' needs a Result. This expression gives ")
+        type_report(actual)
+        report(". Remove '?' here.\n")
+    } else {
+        report("'?' passes on errors of type ")
+        type_report(mem(actual+2))
+        if kind(result) == 29 {
+            report(". This function returns errors of type ")
+            type_report(mem(result+2))
+            report(". Use 'match' to handle the error or convert it first.\n")
+        } else {
+            report(". Give this function a Result return type with that error type or use 'match' here.\n")
+        }
+    }
+    quit(1)
 }

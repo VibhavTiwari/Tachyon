@@ -311,6 +311,8 @@ Age cannot be negative.
 
 The `?` takes the value from `Ok`. With `Err`, it returns the error immediately. Give the enclosing function a `Result` return type with the same error type. `return value` leaves the function at that line. A bare `return` leaves a function with no result. The compiler releases owned temporaries on both paths.
 
+If you change `next_age` to return `Result[Int, Bool]`, the compiler underlines `read_input[Int]()?`. The reader returns a `String` error, but `next_age` promises a `Bool` error. Keep the error type as `String` or use `match` to handle the error yourself.
+
 Both readers accept the same prompt and input types. The recoverable reader reports `integer`, `boolean`, `overflow`, `utf8`, `read` or `eof`. A blank line is valid text. End of file is a separate result.
 
 ### Build text
