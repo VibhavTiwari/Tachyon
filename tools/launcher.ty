@@ -256,15 +256,15 @@ fn build(root: String, host: String, action: String) -> Result[Int,String] {
     if codes == "" { return invalid(f"Unknown target '{target}'. See --list-targets.") }
     if run and target != host { return invalid(f"Run builds for {host} here. Choose an output file for a different target.") }
     if run and (check or explicit) { return invalid("Run uses a temporary executable. Omit -o and --check.") }
-    if not explicit { out = if codes == "ij" { "a.o" } else if codes == "gh" { "a.exe" } else { "a.out" } }
     var folder = f"{root}/build"
     if not run and not check {
+        if not explicit { out = if codes == "ij" { "a.o" } else if codes == "gh" { "a.exe" } else { "a.out" } }
         out = absolute(dir,out)
         let kind = path_kind(out)
         if kind != 0 and kind != 1 { return Err("Give -o a filename.") }
         if kind == 1 and same_file(source,out) { return Err("This would overwrite your code. Choose a different output.") }
         folder = parent(out)
-    }
+    } else { out = "" }
     let code = if mode == "--production" or mode == "--release" { 1 } else { 0 }
     let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     let pos = textbyte(codes,code)-97+if stats { 26 } else { 0 }

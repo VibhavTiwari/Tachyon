@@ -167,6 +167,21 @@ fn diagnostics(tool: List[String]) -> Result[Int, String] {
     expected("src/app.ty", app())?
     reject(tool, [".", "-o", "Tachyon.toml"], "overwrite-manifest", ["overwrite"])?
     expected("Tachyon.toml", "entry = \"app\"\n")?
+    command(["/bin/ln", "src/common.ty", "module alias"])?
+    command(["/bin/ln", "Tachyon.toml", "manifest alias"])?
+    command(["/bin/ln", "-s", "src", "parent alias"])?
+    command(["/bin/ln", "-s", "src/common.ty", "file alias"])?
+    for mode in ["--dev", "--production"] {
+        for alias in ["module alias", "manifest alias", "parent alias/common.ty"] {
+            let log = alias.split("/").first()
+            reject(tool, [".", mode, "--incremental", "-o", alias], f"overwrite-{log}{mode}", ["overwrite"])?
+        }
+        reject(tool, [".", mode, "-o", "file alias"], f"link{mode}", ["filename"])?
+        expected("src/common.ty", common())?
+        expected("Tachyon.toml", "entry = \"app\"\n")?
+        compare("module alias", "src/common.ty")?
+        compare("manifest alias", "Tachyon.toml")?
+    }
     write_file("Tachyon.toml", "entry = \"../app\"\n")?
     reject(tool, check, "manifest", ["Set the entry once"])?
     standalone(tool)?
@@ -209,6 +224,12 @@ fn run() -> Result[Int, String] {
     if not make_directory(project) or not change_directory(project) { return Err("Cannot enter the project.") }
     let tool = ["/usr/bin/env", f"HOME={dir}", f"{root}/bin/tachyon"]
     create_project()?
+    // Runs and source checks never publish an output to the current directory.
+    if not make_directory("a.out") { return Err("Cannot reserve a.out.") }
+    command(invoke(tool, ["--check", "."]))?
+    command(invoke(tool, [".", "--check", "-o", "a.out"]))?
+    check_output(tool, ["run", "."], "run-project", 0, "17\n")?
+    reject(tool, ["."], "default-output", ["filename"])?
     for mode in ["--dev", "--production"] { exercise(tool, mode)? }
     diagnostics(tool)?
     print("Project and user test checks passed.")
