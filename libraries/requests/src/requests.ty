@@ -1,0 +1,105 @@
+module requests
+
+fn valid_id(id: String) -> Bool {
+    if textlen(id) < 1 or textlen(id) > 64 { return false }
+    for i in 0 until textlen(id) {
+        let c = textbyte(id, i)
+        if not ((c >= 65 and c <= 90) or (c >= 97 and c <= 122) or
+                (c >= 48 and c <= 57) or c == 45 or c == 95) { return false }
+    }
+    true
+}
+
+fn amount(s: String) -> Result[Int, String] {
+    if textlen(s) == 0 or textlen(s) > 19 or textbyte(s, 0) == 48 {
+        return Err("Enter a positive whole number without leading zeroes.")
+    }
+    var n = 0
+    for i in 0 until textlen(s) {
+        let digit = textbyte(s, i) - 48
+        if digit < 0 or digit > 9 or n > (9223372036854775807 - digit) / 10 {
+            return Err("Enter a whole number that fits in an Int.")
+        }
+        n = n * 10 + digit
+    }
+    Ok(n)
+}
+
+/// Apply a bounded batch of additions. Repeat the original reply on retry.
+/// A key is scoped to a batch. Never evict a key to admit a new request.
+pub fn serve(lines: List[String], capacity: Int) -> Result[List[Int], String] {
+    if capacity < 1 or capacity > 256 { return Err("Choose capacity from 1 to 256.") }
+    if lines.len() == 0 or lines.len() > 1024 { return Err("Send 1 to 1,024 requests.") }
+    var seen: Map[String, Int] = {}
+    var replies: List[Int] = []
+    var total = 0
+    for line in lines {
+        if textlen(line) > 84 { return Err("A request exceeds 84 bytes.") }
+        let fields = line.split("\t")
+        if fields.len() != 2 or not valid_id(fields.first()) {
+            return Err("Use a short request ID, a tab and an amount.")
+        }
+        let id = fields.first()
+        let n = amount(fields.at(1))?
+        let prior = seen.get_or(id, -1)
+        if prior >= 0 {
+            if lines.at(prior) != line { return Err("That ID already has another amount.") }
+            let saved = replies.at(prior)
+            replies = replies.push(saved)
+        } else {
+            if seen.len() >= capacity { return Err("This batch is full.") }
+            if total > 9223372036854775807 - n { return Err("The total is too large.") }
+            seen = seen.put(id, replies.len())
+            total = total + n
+            replies = replies.push(total)
+        }
+    }
+    Ok(replies)
+}
+
+test "a retry after another request gets the original reply even when full" {
+    match serve(["a\t2", "b\t3", "a\t2", "b\t3"], 2) {
+        Ok(values) => {
+            assert values.len() == 4
+            assert values.at(0) == 2 and values.at(1) == 5
+            assert values.at(2) == 2 and values.at(3) == 5
+        }
+        Err(_) => { assert false }
+    }
+}
+
+test "reject invalid keys, noncanonical quantities, conflicts and overflow" {
+    for bad in ["x", "\t1", "a b\t1", "x\t-1", "x\t01", "x\t3\t4", "x\t9223372036854775808", "old\t7", "x\t9223372036854775807"] {
+        match serve(["old\t1", bad], 2) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+    match serve(["a\t1", "b\t1"], 1) {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+}
+
+test "bound the batch, capacity and the largest representable total" {
+    var lines: List[String] = []
+    match serve(lines, 1) {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+    for i in 1 to 1024 { lines = lines.push("max\t9223372036854775807") }
+    match serve(lines, 1) {
+        Ok(values) => { assert values.last() == 9223372036854775807 }
+        Err(_) => { assert false }
+    }
+    for cap in [0, 257] {
+        match serve(lines, cap) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+    match serve(lines.push(lines.first()), 1) {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+}

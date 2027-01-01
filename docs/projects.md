@@ -73,3 +73,22 @@ The report command exits with status 1 and identifies row 5. The comparison succ
 The first line must be `date,status,amount_paise`. Each subsequent line contains an ISO calendar date, `paid` or `unpaid`, and a nonnegative whole number of paise. The reader accepts LF and CRLF endings. Quoted fields can contain commas and escaped quotes. Each record fits on one physical line. Embedded line breaks and extra columns are rejected.
 
 The report lists dates in order of first appearance. A day with only unpaid orders has a total of zero. A header alone produces just the output header. The program holds one input line, the totals by date and the finished output in memory. See [file operations](files.md) for platform limits and replacement rules.
+
+## Build a client of a local request library
+
+The [desk client](../examples/desk/src/main.ty) imports `serve` from a [separate package](../libraries/requests/src/requests.ty). Copy the client into a fresh working directory so the lock file and cache stay outside your checkout. Use a private registry you control.
+
+```sh
+work=$(mktemp -d)
+cp -R examples/desk "$work/client"
+./bin/tachyon publish libraries/requests requests 1.0.0 "$work/registry"
+./bin/tachyon resolve "$work/client" "$work/registry"
+printf 'a\t2\nb\t3\na\t2\n' > "$work/jobs.tsv"
+./bin/tachyon run "$work/client" --production -- "$work/jobs.tsv"
+```
+
+Each row adds a positive whole number to a counter. Repeating a request ID with the same amount returns its original reply, so the example prints 2, 5 and 2. Reusing that ID with another amount rejects the batch before printing any replies. IDs take 1 to 64 ASCII letters, digits, underscores or hyphens. Separate the ID and amount with one tab.
+
+The library handles 1 to 1,024 rows and up to 256 distinct IDs. This client chooses 64. The history lasts for one call only. A new call starts at zero. The [integration test](../tests-native/requests.ty) uses a disposable signing key, resolves an updated library with a different conflict message and restores the old version. The rebuilt client must match the original binary byte for byte.
+
+On a shared x86-64 Linux host, launching the three-row client and waiting for it to exit took a median 354 µs in development and 377 µs in production across 31 runs per mode after four warm-ups. These times include input and output. In ten 1,024-row runs per mode with 64 unique IDs, the highest observed process memory readings from Linux `VmHWM` were 160 KiB and 168 KiB respectively. Sampling can miss a late peak. Both modes also cross-compiled for Linux ARM64 and RISC-V, macOS ARM64 and Android ARM64. The file-based client requires calls unavailable on the Windows and iOS targets.

@@ -1,0 +1,78 @@
+// Test a separate, signed client of the request library in a private registry.
+fn check(cmd: List[String]) -> Result[Int,String] {
+    if run_process(cmd) != 0 { return Err(cmd.join(" ")) }
+    Ok(0)
+}
+
+fn upgraded(path: String) -> Result[String,String] {
+    let source = open_file(path)?
+    var lines: List[String] = []
+    while true {
+        match read_line(source) {
+            Ok(line) => {
+                let next = line.split("That ID already has another amount.").join("Request ID conflict.")
+                lines = lines.push(next)
+            }
+            Err(reason) => {
+                if reason == "eof" { break }
+                return Err(reason)
+            }
+        }
+    }
+    Ok(lines.push("").join("\n"))
+}
+
+fn exercise() -> Result[Int,String] {
+    let dir = arg(0)?
+    let cli = "./bin/tachyon"
+    let source = "libraries/requests/src/requests.ty"
+    let app = f"{dir}/client"
+    let registry = f"{dir}/registry"
+    let secret = f"{dir}/signer"
+    let lib = f"{dir}/library"
+    if not make_directory(dir) or not make_directory(app) or not make_directory(lib) or not make_directory(f"{lib}/src") {
+        return Err("Choose a new test directory.")
+    }
+    check(["/bin/cp","-R","examples/desk/src","examples/desk/Tachyon.toml","examples/desk/dependencies.txt",app])?
+    check(["/usr/bin/ssh-keygen","-q","-t","ed25519","-N","","-f",secret])?
+    let fields = read_line(open_file(f"{secret}.pub")?)?.split(" ")
+    let key = fields.at(1)
+    write_file(f"{app}/Tachyon.publishers",f"requests ssh-ed25519 {key}\n")?
+    check([cli,"publish","libraries/requests","requests","1.0.0",registry,secret])?
+    write_file(f"{lib}/src/requests.ty",upgraded(source)?)?
+    check([cli,"publish",lib,"requests","1.1.0",registry,secret])?
+    check(["/bin/rm",secret])?
+    let good = f"{dir}/good"
+    let bad = f"{dir}/bad"
+    write_file(good,"a\t2\nb\t3\na\t2\n")?
+    write_file(bad,"a\t2\nb\t3\na\t4\n")?
+    write_file(f"{dir}/expected","2\n5\n2\n")?
+    write_file(f"{dir}/original","That ID already has another amount.\n")?
+    write_file(f"{dir}/upgraded","Request ID conflict.\n")?
+    for mode in ["--dev","--production"] {
+        check([cli,"test",source,mode])?
+        for i in 0 to 2 {
+            let version = if i == 1 { "1.1.0" } else { "1.0.0" }
+            let message = if i == 1 { "upgraded" } else { "original" }
+            let exe = f"{dir}/desk{mode}{i}"
+            if i != 0 { write_file(f"{app}/dependencies.txt",f"requests {version}\n")? }
+            check([cli,"resolve",app,registry])?
+            check([cli,app,mode,"-o",exe])?
+            if run_files([exe,good],"-",f"{exe}.ok","") != 0 or run_files([exe,bad],"-",f"{exe}.bad","") != 1 {
+                return Err("The request client returned an unexpected exit status.")
+            }
+            check(["/usr/bin/cmp",f"{dir}/expected",f"{exe}.ok"])?
+            check(["/usr/bin/cmp",f"{dir}/{message}",f"{exe}.bad"])?
+        }
+        check(["/usr/bin/cmp",f"{dir}/desk{mode}0",f"{dir}/desk{mode}2"])?
+    }
+    print("Signed request library upgrade and byte-identical rollback passed in both modes.")
+    Ok(0)
+}
+
+fn main() {
+    match exercise() {
+        Ok(_) => quit(0)
+        Err(reason) => { print(reason); quit(1) }
+    }
+}

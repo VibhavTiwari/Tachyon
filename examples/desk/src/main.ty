@@ -1,0 +1,31 @@
+module main
+from requests import serve
+
+fn batch() -> Result[List[Int], String] {
+    let source = open_file(arg(0)?)?
+    var lines: List[String] = []
+    while true {
+        match read_line(source) {
+            Ok(line) => {
+                if lines.len() >= 1024 or textlen(line) > 84 { return Err("The batch or a request is too large.") }
+                lines = lines.push(line)
+            }
+            Err(reason) => {
+                if reason == "eof" { break }
+                return Err("Could not read the next request.")
+            }
+        }
+    }
+    serve(lines, 64)
+}
+
+fn main() {
+    match batch() {
+        Ok(replies) => { for reply in replies { print(reply) } }
+        Err(reason) => {
+            if reason == "argument" or reason == "open" { print("Give me a readable request file.") }
+            else { print(reason) }
+            quit(1)
+        }
+    }
+}
