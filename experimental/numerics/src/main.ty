@@ -3,6 +3,7 @@ from matrix import matrix_checks
 from voice import evaluate
 from voice import detect
 from packed import packed_checks
+from packed import check_parallel
 from sparse import sparse_checks
 from training import launch_training
 from training import checkpoint_checks
@@ -60,10 +61,11 @@ fn run() -> Result[Int, String] {
     }
     if operation == "timed-frames" { return Ok(timed_frames()) }
     if operation == "frames" { return Ok(frame_service()) }
+    if operation == "parallel" { return check_parallel() }
     if operation == "matrix" { matrix_checks(true)?; return Ok(0) }
     if operation == "benchmark" { frame_benchmark()?; return Ok(0) }
     if operation == "check" { return check_all() }
-    Err("Choose check, train, resume, frames, timed-frames, matrix, benchmark, voices or detect.")
+    Err("Choose check, train, resume, frames, timed-frames, matrix, parallel, benchmark, voices or detect.")
 }
 
 fn main() {

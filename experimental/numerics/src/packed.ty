@@ -132,12 +132,12 @@ fn panel(p: Packed, start, rows, depth, width) -> Tensor[Int] {
 // Bound scratch space independently of the reduction length. Every term
 // has magnitude <= 255*255. No partial sum, including the final bias, can
 // overflow Int, so blocking does not change an observable arithmetic trap.
-fn blocked(a: Packed, b: Packed, bias: List[Int], tile, divisor) -> Result[List[Int], String] {
+fn blocked(a: Packed, b: Packed, bias: List[Int], tile, divisor, lo, hi) -> Result[List[Int], String] {
     let block = minimum(tile, 64)
     let step_k = 512
-    var out = fill(0, [a.rows * b.rows]).flatten()
-    for i in 0 until a.rows step block {
-        let nr = minimum(block, a.rows - i)
+    var out = fill(0, [(hi - lo) * b.rows]).flatten()
+    for i in lo until hi step block {
+        let nr = minimum(block, hi - i)
         let first = panel(a, i, nr, 0, minimum(a.cols, step_k))
         for j in 0 until b.rows step block {
             let nc = minimum(block, b.rows - j)
@@ -156,7 +156,7 @@ fn blocked(a: Packed, b: Packed, bias: List[Int], tile, divisor) -> Result[List[
                         return Err("A dot product with bias does not fit in Int32.")
                     }
                     let code = if divisor == 0 { value } else { round_relu(value, divisor) }
-                    out = out.update((i + r) * b.rows + j + c, code)
+                    out = out.update((i - lo + r) * b.rows + j + c, code)
                 }
             }
         }
@@ -168,22 +168,76 @@ fn blocked(a: Packed, b: Packed, bias: List[Int], tile, divisor) -> Result[List[
 // products are zero-point corrected. Even the worst permitted reduction
 // (MAX_CELLS * 255 * 255) fits in Int. Reject overflow before narrowing.
 // A nonzero divisor fuses the biased product with ReLU and requantisation.
-pub fn project(a: Packed, b: Packed, bias: List[Int], tile: Int, divisor: Int, max_cells: Int) -> Result[List[Int], String] {
+fn projection_inputs(a: Packed, b: Packed, bias: List[Int], tile: Int, divisor: Int, max_cells: Int) -> Result[Bool, String] {
     if not valid(a) or not valid(b) or a.cols != b.cols { return Err("Both matrices must have the same inner dimension.") }
     if not shape(a.rows, b.rows) or a.rows * b.rows > max_cells { return Err("The output exceeds the cell budget.") }
     if tile < 1 or tile > 256 or divisor < 0 or divisor > 2147483647 or bias.len() != b.rows { return Err("Invalid tile, divisor or bias size.") }
     for value in bias {
         if value < -2147483648 or value > 2147483647 { return Err("A bias must fit in Int32.") }
     }
-    if tile >= 8 and a.rows >= 8 and b.rows >= 8 and a.cols >= 16 {
-        return blocked(a, b, bias, tile, divisor)
+    Ok(true)
+}
+
+// Explicitly opt in. A worker has private input and panel state. Only its
+// disjoint rows and completion word are shared. Reuse the same workspace
+// across calls when it is large enough, never take over another subsystem.
+pub fn project_parallel(a: Packed, b: Packed, bias: List[Int], tile: Int, divisor: Int, max_cells: Int, workers: Int) -> Result[List[Int], String] {
+    projection_inputs(a, b, bias, tile, divisor, max_cells)?
+    if workers < 1 or workers > 8 or workers > a.rows { return Err("Choose 1 to 8 workers and at most one per row.") }
+    if workers == 1 { return project_rows(a, b, bias, tile, divisor, 0, a.rows) }
+    if not workers_supported() { return Err("This target cannot run local worker processes.") }
+    let total = a.rows * b.rows
+    let words = 9 + total
+    if shared_words(0) == 0 {
+        if shared_words(words) != words { return Err("Cannot reserve the projection output.") }
+        shared_store(0, 804201)
+    }
+    if shared_words(0) < words or shared_load(0) != 804201 { return Err("The shared projection buffer is unavailable or too small.") }
+    var started = 0
+    for slot in 0 until workers {
+        shared_store(1 + slot, 0)
+        let id = worker_fork(slot)
+        if id < 0 { break }
+        if id == 0 {
+            let lo = a.rows * slot / workers
+            let hi = a.rows * (slot + 1) / workers
+            match project_rows(a, b, bias, tile, divisor, lo, hi) {
+                Ok(values) => {
+                    if values.len() != (hi - lo) * b.rows { quit(1) }
+                    for pos in 0 until values.len() { shared_store(9 + lo * b.rows + pos, values.at(pos)) }
+                    shared_store(1 + slot, 1)
+                    quit(0)
+                }
+                Err(_) => quit(2)
+            }
+        }
+        started = started + 1
+    }
+    var complete = started == workers
+    for slot in 0 until started {
+        if worker_join(slot) != 0 or shared_load(1 + slot) != 1 { complete = false }
+    }
+    if not complete { return Err("A projection worker failed. No partial product was returned.") }
+    var out = fill(0, [total]).flatten()
+    for i in 0 until total { out = out.update(i, shared_load(9 + i)) }
+    Ok(out)
+}
+
+pub fn project(a: Packed, b: Packed, bias: List[Int], tile: Int, divisor: Int, max_cells: Int) -> Result[List[Int], String] {
+    projection_inputs(a, b, bias, tile, divisor, max_cells)?
+    project_rows(a, b, bias, tile, divisor, 0, a.rows)
+}
+
+fn project_rows(a: Packed, b: Packed, bias: List[Int], tile, divisor, lo, hi) -> Result[List[Int],String] {
+    if tile >= 8 and hi - lo >= 8 and b.rows >= 8 and a.cols >= 16 {
+        return blocked(a, b, bias, tile, divisor, lo, hi)
     }
     let left = a.data
     let right = b.data
-    var out: List[Int] = fill(0, [a.rows * b.rows]).flatten()
-    for ib in 0 until a.rows step tile {
+    var out: List[Int] = fill(0, [(hi - lo) * b.rows]).flatten()
+    for ib in lo until hi step tile {
         for jb in 0 until b.rows step tile {
-            for i in ib until minimum(a.rows, ib + tile) {
+            for i in ib until minimum(hi, ib + tile) {
                 let z1 = a.zeros.at(selected(i, a.zeros.len()))
                 for j in jb until minimum(b.rows, jb + tile) {
                     let z2 = b.zeros.at(selected(j, b.zeros.len()))
@@ -199,7 +253,7 @@ pub fn project(a: Packed, b: Packed, bias: List[Int], tile: Int, divisor: Int, m
                     }
                     if sum < -2147483648 or sum > 2147483647 { return Err("A dot product with bias does not fit in Int32.") }
                     let code = if divisor == 0 { sum } else { round_relu(sum, divisor) }
-                    out = out.update(i * b.rows + j, code)
+                    out = out.update((i - lo) * b.rows + j, code)
                 }
             }
         }
@@ -337,4 +391,31 @@ fn panel_checks() -> Result[Bool,String] {
 
 test "blocked projections preserve strided INT4 data and check overflow before ReLU" {
     assert match panel_checks() { Ok(ok) => ok, Err(_) => false }
+}
+
+pub fn check_parallel() -> Result[Int,String] {
+    var cells: List[Int] = []
+    var zero: List[Int] = []
+    for i in 0 until 33 * 35 { cells = cells.push(i % 16 - 8) }
+    for i in 0 until 33 { zero = zero.push(i % 7 - 3) }
+    let scales = fill(1.0, [33]).flatten()
+    let a = pack_codes(4, 33, 35, cells, scales, zero)?
+    let bias = fill(17, [33]).flatten()
+    for divisor in [0, 32] {
+        let baseline = project(a, a, bias, 1, divisor, 1089)?
+        for workers in [1, 2, 3, 4, 8] {
+            let actual = project_parallel(a, a, bias, 16, divisor, 1089, workers)?
+            for i in 0 until 1089 {
+                if actual.at(i) != baseline.at(i) { return Err("A parallel result changed.") }
+            }
+        }
+    }
+    let high = fill(2147483647,[33]).flatten()
+    if not bad_project(project_parallel(a,a,high,16,1,1089,2)) { return Err("Missed a worker overflow.") }
+    if not bad_project(project_parallel(a,a,bias,16,0,1088,2)) { return Err("Exceeded the result budget.") }
+    if not bad_project(project_parallel(a,a,bias,16,0,1089,9)) { return Err("Accepted too many workers.") }
+    let after = project_parallel(a,a,bias,16,0,1089,2)?
+    if after.first() != project(a,a,bias,1,0,1089)?.first() { return Err("Failed recovery after overflow.") }
+    print("Packed projections matched for 1, 2, 3, 4 and 8 workers. Partial output discarded after overflow.")
+    Ok(0)
 }
