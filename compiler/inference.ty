@@ -151,6 +151,11 @@ fn result_pattern(cursor,depth) -> Int {
         } else if k == 40 or k == 91 {
             poke(cursor,p+4)
             result = pattern_items(cursor,depth,k)
+        } else if k == 45 and (mem(p+4) == 271 or mem(p+4) == 272 or mem(p+4) == 274) {
+            // Sign and magnitude are separate tokens. Leave evaluation
+            // and overflow checks to the parser, including Int.min.
+            poke(cursor,p+8)
+            result = if mem(p+4) == 272 { 10 } else { 1 }
         } else {
             poke(cursor,p+4)
             result = base_item(p)
@@ -208,26 +213,30 @@ fn forwarding_cycle(f,body) -> Bool {
     cycle
 }
 
+// The name has already been checked. Skip any explicit type arguments
+// and return the token immediately following the call, or zero.
+fn after_call(name) {
+    var at = name+4
+    if mem(at) == 91 { at = after_group(at,91,93) }
+    if mem(at) == 40 { after_group(at,40,41) } else { 0 }
+}
+
 fn recursive_base_case(p,direct: Bool) {
     var t = -1
-    var at = p+8
-    if mem(at) == 91 { at = after_group(at,91,93) }
-    if mem(at) == 40 {
-        let q = after_group(at,40,41)
-        if mem(q) == 125 and mem(q+4) == 304 and mem(q+8) == 123 {
-            let cursor = alloc(1)
-            poke(cursor,q+12)
-            let actual = result_pattern(cursor,0)
-            if actual > 0 and mem(mem(cursor)) == 125 and kind(actual) != 27 {
-                if direct or mem(mem(cursor)+4) == 125 { t = actual }
-            }
+    let q = after_call(p+4)
+    if q != 0 and mem(q) == 125 and mem(q+4) == 304 and mem(q+8) == 123 {
+        let cursor = alloc(1)
+        poke(cursor,q+12)
+        let actual = result_pattern(cursor,0)
+        if actual > 0 and mem(mem(cursor)) == 125 and kind(actual) != 27 {
+            if direct or mem(mem(cursor)+4) == 125 { t = actual }
         }
     }
     t
 }
 
-// The frame size at +2 is unused until resolution completes. While the
-// first arm of a final if is being checked it can hold the other arm's
+// The frame size at +2 is unused until resolution completes. While
+// either arm of a final if is being checked it can hold the other arm's
 // result. Only a call back into this exact specialization consumes it.
 // In particular, never cast an unrelated helper to this tentative type.
 fn recursive_arm_context(start) {
@@ -253,6 +262,21 @@ fn recursive_arm_context(start) {
     t
 }
 
+// When the base case appears first, its checked type is already known.
+// A surrounding cast or a non-tail call must never constrain the callee.
+fn recursive_else_context(start,t) {
+    let p = mem(3)
+    let f = mem(7)
+    if mem(mem(154)+1) == start and mem(f+4) == -1 and kind(t) != 27 and
+        mem(p) == 123 and mem(p+4) == 270 and mem(mem(p+5)+3) != 0 {
+        let end = after_call(p+4)
+        if end != 0 and mem(end) == 125 and mem(end+4) == 125 {
+            poke(f+2,t)
+        }
+    }
+    0
+}
+
 // Link the active specializations only when the call itself supplies the
 // result. An intervening operator, argument or conversion breaks the chain.
 fn tail_caller() {
@@ -262,11 +286,7 @@ fn tail_caller() {
         if mem(150) == 2 and mem(f+2) > 0 { parent = f }
         else if mem(150) == 1 {
             let p = mem(mem(154)+1)
-            if mem(p) == 270 and mem(mem(p+1)+3) != 0 {
-                var at = p+4
-                if mem(at) == 91 { at = after_group(at,91,93) }
-                if mem(at) == 40 and after_group(at,40,41) == mem(3) { parent = f }
-            }
+            if mem(p) == 270 and mem(mem(p+1)+3) != 0 and after_call(p) == mem(3) { parent = f }
         }
     }
     parent

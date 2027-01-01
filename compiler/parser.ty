@@ -47,7 +47,9 @@ fn ifexpr(hint) -> Int {
     var t = 0
     if accept(304) {
         let context = if hint == -1 and mem(yes+8) == 0 { typ(yes) } else { hint }
+        if hint == -1 and context > 0 and mem(150) == 1 { recursive_else_context(start,context) }
         no = if token() == 303 { ifexpr(context) } else { parseblock(context) }
+        if mem(150) == 1 { poke(mem(7)+2,0) }
         if loans != 0 { loan_arm(loans,no) }
         if hint != -2 {
             t = if mem(yes+8) == 0 { typ(yes) } else { typ(no) }

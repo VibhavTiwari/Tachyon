@@ -10,11 +10,11 @@ Sources use UTF-8. Names start with an ASCII letter or underscore. Digits are al
 
 A program has one entry function, `fn main()`. A directory project selects its entry file in `Tachyon.toml`. Each imported module declares its filename without the extension. A function is private unless it starts with `pub fn`. An explicit import can give the function a local alias. Import cycles fail before code generation. Functions are type-checked even when unreachable. For ordinary functions and local closures, each call supplies the exact types of omitted parameters. A collection supplies its item type and a fold also supplies its accumulator type. Distinct combinations generate separate checked bodies. Mutating a variable cannot change its type. An unannotated input on a generic declaration is also inferred independently. When no calls supply an input type, the compiler checks the unused body with Int for that input. A chain of expanding specializations is bounded.
 
-A recursive function can get its result type from a known branch or an annotation. In a final `if`, a direct call in the first arm can use a simple `else` value as evidence. This includes literals, owned locals, homogeneous lists, tuples and `Some` around those values. The same rule covers [mutual recursion](../tests-native/inference_p4.cases) through direct calls, including functions that simply forward a result.
+A recursive function can get its result type from a known branch or an annotation. In a final `if`, a direct call in the `else` arm can use the checked result of the first arm. When the call comes first, the compiler can look ahead to a simple `else` value. This includes literals (even negative numbers), owned locals, homogeneous lists, tuples and `Some` around those values. The same rule covers [mutual recursion](../tests-native/inference_p4.cases) through direct calls, including functions that simply forward a result.
 
 ```tachyon
 fn even(n) { if n > 0 { odd(n-1) } else { true } }
-fn odd(n) { if n > 0 { even(n-1) } else { false } }
+fn odd(n) { if n == 0 { false } else { even(n-1) } }
 fn main() { even(4) }
 ```
 
