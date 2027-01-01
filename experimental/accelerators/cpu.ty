@@ -20,13 +20,94 @@ fn read_matrix(rows: Int, cols: Int) {
     cells.reshape(rows, cols)
 }
 
-fn matrix(op: String) {
+// The mapping holds integers. Magnitudes below one use 2^52 as the
+// scale. Larger magnitudes use 2^24 and a signed tag outside that range.
+// Even 64 * 1000 * 1000 fits after scaling by 2^24 and adding the tag.
+// Check each conversion before publishing it.
+const TAG = 4503599627370496
+
+fn pack(x: Float64) {
+    if x >= 1.0 { return TAG + Int(x * 16777216.0) }
+    if x <= -1.0 { return -TAG + Int(x * 16777216.0) }
+    Int(x * Float64(TAG))
+}
+
+fn unpack(n: Int) {
+    if n >= TAG { return Float32(Float64(n - TAG) / 16777216.0) }
+    if n <= -TAG { return Float32(Float64(n + TAG) / 16777216.0) }
+    Float32(Float64(n) / Float64(TAG))
+}
+
+fn collect(started, workers) -> Bool {
+    // Reap every child even if launching or computing one shard failed.
+    var complete = started == workers
+    for slot in 0 until started {
+        if worker_join(slot) != 0 or shared_load(slot) != 1 { complete = false }
+    }
+    complete
+}
+
+fn parallel(a: Tensor[Float32], b: Tensor[Float32], rows, inner, cols, workers) {
+    let words = workers + rows * cols
+    if workers > rows or not workers_supported() or shared_words(words) != words { quit(1) }
+    let cells = a.flatten()
+    var started = 0
+    for slot in 0 until workers {
+        shared_store(slot, 0)
+        let child = worker_fork(slot)
+        if child < 0 { break }
+        if child == 0 {
+            let lo = slot * rows / workers
+            let hi = (slot + 1) * rows / workers
+            let block = cells.slice(lo * inner, hi * inner).reshape(hi - lo, inner)
+            let product = block.matmul(b).flatten()
+            if product.len() != (hi - lo) * cols { quit(1) }
+            var at = workers + lo * cols
+            for x in product {
+                let value = pack(Float64(x))
+                if unpack(value) != x { quit(1) }
+                shared_store(at, value)
+                at = at + 1
+            }
+            shared_store(slot, 1)
+            quit(0)
+        }
+        started = started + 1
+    }
+    if not collect(started, workers) { quit(1) }
+    for i in workers until words { print(unpack(shared_load(i))) }
+    0
+}
+
+test "Discard partial matrix products and release every worker slot" {
+    assert shared_words(4) == 4
+    for fault in 0 until 3 {
+        for slot in 0 until 2 {
+            shared_store(slot, 0)
+            let child = worker_fork(slot)
+            if child == 0 {
+                shared_store(slot + 2, 42)
+                if slot == 0 and fault == 0 { quit(0) }
+                shared_store(slot, 1)
+                if slot == 0 and fault == 1 { quit(17) }
+                quit(0)
+            }
+            assert child > 0
+        }
+        assert collect(2, 2) == (fault == 2)
+    }
+    assert not collect(0, 2)
+}
+
+fn matrix(op: String, workers: Int) {
     let rows = limited(1, 64)
     let cols = limited(1, 64)
     let a = read_matrix(rows, cols)
     if op == "matmul" {
-        let b = read_matrix(cols, limited(1, 64))
-        for x in a.matmul(b).flatten() { print(x) }
+        let width = limited(1, 64)
+        let b = read_matrix(cols, width)
+        if workers == 1 { for x in a.matmul(b).flatten() { print(x) } }
+        else { parallel(a, b, rows, cols, width, workers) }
     } else if op == "relu" {
         for x in a.flatten() { print(if x > 0.0 { x } else { Float32(0) }) }
     } else if op == "transpose" {
@@ -195,6 +276,15 @@ fn report(rows: List[Int]) {
 
 fn main() {
     let op = input()
+    var workers = 1
+    match arg(0) {
+        Ok(s) => {
+            if op != "matmul" or textlen(s) != 1 { quit(1) }
+            workers = textbyte(s, 0) - 48
+            if workers < 1 or workers > 8 { quit(1) }
+        }
+        Err(reason) => { if reason != "argument" { quit(1) } }
+    }
     if op == "train" {
         let run = mixed(limited(1,1048576),samples())
         for value in run.weights { print(Float32(value)) }
@@ -203,6 +293,6 @@ fn main() {
         print(run.updates)
     } else if op == "report" { report(samples()) }
     else if op == "curve" { for value in full_curve(samples()) { print(value) } }
-    else { matrix(op) }
+    else { matrix(op, workers) }
     quit(0)
 }
