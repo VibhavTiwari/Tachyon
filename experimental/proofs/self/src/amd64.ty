@@ -97,7 +97,7 @@ fn trap(pc: Int, end: Int, size: Int, stack: Bool) -> Bool {
 
 fn computation(end: Int, size: Int) -> Int {
     let entry = start(end)
-    if entry < 4305 or entry > end-129 { return -1 }
+    if entry < 4305 or entry > end-127 { return -1 }
     // Test stack space, save link and frame pointer, reserve two inputs.
     if not pattern(entry,end,"488d5c24f0488d5bf0488b4d604839cb0f82") or
         not pattern(entry+22,end,"ff7570ff7568488d042448894568488d6424f041bc00000000") { return -1 }
@@ -109,9 +109,9 @@ fn computation(end: Int, size: Int) -> Int {
     if not pattern(entry+89,end,"4c89642408488b1c24") { return -1 }
     var pc = entry+98
     if pattern(pc,end,"41bc00000000") {
-        if not pattern(pc+6,end,"4c89e14989dc4901ccf5") or
-            not trap(pc+16,end,size,false) or not pattern(pc+22,end,"4c89e3") { return -1 }
-        pc = pc+25
+        if not pattern(pc+6,end,"4901dcf5") or
+            not trap(pc+10,end,size,false) or not pattern(pc+16,end,"4c89e3") { return -1 }
+        pc = pc+19
     }
     if not pattern(pc,end,"4c8b642408") or not pattern(end-14,end,"488d6424108f45688f4570ff6570") { return -1 }
     pc+5
@@ -122,12 +122,12 @@ fn computation(end: Int, size: Int) -> Int {
 fn leaf(at: Int, limit: Int, end: Int, size: Int) -> Int {
     if limit-at == 4 and pattern(at,limit,"4c8b2424") { return 97 }
     if limit-at == 5 and pattern(at,limit,"4c8b642408") { return 98 }
-    if limit-at != 24 and limit-at != 25 { return 0 }
+    if limit-at != 24 and limit-at != 19 { return 0 }
     let forward = pattern(at,limit,"488b1c244c8b642408")
     if not forward and not pattern(at,limit,"488b5c24084c8b2424") { return 0 }
-    if not pattern(at+9,limit,"4c89e14989dc49") or not trap(limit-6,end,size,false) { return 0 }
-    let add = limit-at == 25 and pattern(at+16,limit,"01ccf5")
-    let sub = limit-at == 24 and pattern(at+16,limit,"29cc")
+    if not trap(limit-6,end,size,false) { return 0 }
+    let add = limit-at == 19 and pattern(at+9,limit,"4901dcf5")
+    let sub = limit-at == 24 and pattern(at+9,limit,"4c89e14989dc4929cc")
     if not (add or sub) { return 0 }
     let op = if add { 43 } else { 45 }
     if forward { op } else { -op }
@@ -171,10 +171,11 @@ pub fn x86(size: Int) -> Operation {
             }
         }
     }
-    // Move b into rcx and a into r12. CMC after ADD preserves signed OF.
-    if not pattern(pc,end,"4c89e14989dc49") { return unknown() }
-    let add = pc == end-30 and pattern(pc+7,end,"01ccf5")
-    let sub = pc == end-29 and pattern(pc+7,end,"29cc")
+    // ADD uses b in r12 and a in rbx. CMC preserves signed OF.
+    // SUB must stage b in rcx before moving a into r12.
+    let add = pc == end-24 and pattern(pc,end,"4901dcf5")
+    let sub = pc == end-29 and pattern(pc,end,"4c89e14989dc4929cc")
     if not (add or sub) or not trap(end-20,end,size,false) { return unknown() }
-    Operation(code: if add { 43 } else { 45 }, at: pc+7, mask: 40, check: end-19, yes: 0, no: 0)
+    Operation(code: if add { 43 } else { 45 }, at: if add { pc+1 } else { pc+7 },
+        mask: 40, check: end-19, yes: 0, no: 0)
 }

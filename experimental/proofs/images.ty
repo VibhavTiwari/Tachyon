@@ -23,7 +23,7 @@ fn reject_damage(command: List[String], path: String, temp: String, arm: Bool) -
     // Header class, CPU, entry point, executable permissions, code size,
     // first instruction, dispatch, stack check, input slots and return.
     let end = octet(96)+256*octet(97)
-    let entry = if arm { n-80 } else { end-133 }
+    let entry = if arm { n-80 } else { end-127 }
     if entry < 4300 or end > n { return Err("Unexpected executable bounds.") }
     let call = if arm { 4156 } else { 4301 }
     let guard = if arm { entry+13 } else { entry+18 }
@@ -50,8 +50,9 @@ fn reject_branch(command: List[String], path: String, temp: String, arm: Bool) -
     if n < 4300 { return Err("Truncated conditional.") }
     let end = octet(96)+256*octet(97)
     if end < 4300 or end > n { return Err("Unexpected conditional bounds.") }
-    let pc = if arm { end-56 } else { end-77 }
-    let offsets = if arm { [5,9,20,24,29,40] } else { [5,11,29,35,42,58] }
+    let pc = if arm { end-56 } else { end-71 }
+    // Also change the compact x86 add's operand and carry instruction.
+    let offsets = if arm { [5,9,20,24,29,40] } else { [5,11,20,21,23,29,36,52] }
     for delta in offsets {
         let at = pc+delta
         let old = octet(at)
