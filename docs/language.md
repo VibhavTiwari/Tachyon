@@ -111,3 +111,9 @@ A static error must precede all effects and produce the same diagnostic in check
 Use the same name for functions that accept different concrete, owned inputs. For example, `fn cost(x: Int, tax: Int) { x + tax }` and `fn cost(x: Int, rebate: Int) { x - rebate }` let you write `cost(8, tax: 1)` or `8.cost(rebate: 1)`. Calling `cost(8, 1)` is ambiguous.
 
 Tachyon compares the argument count, exact types and labels in their written positions. It never chooses by result type or declaration order. Give each overload explicit parameter types and the same visibility within one module. A callback without labels must match exactly one signature. No dispatch table is used at runtime.
+
+## Generate one item at a time
+
+In `for square in generate(5, fn(i) { i * i }) { print(square) }`, the compiler runs the callback once per index from 0 through 4. Zero or negative counts produce nothing. The bound is evaluated once. A loop exit stops the generator immediately. Each iteration releases its item when done, including on `continue`, `break`, `return` or cooperative `cancel()`.
+
+Use a named function or bind a closure with `let` before the loop to snapshot captured values. An inline closure can use its index directly. This form creates a bounded loop. It does not materialise a collection or suspend an arbitrary function.

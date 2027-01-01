@@ -314,6 +314,7 @@ fn main() {
     views()
     check_loan_paths()
     check_pending_reads()
+    check_generators()
     check_tensor_tree()
     tensor_sizes()
     verify_exits()
@@ -323,4 +324,29 @@ fn main() {
         tensor_owners()
     }
     live_blocks()
+}
+
+fn sample_generator(mode: Int) -> Result[Int,String] {
+    let factors = [3,5]
+    let get = fn(i) { [i * factors.first()] }
+    for xs in generate(1000, get) {
+        if xs.first() == 3 { continue }
+        if xs.first() == 6 {
+            if mode == 0 { break }
+            if mode == 1 { return Ok(xs.first()) }
+            cancel()
+        }
+    }
+    Ok(0)
+}
+
+fn check_generators() {
+    let baseline = live_blocks()
+    for i in 0 until 3000 {
+        match sample_generator(i%3) {
+            Ok(n) => { if n != 6*(i%3) or i%3 == 2 { quit(1) } }
+            Err(reason) => { if i%3 != 2 or reason != "cancelled" { quit(1) } }
+        }
+        if live_blocks() != baseline { quit(1) }
+    }
 }

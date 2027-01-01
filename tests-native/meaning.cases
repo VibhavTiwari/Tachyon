@@ -254,3 +254,57 @@ fn main() { f(time: 3) }
 fn f(read x: List[Int]) { x.len() }
 fn f(x: Int) { x }
 fn main() { f(1) }
+
+// case generate-bounded-early-break pass 0\n1\n2\n3\n6\n
+fn next(i) { print(i); [i,i] }
+fn main() {
+    var total = 0
+    for xs in generate(1000000000, next) {
+        if xs.first() == 3 { break }
+        total = total + xs.sum()
+    }
+    total
+}
+
+// case generate-closure-snapshot pass 9\n
+fn main() {
+    var xs = [3,6]
+    let get = fn(i) { xs.at(i) }
+    xs = [0]
+    var total = 0
+    for x in generate(2, get) { total = total + x }
+    total
+}
+
+// case generate-cancel pass 0\n1\ncancelled\n
+fn next(i) { print(i); [i] }
+fn work() -> Result[Int,String] {
+    for xs in generate(9, next) {
+        if xs.first() == 1 { cancel() }
+    }
+    Ok(0)
+}
+fn main() { match work() { Err(reason) => print(reason), Ok(n) => print(n) } }
+
+// case generate-empty-continue pass 9\n
+fn main() {
+    var result = 0
+    for x in generate(0, fn(i) { 3 / i }) { print(x) }
+    for y in generate(6, fn(i) { [i] }) {
+        if y.first() % 2 == 0 { continue }
+        result = result + y.first()
+    }
+    result
+}
+
+// case generate-incorrect-index reject
+fn give(x: Bool) { x }
+fn main() { for b in generate(2, give) { print(b) } }
+
+// case generate-borrowed-capture reject
+fn main() {
+    let values = [2,4]
+    let view = borrow(values)
+    let get = fn(i) { view.at(i) }
+    for x in generate(2, get) { print(x) }
+}
