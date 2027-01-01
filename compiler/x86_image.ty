@@ -55,6 +55,7 @@ fn x86_double(w,d,n,m) {
 }
 
 fn x86_instruction(i,w) {
+    var next = i+1
     let d = band(w,31)
     let n = band(shr(w,5),31)
     let m = band(shr(w,16),31)
@@ -75,8 +76,8 @@ fn x86_instruction(i,w) {
         x86_address(w,i,d)
     } else if band(w,4292935648) == 2852127712 {
         x86_move(d,m)
-    } else if band(w,4286578688) == 3531603968 or band(w,4286578688) == 4068474880 {
-        x86_constant(w,d)
+    } else if band(w,4286578688) == 3531603968 {
+        next = x86_constant(i,w,d)
     } else if op == 2831155200 or op == 2843738112 {
         x86_pair(w,d,n)
     } else if w == 3596551104 {
@@ -91,9 +92,7 @@ fn x86_instruction(i,w) {
     } else if w == 1035993216 or w == 1848653824 or w == 235027461 {
         x86_byte_sum(w)
     } else if band(w,4290837504) == 2470509568 or band(w,4290837504) == 3544251392 {
-        x86_get(0,n)
-        x86_4(72,193,if band(w,1073741824) == 0 {248} else {232},band(shr(w,16),63))
-        x86_save(d,0)
+        x86_shift(w,d,n)
     } else if band(w,2130706432) == 503316480 {
         x86_double(w,d,n,m)
     } else if w == 3556773889 {
@@ -101,7 +100,7 @@ fn x86_instruction(i,w) {
     } else if w != 3573751839 {
         x86_math(w,d,n,m)
     }
-    0
+    next
 }
 
 fn x86_relocate() {
