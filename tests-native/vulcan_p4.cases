@@ -68,3 +68,48 @@ fn main() {
     print(true or (1 / 0 == 0))
     false or (1 / 0 == 0)
 }
+
+// case register-range-snapshot pass 15\n4\n-4\n
+fn main() {
+    var total = 5
+    for i in 0 until total { total = total + i }
+    print(total)
+    for i in 6 to 5 step -1 { total = total - i }
+    print(total)
+    for i in 2 until -2 step -1 { total = total - i * 4 }
+    total
+}
+
+// case register-range-edges pass 9\n18\n18\n
+fn main() {
+    var n = 3
+    for i in 9223372036854775807 to 9223372036854775807 { n = n * n }
+    print(n)
+    for i in -9223372036854775808 to -9223372036854775808 step -1 { n = n + n }
+    print(n)
+    for i in 0 until 0 { n = n * 9223372036854775807 }
+    n
+}
+
+// case register-range-product-overflow overflow
+fn main() {
+    var n = -1
+    for i in 2 until 3 { n = n + i * 4611686018427387904 }
+    n
+}
+
+// case register-range-sum-overflow overflow
+fn main() {
+    var n = 9223372036854775806
+    for i in 0 to 2 { n = n + i }
+    n
+}
+
+// case register-range-outer-loop pass 330\n
+fn main() {
+    var n = 0
+    for j in 1 to 3 {
+        for i in 1 to 10 { n = n + i * j }
+    }
+    n
+}
