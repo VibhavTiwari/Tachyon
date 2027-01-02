@@ -1,0 +1,72 @@
+// Count all reachable cell distances one frontier at a time. A compact
+// queue stores only cells. The whole frontier shares one distance.
+fn receive(limit: Int) -> Int {
+    var size = 0
+    while size <= limit {
+        let n = readin(size,limit+1-size)
+        if n < 0 { quit(2) }
+        if n == 0 { return size }
+        size = size+n
+    }
+    quit(2)
+    0
+}
+
+fn route(base: Int) -> Int {
+    // Validate all four exterior edges before looking at neighbours.
+    for i in 0 until 256 {
+        if octet(base+i) != 0 or octet(base+65280+i) != 0 { quit(2) }
+        if octet(base+i*256) != 0 or octet(base+i*256+255) != 0 { quit(2) }
+    }
+    let first = base+257
+    if octet(first) == 0 { return 0 }
+    setbyte(first,0)
+    poke(131073,first)
+    var tail = 1
+    var head = 0
+    var depth = 1
+    var cost = 0
+    while head < tail {
+        let stop = tail
+        var weight = 0
+        for slot in head until stop {
+            let cell = mem(131073+slot)
+            weight = weight+(cell-base+1)
+            if octet(cell-1) != 0 {
+                setbyte(cell-1,0)
+                poke(131073+tail,cell-1)
+                tail = tail+1
+            }
+            if octet(cell+1) != 0 {
+                setbyte(cell+1,0)
+                poke(131073+tail,cell+1)
+                tail = tail+1
+            }
+            if octet(cell-256) != 0 {
+                setbyte(cell-256,0)
+                poke(131073+tail,cell-256)
+                tail = tail+1
+            }
+            if octet(cell+256) != 0 {
+                setbyte(cell+256,0)
+                poke(131073+tail,cell+256)
+                tail = tail+1
+            }
+        }
+        cost = cost+weight*depth
+        depth = depth+1
+        head = stop
+    }
+    cost
+}
+
+fn main() {
+    workspace(196609)
+    let size = receive(1048576)
+    if size%65536 != 0 { quit(2) }
+    var result = 0
+    for start in 0 until size step 65536 {
+        result = result+route(start)
+    }
+    result
+}
