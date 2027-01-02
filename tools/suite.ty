@@ -31,6 +31,10 @@ fn additions(temp: String) {
         for project in ["services","numerics","json"] {
             check(["./bin/tachyon","test",f"experimental/{project}",mode])
         }
+        for project in ["simulation","native-ui","web","catalog"] {
+            check(["./bin/tachyon","test",f"experimental/{project}",mode])
+        }
+        check(["./bin/tachyon","test","experimental/verify",mode,"--stdio-only"])
         check(["./bin/tachyon","test","experimental/queries",mode,"--stdio-only"])
         check(["./bin/tachyon","run","experimental/numerics",mode,"--","voices"])
         check(["./bin/tachyon","run","experimental/numerics",mode,"--","matrix"])
@@ -85,6 +89,9 @@ fn main() {
     let temp = f"{root}/build/.tests-{pid}-{tick}"
     if pid <= 0 or textbyte(root,0) != 47 or not make_directory(temp) { quit(1) }
     additions(temp)
+    for tool in ["wasm","derive","migrate","retest"] {
+        check(["./bin/tachyon","run",f"tests-native/{tool}.ty","--production","--",f"{temp}/{tool}"])
+    }
     check(["./bin/tachyon","run","tests-native/requests.ty","--production","--",f"{temp}/requests"])
     check(["./bin/tachyon","run","tests-native/laws.ty","--production","--",root,f"{temp}/laws"])
     check(["./bin/tachyon","run","tests-native/hooks.ty","--production","--",f"{temp}/hooks"])
