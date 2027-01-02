@@ -405,6 +405,7 @@ tests-native/laws.ty
 tests-native/limits.ty
 tests-native/linear.cases
 tests-native/loans.ty
+tests-native/loop_literals.cases
 tests-native/loop_registers.cases
 tests-native/loop_selection.cases
 tests-native/meaning.cases
