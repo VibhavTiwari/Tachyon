@@ -4,9 +4,11 @@ from scheduler import execute
 from scheduler import plan
 from scheduler import replay
 from scheduler import run_checks
+from scheduler import race_ok
 
 // A request belongs to one actor. The manager owns the state at every
 // boundary. The worker receives a private copy of a single turn.
+type Winner { index: Int, value: Int }
 type Loop { seed: Int, steps: Int }
 type Snapshot { count: Int, words: List[Int] }
 enum Work { Compute(Loop), CountLines(String), WaitMicros(Int), RecordedLines(Snapshot), CountFrame(Int) }
@@ -131,5 +133,47 @@ test "work stealing, supervisor budgets, deadlines and replay" {
     match run_checks() {
         Ok(status) => { assert status == 0 }
         Err(problem) => { print(problem); assert false }
+    }
+}
+
+fn check_race() -> Result[Bool,String] {
+    let absent = CountLines("")
+    let failed = RecordedLines(Snapshot(count: 4097,words: fill(0,[513]).flatten()))
+    // A 4097-byte line is valid storage but exceeds the reader's line limit.
+    let good = RecordedLines(Snapshot(count: 3,words: [6425153]))
+    let result = race_ok([failed,good],3000000)?
+    if result.index != 1 or result.value != 2 { return Ok(false) }
+    let slow = WaitMicros(1000000)
+    let winner = race_ok([slow,good],3000000)?
+    if winner.index != 1 or winner.value != 2 { return Ok(false) }
+    match race_ok([failed],3000000) {
+        Ok(_) => { return Ok(false) }
+        Err(e) => { if e != "All jobs failed. First observed failure at index 0." { return Ok(false) } }
+    }
+    match race_ok([slow,slow],20000) {
+        Ok(_) => { return Ok(false) }
+        Err(e) => { if e != "Race expired." { return Ok(false) } }
+    }
+    let busy = worker_fork(1)
+    if busy < 0 { return Err("Could not occupy a test slot.") }
+    if busy == 0 { quit(0) }
+    shared_store(4,83)
+    let partial = race_ok([slow,good],3000000)
+    if worker_join(1) != 0 or shared_load(4) != 83 or worker_poll(0) != -1 { return Ok(false) }
+    match partial {
+        Ok(_) => { return Ok(false) }
+        Err(e) => { if e != "Could not launch every race worker." { return Ok(false) } }
+    }
+    for invalid in [[absent],[CountFrame(1)],[Compute(Loop(seed: 1,steps: 1000001))]] {
+        match race_ok(invalid,3000000) { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    }
+    let reused = race_ok([good,good],3000000)?
+    Ok(reused.value == 2 and worker_poll(0) == -1 and worker_poll(1) == -1)
+}
+
+test "first success consumes its result and reaps every loser on success, failure or timeout" {
+    match check_race() {
+        Ok(ok) => { assert ok }
+        Err(reason) => { print(reason); assert false }
     }
 }
