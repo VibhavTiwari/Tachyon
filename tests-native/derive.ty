@@ -23,6 +23,22 @@ fn check() -> Result[Int,String] {
     if run_files(build,"-","-","-") != 1 or run_files([tool,schema,schema],"-","-","-") != 1 {
         return Err("An existing file was overwritten.")
     }
+    let check = [tool,schema,source,"--check"]
+    if run_files(check,"-","-","") != 0 { return Err("Fresh generated output failed verification.") }
+    write_scratch(schema,"type Note {\n    id: Int\n    title: String\n    done: Bool\n}\n")?
+    if run_files(check,"-","-","") != 0 { return Err("A newline-separated record changed the program.") }
+    let link = f"{dir}/link.ty"
+    if run_process(["/bin/ln","-s",source,link]) != 0 { return Err("Cannot prepare the link test.") }
+    if run_files([tool,schema,link,"--check"],"-","-","-") != 1 or
+        run_files([tool,schema,link],"-","-","-") != 1 or path_kind(link) != 3 {
+        return Err("The generator followed an output link.")
+    }
+    let stale = f"{dir}/stale.ty"
+    write_scratch(stale,"fn main() { 0 }\n")?
+    if run_files([tool,schema,stale,"--check"],"-","-","-") != 1 or
+        read_line(open_file(stale)?)? != "fn main() { 0 }" { return Err("Drift must fail without modifying the file.") }
+    write_scratch(schema,"type Note { id: Int }\n")?
+    if run_files(check,"-","-","-") != 1 { return Err("A changed schema looked up to date.") }
     for mode in ["--dev","--production"] {
         let app = f"{dir}/app-{mode}"
         if run_process(["./bin/tachyon",source,mode,"-o",app]) != 0 { return Err("Generated source did not compile.") }
