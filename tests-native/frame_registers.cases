@@ -69,3 +69,44 @@ fn read(i) {
     a+t
 }
 fn main() { workspace(2); read(-1) }
+
+// case frame-transitive-branch pass 1425\n
+fn adjust(a,b) { if a < b { a+1 } else { a-b } }
+fn bridge(a,b) { adjust(a,b)+1 }
+fn run(n) {
+    var a = 1
+    var b = 2
+    var c = 3
+    var d = 4
+    var e = 5
+    var f = 6
+    for i in 0 until n {
+        a = a+i
+        b = b+c
+        c = c+d
+        d = d+1
+        f = bridge(f,3)
+    }
+    a+b+c+d+e+f
+}
+fn main() { run(16) }
+
+// case frame-transitive-fallback pass 66\n
+fn recurse(x: Int) -> Int { if x < 1 { x } else { x+recurse(x-1) } }
+fn bridge(x) { recurse(x)+1 }
+fn sum(n) {
+    var a = 1
+    var b = 0
+    var c = 0
+    var d = 0
+    var e = 0
+    for i in 0 until n {
+        a = a+i
+        b = b+i
+        c = c+i
+        d = d+i
+        e = e+bridge(i)
+    }
+    a+b+c+d+e
+}
+fn main() { sum(5) }

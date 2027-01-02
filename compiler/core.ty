@@ -231,7 +231,8 @@ fn freshslot() {
 // The first eight parameter pairs retain their original offsets. Skip
 // the runtime and early-exit flags for the remaining eight pairs.
 // Field 52 is the optional, immutable function contract.
-fn newfn() { alloc(53) }
+// Field 53 caches the transitive register footprint after optimisation.
+fn newfn() { alloc(54) }
 fn paramposition(f,i) { f + 9 + i*2 + (if i < 8 {0} else {2}) }
 fn paramtype(f,i) { mem(paramposition(f,i)+1) }
 fn paramname(f,i) { mem(paramposition(f,i)) }

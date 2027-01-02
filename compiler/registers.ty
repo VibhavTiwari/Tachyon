@@ -1,8 +1,72 @@
+// A returning scalar call can overwrite a prefix of x13..x17. Bound
+// that prefix from the checked program, including calls through wrappers.
+// Use a fixed per-root node budget. Even a recursive or branching call
+// graph terminates, and worker order never affects the answer. No memory
+// is allocated while constructing an incremental cache key.
+fn frame_max(a,b) { if a > b { a } else { b } }
+
+fn frame_callee(root,f) -> Int {
+    if mem(f+43) != 0 or mem(f+2) >= 5 { 5 }
+    else {
+        var i = 0
+        while i < mem(f+3) and layout(paramtype(f,i)) < 0 { i = i+1 }
+        // Reserve x13 even for a nullary tree. Its first live temporary
+        // is x14. Every simultaneous pair of subtrees adds one slot.
+        if i != mem(f+3) { 5 }
+        else { frame_width(root,mem(f+1),frame_max(1,mem(f+2))) }
+    }
+}
+
+fn frame_width(root,n,free) -> Int {
+    let op = mem(n)
+    let a = mem(n+1)
+    let b = mem(n+2)
+    let c = mem(n+3)
+    if free >= 5 or mem(root+53) == 0 or n == 0 or cg_owned(n) { 5 }
+    else {
+        poke(root+53,mem(root+53)+1)
+        if op == 1 or op == 2 { free }
+        else if op == 3 { frame_width(root,b,free) }
+        else if op == 4 or op == 12 {
+            // A non-tail call forces a stack frame, so staging a call's
+            // arguments cannot touch a register slot. Self calls exhaust
+            // the budget and use the full ABI.
+            var width = if op == 4 { free } else { frame_max(free,frame_callee(root,a)) }
+            var arg = if op == 4 { a } else { b }
+            while arg != 0 and width < 5 {
+                width = frame_max(width,frame_width(root,arg,free))
+                arg = mem(arg+5)
+            }
+            width
+        } else if op == 5 {
+            var width = frame_max(frame_width(root,a,free),frame_width(root,b,free))
+            if c != 0 { width = frame_max(width,frame_width(root,c,free)) }
+            width
+        } else if op == 9 {
+            let extra = if a == 260 or a == 261 or cg_simple(c) { 0 } else { 1 }
+            frame_max(frame_width(root,b,free),frame_width(root,c,free+extra))
+        } else if op == 10 or op == 11 or op == 23 { frame_width(root,a,free) }
+        else { 5 }
+    }
+}
+
+fn frame_clobbers(f) {
+    if mem(11) != 112 or mem(157) > 15 or not cg_wide_ops() { 5 }
+    else {
+        if mem(f+53) == 0 {
+            poke(f+53,-64)
+            poke(f+53,frame_callee(f,f))
+        }
+        mem(f+53)
+    }
+}
+
 // Allocate frequently used scalar locals for the full function. The
 // original stack slot remains the spill home across real calls. No
 // generated instruction can observe an address for these private slots.
 // p: number of slots, loop count, weighted call count, five selected
-// slots plus one (zero = unused), then one weight per original slot.
+// slots plus one (zero = unused), then one weight per original slot and
+// five weighted spill costs, one per physical register.
 fn frame_hit(p,slot,weight) {
     if slot >= 0 and slot < mem(p) {
         let at = p+8+slot
@@ -42,7 +106,14 @@ fn frame_profile(p,n,w) -> Bool {
     else if op == 10 or op == 11 or op == 23 { frame_profile(p,a,w) }
     else if op == 12 or op == 13 {
         var ok = true
-        if op == 12 { poke(p+2,mem(p+2)+w) }
+        if op == 12 {
+            poke(p+2,mem(p+2)+w)
+            let limit = frame_clobbers(a)
+            for j in 0 until limit {
+                let cost = p+8+mem(p)+j
+                poke(cost,mem(cost)+w)
+            }
+        }
         else {
             let target = native_target(a)
             ok = cg_intrinsic(target) != 0 or target == optionalrt("rt_quit")
@@ -57,13 +128,17 @@ fn frame_profile(p,n,w) -> Bool {
 }
 
 fn frame_select(body,locals) {
-    let p = alloc(8+locals)
+    let p = alloc(13+locals)
     var used = 0
     poke(p,locals)
     if frame_profile(p,body,1) and mem(p+1) > 0 {
-        for j in 0 until 5 {
+        // Highest registers are cheapest across calls. Preserve the
+        // existing order when every call clobbers the entire bank.
+        let reverse = mem(p+2) != mem(p+8+locals+4)
+        for stepno in 0 until 5 {
+            let j = if reverse { 4-stepno } else { stepno }
             let row = p+3+j
-            var best = mem(p+2)*2+1
+            var best = mem(p+8+locals+j)*2+1
             for slot in 0 until locals {
                 let score = mem(p+8+slot)
                 if score > best {
@@ -76,7 +151,9 @@ fn frame_select(body,locals) {
             used = used+1
         }
         for i in 0 until locals { poke(p+8+i,0) }
-        for j in 0 until used { poke(p+7+mem(p+3+j),13+j) }
+        for j in 0 until 5 {
+            if mem(p+3+j) != 0 { poke(p+7+mem(p+3+j),13+j) }
+        }
     }
     if used == 0 { 0 } else { p }
 }
@@ -93,12 +170,12 @@ fn frame_register(slot) {
 
 // Do not use cg_load or cg_save for spills. They refer to the register
 // in the active plan. Direct eight-byte displacements address its home.
-fn frame_spill(save: Bool) {
+fn frame_spill(save: Bool,limit) {
     let p = mem(105)
     if p > 1 {
-        for i in 0 until 5 {
+        for i in 0 until limit {
             let home = mem(p+3+i)
-            if home == 0 { break }
+            if home == 0 { continue }
             if save { r_str(13+i,31,8*(home-1)) }
             else { r_ldr(13+i,31,8*(home-1)) }
         }
