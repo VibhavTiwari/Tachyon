@@ -379,6 +379,8 @@ fn x86_instruction(i,w) {
         x86_byte_copy(w)
     } else if w >= 2400 and w <= 2405 {
         x86_byte_group(w)
+    } else if w >= 2460 and w <= 2492 {
+        x86_ramp(w)
     } else if band(w,4290837504) == 2470509568 or band(w,4290837504) == 3544251392 {
         x86_shift(w,d,n)
     } else if band(w,2130706432) == 503316480 {

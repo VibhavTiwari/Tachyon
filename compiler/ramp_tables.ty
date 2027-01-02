@@ -1,0 +1,162 @@
+// Fuse consecutive updates of one Int by independent nonnegative ramps
+// of one other Int. Match the full expression, including its guard, and
+// stop before any other statement. In particular, do not batch calls,
+// writes to the input, reassignment from another local or mixed signs.
+fn ramp_row(stmt,slot,row) -> Bool {
+    if mem(stmt) != 3 or mem(stmt+1) != slot or mem(stmt+3) != 1 { false }
+    else {
+        let rhs = mem(stmt+2)
+        let term = mem(rhs+3)
+        mem(rhs) == 9 and mem(rhs+1) == 43 and typ(rhs) == 1 and typ(mem(rhs+2)) == 1 and
+            cg_range_slot(mem(rhs+2),slot) and mem(term) == 5 and ramp_match(term,row) and
+            mem(row) != slot and mem(row+1) <= 2147483647 and mem(row+2) >= 0 and
+            mem(row+3) <= 1073741823 and mem(row+4) <= 2147483647
+    }
+}
+
+// Reuse the ordinary counted table relocation, including its incremental
+// serialisation. The first word counts rows. Each later word contains a
+// threshold in its low half and a factor in its high half. Padding rows
+// have factor zero. The two halves are read separately, never as pointers.
+fn ramp_table(first) {
+    let slot = mem(first+1)
+    let row = alloc(5)
+    var valid = ramp_row(first,slot,row)
+    let source = mem(row)
+    let divisor = mem(row+4)
+    var biggest = 0
+    var bias = 0
+    var count = 0
+    var stmt = first
+    while valid {
+        if bias > 9223372036854775807-mem(row+2) { break }
+        bias = bias+mem(row+2)
+        if mem(row+3) > biggest { biggest = mem(row+3) }
+        count = count+1
+        stmt = mem(stmt+5)
+        valid = count < 256 and ramp_row(stmt,slot,row) and mem(row) == source and mem(row+4) == divisor
+    }
+    if count < 16 { first }
+    else {
+        let rows = (count+7)/8*8
+        let data = alloc(rows+1)
+        poke(data,rows)
+        var item = first
+        for i in 1 to count {
+            if not ramp_row(item,slot,row) { fail("Inconsistent reduction table.") }
+            poke(data+i,bor(mem(row+1),shl(mem(row+3),32)))
+            item = mem(item+5)
+        }
+        for i in count+1 to rows { poke(data+i,0) }
+        let table = alloc(8)
+        poke(table+1,data*8)
+        poke(table+2,(rows+1)*8)
+        ramp_emit(table,slot,source,bias,rows,divisor,1073741823/biggest)
+        stmt
+    }
+}
+
+// All contributions are nonnegative. Every overflowing prefix therefore
+// forces the final sum out of range, even for a negative starting value.
+// Add the constant parts to the original accumulator with a checked add.
+// No prior visible effects or other kinds of failure can be reordered.
+fn ramp_add() {
+    r_adds(1,1,0)
+    cg_test(6,rt("err_overflow"))
+}
+
+// Large inputs retain the source guard, the signed product overflow
+// check and a checked running sum. x3 is the original input and x4
+// the end pointer. Only the taken path subtracts, so x >= k >= 0.
+fn ramp_scalar(rows,divisor) {
+    cg_move(3,9)
+    r_add_imm(4,2,rows*8)
+    let top = pos()
+    r_ldr(10,2,0)
+    cg_immediate(0,4294967295)
+    emit(2315255808+10*32+9) // and x9,x10,x0
+    r_cmp(3,9)
+    let skip = emit(0)
+    r_sub(9,3,9)
+    r_asr(0,10,32)
+    cg_binary(42,0)
+    cg_immediate(10,divisor)
+    r_sdiv(0,0,10)
+    ramp_add()
+    cg_when(skip,pos(),11)
+    r_add_imm(2,2,8)
+    r_cmp(2,4)
+    cg_test(1,top)
+}
+
+// For 0 <= p < 2^30, s = 31 + floor(log2 d) and m = ceil(2^s/d),
+// p*(m*d - 2^s) < p*d < 2^s. Multiplying by m and shifting right
+// by s therefore gives floor(p/d) exactly. m <= 2^31 and s <= 61.
+// The guard bounds every product p. At most 256 quotients are added,
+// so the whole unsigned subtotal fits comfortably in a signed word.
+fn ramp_emit(table,slot,source,bias,rows,divisor,limit) {
+    var shift = 31
+    while shl(1,shift-30) <= divisor { shift = shift+1 }
+    let multiplier = (shl(1,shift)+divisor-1)/divisor
+    cg_load(1,31,slot)
+    cg_immediate(0,bias)
+    ramp_add()
+    cg_load(9,31,source)
+    r_cmp(9,31)
+    let negative = emit(0)
+    poolref(table,10)
+    r_add_imm(2,10,8)
+    cg_immediate(10,limit)
+    r_cmp(9,10)
+    let large = emit(0)
+    cg_immediate(10,multiplier)
+    cg_immediate(11,rows/8)
+    emit(2460)
+    let start = pos()
+    emit(2462+shift-31)
+    r_add_imm(2,2,64)
+    r_sub_imm(11,11,1)
+    r_cmp(11,31)
+    cg_test(1,start)
+    emit(2461)
+    ramp_add()
+    let done = emit(0)
+    cg_when(large,pos(),12)
+    ramp_scalar(rows,divisor)
+    cg_end(done)
+    cg_when(negative,pos(),11)
+    cg_save(1,slot)
+}
+
+// Baseline SSE2. x9 and x10 hold the input and the reciprocal. Each
+// vector holds two independent unsigned dword products in its even
+// lanes. The signed difference always fits a dword before clamping.
+// XMM0..5 are scratch on every supported x86-64 target.
+fn x86_ramp(w) {
+    if w == 2460 {
+        x86_4(102,15,110,227) // movd xmm4,ebx
+        x86_4(102,15,112,228); x86_byte(0)
+        x86_4(102,65,15,110); x86_byte(223) // movd xmm3,r15d
+        x86_4(102,15,112,219); x86_byte(0)
+        x86_4(102,15,239,237) // pxor xmm5,xmm5
+    } else if w == 2461 {
+        x86_4(102,15,112,197); x86_byte(78) // pshufd xmm0,xmm5,0x4e
+        x86_4(102,15,212,197) // paddq xmm0,xmm5
+        x86_4(102,73,15,126); x86_byte(196) // movq r12,xmm0
+    } else {
+        for pair in 0 until 4 {
+            x86_matrix_mem(243,111,0,2,pair*16)
+            x86_3(15,40,204) // movaps xmm1,xmm4
+            x86_4(102,15,250,200) // psubd xmm1,xmm0
+            x86_3(15,40,209)
+            x86_4(102,15,114,226); x86_byte(31) // psrad xmm2,31
+            x86_4(102,15,223,209) // pandn xmm2,xmm1
+            x86_4(102,15,115,208); x86_byte(32) // psrlq xmm0,32
+            x86_4(102,15,244,208) // pmuludq xmm2,xmm0
+            x86_4(102,15,244,211) // pmuludq xmm2,xmm3
+            x86_4(102,15,115,210); x86_byte(w-2462+31)
+            x86_4(102,15,212,234) // paddq xmm5,xmm2
+        }
+    }
+    0
+}

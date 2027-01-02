@@ -1,0 +1,94 @@
+// case ramp-odd-and-scalar pass 56\n56\n56\n175\n6084536696\n6084536730\n85183517725\n
+fn f(x) { if x < 9 { 4 } else { 4 + (x-9)*7/3 } }
+fn run(x) {
+    var z = -12
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x)
+    z
+}
+fn main() {
+    print(run(-9223372036854775808))
+    print(run(0))
+    print(run(9))
+    print(run(12))
+    print(run(153391689))
+    print(run(153391690))
+    run(2147483648)
+}
+
+// case ramp-signed-product overflow
+fn f(x) { if x < 9 { 4 } else { 4 + (x-9)*7/3 } }
+fn run(x) {
+    var z = 0
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z
+}
+fn main() { run(9223372036854775807) }
+
+// case ramp-initial-sum overflow
+fn f(x) { if x < 9 { 4 } else { 4 + (x-9)*7/3 } }
+fn run(x) {
+    var z = 9223372036854775744
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z
+}
+fn main() { run(-1) }
+
+// case ramp-final-sum overflow
+fn f(x) { if x < 9 { 4 } else { 4 + (x-9)*7/3 } }
+fn run(x) {
+    var z = 9223372036854775743
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z
+}
+fn main() { run(12) }
+
+// case ramp-interleaved pass 1216\n
+fn f(x) { if x < 9 { 4 } else { 4 + (x-9)*7/3 } }
+fn g(x) { if x < 5 { 7 } else { 7 + (x-5)*2/8 } }
+fn run(x,y) {
+    var z = 0
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(x); z = z + f(x); z = z + f(x); z = z + f(x)
+    z = z + f(z)
+    z = z + g(y)
+    z = z + f(x)
+    z = z + 1
+    z = z + f(y); z = z + f(y); z = z + f(y); z = z + f(y)
+    z = z + f(y); z = z + f(y); z = z + f(y); z = z + f(y)
+    z = z + f(y); z = z + f(y); z = z + f(y); z = z + f(y)
+    z = z + f(y); z = z + f(y); z = z + f(y); z = z + f(y)
+    z
+}
+fn main() { run(12,24) }
+
+// case ramp-table-divisors pass 502\n
+fn a(x) { if x < 1 { 9 } else { 9 + (x-1)*3/8 } }
+fn b(x) { if x < 99 { 2 } else { 2 + (x-99)*33/8 } }
+fn c(x) { if x < 2147483647 { 1 } else { 1 + (x-2147483647)*11/8 } }
+fn d(x) { if x < 5 { 12 } else { 12 + (x-5)*4/8 } }
+fn e(x) { if x < 5 { 12 } else { 12 + (x-5)*4/9 } }
+fn run(x) {
+    var z = 0
+    z = z + a(x); z = z + b(x); z = z + c(x); z = z + d(x)
+    z = z + a(x); z = z + b(x); z = z + c(x); z = z + d(x)
+    z = z + a(x); z = z + b(x); z = z + c(x); z = z + d(x)
+    z = z + a(x); z = z + b(x); z = z + c(x); z = z + d(x)
+    z = z + e(x)
+    z
+}
+fn main() { run(100) }

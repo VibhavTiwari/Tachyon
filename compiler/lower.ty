@@ -779,6 +779,11 @@ fn cg_block_from(n, first, free, tail) {
     let unit = mem(n + 6) == 0
     var child = first
     while child != 0 {
+        if mem(child) == 3 and mem(child+3) == 1 and mem(mem(child+2)) == 9 and
+            mem(mem(mem(child+2)+3)) == 5 and mem(11) == 112 and mem(157) <= 15 and machine_x86() {
+            let stop = ramp_table(child)
+            if stop != child { child = stop; continue }
+        }
         if mem(child) == 3 and mem(104) != 0 and mem(11) == 112 and mem(157) <= 15 and
             cg_wide_ops() and mem(mem(child+2)) == 13 {
             let run = cg_byte_run(child)
