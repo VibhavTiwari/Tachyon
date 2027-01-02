@@ -87,6 +87,7 @@ compiler/x86_image.ty
 compiler/x86_windows.ty
 docs/accelerators.md
 docs/actors.md
+docs/application-benchmarks.md
 docs/audit.md
 docs/buffers.md
 docs/catalog.md
