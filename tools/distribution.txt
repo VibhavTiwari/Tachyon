@@ -67,6 +67,7 @@ compiler/parser.ty
 compiler/patterns.ty
 compiler/policy.ty
 compiler/process.ty
+compiler/profile.ty
 compiler/refinements.ty
 compiler/registers.ty
 compiler/residue.ty

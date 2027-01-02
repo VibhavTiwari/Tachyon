@@ -2,7 +2,7 @@
 // Registers x23 and x26 hold the bounds and base of a checked word workspace.
 // x27 and x28 hold the heap metadata and the stack limit.
 
-fn runtime_frame_size() { if mem(157) > 15 {1280} else if mem(157) > 7 {1264} else if mem(157) > 2 {752} else if mem(157) == 2 {720} else if mem(157) != 0 {560} else if mem(156) != 0 {528} else if mem(34) != 0 {208} else if mem(41) == 1 {176} else {160} }
+fn runtime_frame_size() { if mem(112) == 1 {3328} else if mem(157) > 15 {1280} else if mem(157) > 7 {1264} else if mem(157) > 2 {752} else if mem(157) == 2 {720} else if mem(157) != 0 {560} else if mem(156) != 0 {528} else if mem(34) != 0 {208} else if mem(41) == 1 {176} else {160} }
 
 fn runtime_base_0() {
 
@@ -21,6 +21,7 @@ fn runtime_base_0() {
     }
     r_sub_imm(31, 31, runtime_frame_size())
     r_add_imm(27, 31, 0)
+    if mem(112) == 1 { for i in 0 until 256 { r_str(31,27,1280+i*8) } }
     if mem(157) != 0 { process_environment() }
     if mem(34) != 0 { file_startup() }
     if mem(156) != 0 { worker_startup() }
@@ -444,6 +445,7 @@ fn runtime_base_2() {
     r_mov_imm(0, 1)
 
     r_label("rt_terminate")
+    if mem(112) == 1 { pgo_finish() }
     if mem(156) != 0 { worker_finish() }
     host_syscall(1)
     r_b("rt_terminate")

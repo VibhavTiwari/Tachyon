@@ -4,6 +4,7 @@ fn checked_program(mode) {
     // A '%' selector requests the checked standard-stream profile.
     // Apply it before resolving any user functions, including imports.
     var selected = mode
+    if mode == 126 { selected = pgo_mode() }
     if mode == 37 or mode == 43 or mode == 33 or mode == 64 {
         if mem(2) >= mem(12) { fail("Choose a compiler mode after the standard-stream flag.") }
         if mode == 37 or mode == 64 { poke(158,1) }

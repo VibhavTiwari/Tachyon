@@ -814,17 +814,27 @@ fn cg_if_branches(n,free,tail) {
         cg_expr(test, free, 0)
         cg_compare(0, 31)
     }
+    var yes = mem(n+2)
+    var no = mem(n+3)
+    let site = mem(n+4)
+    let tracked = site > 0 and site <= 128 and no != 0
+    if mem(112) == 2 and tracked and octet(mem(114)+site-1) == 1 {
+        yes = no
+        no = mem(n+2)
+        condition = bxor(condition,1)
+    }
     let otherwise = emit(0)
     let unit = mem(n + 6) == 0
+    if mem(112) == 1 and tracked { pgo_probe(site,0) }
     if unit {
-        cg_discard(mem(n + 2), free)
+        cg_discard(yes, free)
     } else {
-        cg_expr(mem(n + 2), free, tail)
+        cg_expr(yes, free, tail)
     }
-    let no = mem(n + 3)
     if no != 0 {
         let done = emit(0)
         cg_when(otherwise, pos(), condition)
+        if mem(112) == 1 and tracked { pgo_probe(site,8) }
         if unit {
             cg_discard(no, free)
         } else {
