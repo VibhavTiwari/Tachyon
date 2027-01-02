@@ -1,0 +1,148 @@
+// Build outside the timed region. Run only trusted local executables.
+// Each workload reads raw bytes from stdin and writes one decimal line.
+type Client { tag: String, root: String }
+type Fixture { seed: Int, path: String, bytes: Int, expected: Int }
+
+fn orders(seed: Int, count: Int) -> Int {
+    var x = seed
+    for i in 0 until count {
+        x = x*48271%2147483647
+        setbyte(i*4,x)
+        setbyte(i*4+1,shr(x,8)%6)
+        setbyte(i*4+2,band(shr(x,19),31))
+        setbyte(i*4+3,shr(x,23))
+    }
+    count*4
+}
+
+fn speech(seed: Int, frames: Int) -> Int {
+    var x = seed
+    for i in 0 until frames*160 {
+        x = x*48271%2147483647
+        let phase = i%128-64
+        let triangle = if phase < 0 { 0-phase } else { phase }
+        let signal = if i/160%45 >= 13 { (triangle-32)*800 } else { 0 }
+        let pcm = signal+x%257-128
+        setbyte(2*i,pcm)
+        setbyte(2*i+1,shr(pcm,8))
+    }
+    frames*320
+}
+
+fn routes(seed: Int, grids: Int) -> Int {
+    var x = seed
+    for i in 0 until grids*65536 {
+        x = x*48271%2147483647
+        let row = i/256%256
+        let col = i%256
+        let inside = row > 0 and row < 255 and col > 0 and col < 255
+        let open = row == 1 or col == 254 or x%100 >= 26
+        setbyte(i,if inside and open { 1 } else { 0 })
+    }
+    grids*65536
+}
+
+// Answers were computed independently using an order ledger, a frame
+// history and a set of cells for each distance from the origin.
+fn fixture(dir: String, name: String, index: Int) -> Result[Fixture,String] {
+    let seed = [7,251,443,937].at(index)
+    let short = index == 0
+    let path = f"{dir}/{name}-{seed}.in"
+    var size = 0
+    var answer = 0
+    if name == "orders" {
+        size = orders(seed,if short { 257 } else { 1048576 })
+        answer = [106557314,2749256185071,2759742749634,2742464774391].at(index)
+    } else if name == "speech" {
+        size = speech(seed,if short { 37 } else { 10240 })
+        answer = [178561636,59483199371,59484833537,59481667753].at(index)
+    } else if name == "routes" {
+        size = routes(seed,if short { 1 } else { 16 })
+        answer = [470778814458,7536591933156,7545754009919,7562129121518].at(index)
+    } else { return Err("Unknown workload.") }
+    write_scratch_block(path,0,size)?
+    Ok(Fixture(seed:seed,path:path,bytes:size,expected:answer))
+}
+
+fn measure(program: String, job: Fixture, output: String) -> Result[Int,String] {
+    let cpu = time_files([program],job.path,output,"")
+    if cpu < 0 { return Err(f"Failed to run {program}.") }
+    let expected = f"{job.expected}"
+    if lane_size(output) != textlen(expected)+1 or read_line(open_file(output)?)? != expected {
+        return Err(f"Wrong answer from {program} for seed {job.seed}. Expected {expected}.")
+    }
+    Ok(cpu)
+}
+
+fn compare(dir: String, name: String, clients: List[Client]) -> Result[Int,String] {
+    let program = f"{dir}/{name}"
+    let code = f"benchmarks/application/{name}.ty"
+    if run_process(["./bin/tachyon",code,"--production","-o",program]) != 0 { return Err(f"Cannot build {name}.") }
+    let control = fixture(dir,name,0)?
+    for client in clients {
+        let exe = f"{client.root}/{name}"
+        measure(exe,control,f"{program}-{client.tag}.check")?
+    }
+    if clients.len() == 1 { return Ok(0) }
+    let data = [fixture(dir,name,1)?,fixture(dir,name,2)?,fixture(dir,name,3)?]
+    let empty = Fixture(seed:0,path:f"{dir}/empty",bytes:0,expected:0)
+    for round in 0 until 18 {
+        let job = data.at(round%3)
+        for slot in 0 until clients.len() {
+            let client = clients.at((slot+round)%clients.len())
+            let exe = f"{client.root}/{name}"
+            let path = f"{program}-{client.tag}-{round}"
+            let startup = measure(exe,empty,f"{path}.empty")?
+            let cpu = measure(exe,job,f"{path}.out")?
+            if round >= 3 {
+                print(f"{name},{round},{job.seed},{job.bytes},{client.tag},{startup},{cpu},{job.expected}")
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn valid_label(s: String) -> Bool {
+    if textlen(s) < 1 or textlen(s) > 32 { return false }
+    for i in 0 until textlen(s) {
+        let c = textbyte(s,i)
+        if not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95) { return false }
+    }
+    true
+}
+
+fn run() -> Result[Int,String] {
+    let dir = arg(0)?
+    if textbyte(dir,0) != 47 { return Err("Choose an absolute output directory.") }
+    var clients = [Client(tag:"Tachyon",root:dir)]
+    var i = 1
+    while true {
+        match arg(i) {
+            Ok(tag) => {
+                if clients.len() >= 16 or not valid_label(tag) { return Err("Use short labels for up to 15 peers.") }
+                for client in clients {
+                    if client.tag == tag { return Err(f"Repeated label {tag}.") }
+                }
+                let root = arg(i+1)?
+                if textbyte(root,0) != 47 or path_kind(root) != 2 { return Err("Give the absolute directory of a trusted client.") }
+                clients = clients.push(Client(tag:tag,root:root))
+                i = i+2
+            }
+            Err(reason) => { if reason != "argument" { return Err(reason) }; break }
+        }
+    }
+    if not make_directory(dir) { return Err("Choose a fresh output directory.") }
+    workspace(524288)
+    write_scratch(f"{dir}/empty","")?
+    if clients.len() > 1 { print("workload,round,seed,input_bytes,compiler,empty_cpu_us,total_cpu_us,answer") }
+    for name in ["orders","speech","routes"] { compare(dir,name,clients)? }
+    if clients.len() == 1 { print("Order replay, audio frames and grid routes passed.") }
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(_) => quit(0)
+        Err(reason) => { print(reason); quit(1) }
+    }
+}
