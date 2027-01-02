@@ -58,6 +58,18 @@ fn main() {
 }
 ```
 
+**Input**
+
+```text
+12
+```
+
+**Output**
+
+```text
+2700
+```
+
 Put `12` and a newline in `sample.in`. Choose a new directory called `tuned`.
 
 ```sh
@@ -80,9 +92,13 @@ fn main() {
 }
 ```
 
-This prints `50`. In production, supported processors can sum several samples or their squares per instruction. Long contiguous workspace loops can also multiply two byte ranges and sum their products. Short tails and uncertain reads retain individual checks. Appending to a uniquely owned byte buffer can reuse spare capacity. Older values and views keep their contents.
+```text
+50
+```
 
-Vulcan also accounts for which registers called functions can overwrite, shares temporary space across separate scalar calls and skips arithmetic checks only when it can prove the result fits. For eligible integer matrix products, it packs small column groups together. ARM64 can reuse one group for four output rows. Ordinary `matmul` syntax stays the same.
+In production, supported processors can sum several samples or their squares per instruction. Long contiguous workspace loops can also multiply two byte ranges and sum their products. Short tails and uncertain reads retain individual checks. Appending to a uniquely owned byte buffer can reuse spare capacity. Older values and views keep their contents.
+
+Vulcan also accounts for which registers called functions can overwrite, shares temporary space across separate scalar calls and skips arithmetic checks only when it can prove the result fits. For eligible integer matrix products, it packs small column groups together. ARM64 can reuse one group for four output rows. On Linux x86-64, a processor and operating system that support AVX-512 VNNI can process eight terms at once. Ordinary `matmul` syntax stays the same.
 
 ### Try algebra, trigonometry and calculus
 
