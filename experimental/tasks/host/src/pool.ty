@@ -357,9 +357,20 @@ pub fn pool_checks(w: String) -> Result[Int,String] {
     let other = enqueue(w,6,9,10,0)?
     check(collect(w,other,true)? == 9,"Healthy actor blocked.")?
     check(cancel_ticket(later),"Cancel actor ticket.")?
+    // A complete reply belongs to the pending ticket even if the worker
+    // dies before collect. Wait for the whole line without consuming it.
+    let replied = enqueue(w,5,2,0,0)?
+    let until_reply = monotonic_us()+mem(303)
+    var ready = 0
+    while ready == 0 and monotonic_us() < until_reply {
+        ready = poll(5,21,10)
+    }
+    check(ready == 1,"Missing complete counter reply.")?
+    check(worker_cancel(5) == -2,"Could not stop the counter after its reply.")?
+    check(collect(w,replied,true)? == 2 and crashes(5) == 0,"Replayed a completed ticket.")?
+    // The next request must recover from the closed pipe, using state 2.
     let ticket = enqueue(w,5,3,0,0)?
-    worker_cancel(5)
-    check(collect(w,ticket,true)? == 3 and crashes(5) == 1,"Retry failed.")?
+    check(collect(w,ticket,true)? == 5 and crashes(5) == 1,"Retry failed.")?
     let broken = enqueue(w,5,-1,0,0)?
     check(not yes(collect(w,broken,true)) and not yes(enqueue(w,5,1,0,0)),"Restart budget.")?
     check(collect(w,enqueue(w,6,4,0,0)?,true)? == 13,"Other actor lost state.")?
