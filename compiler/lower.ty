@@ -1466,7 +1466,7 @@ fn cg_range(n, free) {
 
 // Evaluate range inputs exactly once. If the next mathematical value
 // overflows it has passed every bound representable as an Int.
-fn cg_checked_range(n, free) {
+fn cg_checked_range(n, free) -> Int {
     let counter = mem(n + 1)
     let inclusive = mem(n) == 17
     cg_expr(mem(n + 2), free, 0)

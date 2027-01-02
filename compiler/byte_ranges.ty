@@ -29,7 +29,7 @@ fn byte_displacement(n,index,slot) {
 // The original loop runs if even one load could be out of bounds. An
 // earlier accumulator overflow must still win over a later bad index.
 // The empty path performs no reads, including when no workspace exists.
-fn emit_byte_range(n,free,slot,kind,scale,offset) {
+fn emit_byte_range(n,free,slot,kind,scale,offset) -> Int {
     cg_direct(mem(n+2),2)
     cg_direct(mem(n+3),1)
     r_cmp(2,1)
