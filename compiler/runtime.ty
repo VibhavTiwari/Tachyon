@@ -2534,7 +2534,7 @@ fn runtime() {
         tensor_constructors()
         tensor_views()
         tensor_dimensions()
-        tensor_mapping()
+        tensor_mapping(groups)
         tensor_calculations()
         tensor_products(groups)
     }

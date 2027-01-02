@@ -100,3 +100,7 @@ In production, `Float32` and `Float64` matrix multiplication on x86-64 and Arm64
 Each lane multiplies and adds separately in the original order. This preserves per-operation rounding. Infinity or NaN in a product or running sum stays nonfinite through later additions. A check across both accumulators rejects a nonfinite lane before either vector is stored. The [regression cases](../tests-native/tensors.cases) include cancellation, separate rounding, a transposed input, an odd tail and overflow in the last lane.
 
 For dense `Int` products with at least four rows, four columns and two terms, Vulcan can use four 64-bit SIMD lanes. A scan first checks that every input fits signed 16 bits. The inner dimension must fit 31 bits. Every partial sum then has magnitude below 2⁶¹. Arm64 widens before accumulating. SSE2 offsets each signed product by 2³¹ and starts the accumulator at minus the total offset. No packed copy is needed. An out-of-range input falls back to checked scalar arithmetic, preserving valid large values and intermediate overflow errors.
+
+## Elementwise addition
+
+Production x86-64 and Arm64 builds add eight contiguous `Float32` or four contiguous `Float64` elements at a time. Both inputs must have identical shapes and plain row-major storage. Each lane keeps its original precision. A nonfinite result fails the operation before that group is written. Remaining elements, views with index maps and development builds use the checked scalar loop. Programs without a reachable floating-point tensor addition omit these kernels.

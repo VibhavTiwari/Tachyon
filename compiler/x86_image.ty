@@ -66,7 +66,7 @@ fn x86_matrix_mem(prefix, op, vec, slot, offset) {
 }
 
 fn x86_matrix(w) {
-    let wide = w == 1794 or w == 1796
+    let wide = w == 1794 or w == 1796 or w == 1801
     if w == 1792 {
         x86_3(15,87,192) // xorps xmm0,xmm0
         x86_3(15,87,201) // xorps xmm1,xmm1
@@ -80,6 +80,15 @@ fn x86_matrix(w) {
         x86_3(15,89,218) // mulps/pd xmm3,xmm2
         if wide { x86_byte(102) }
         x86_3(15,89,226) // mulps/pd xmm4,xmm2
+        if wide { x86_byte(102) }
+        x86_3(15,88,195) // addps/pd xmm0,xmm3
+        if wide { x86_byte(102) }
+        x86_3(15,88,204) // addps/pd xmm1,xmm4
+    } else if w == 1800 or w == 1801 {
+        x86_matrix_mem(0,16,0,10,0)
+        x86_matrix_mem(0,16,1,10,16)
+        x86_matrix_mem(0,16,3,9,0)
+        x86_matrix_mem(0,16,4,9,16)
         if wide { x86_byte(102) }
         x86_3(15,88,195) // addps/pd xmm0,xmm3
         if wide { x86_byte(102) }
@@ -173,7 +182,7 @@ fn x86_instruction(i,w) {
         x86_double(w,d,n,m)
     } else if w == 3556773889 {
         x86_system(i)
-    } else if w >= 1792 and w <= 1799 {
+    } else if w >= 1792 and w <= 1801 {
         x86_matrix(w)
     } else if w != 3573751839 {
         x86_math(w,d,n,m)
