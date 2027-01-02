@@ -109,3 +109,42 @@ test "restart before and after every mutation, replay an early deletion and reje
         Err(reason) => { print(reason); assert false }
     }
 }
+
+fn regressions() -> Result[Bool,String] {
+    let start = replace_line(simulated(100,[]),"current","A")?
+    let a = replace_line(start,"A","first")?
+    let b = replace_line(a,"B","second")?
+    let back = Store(Line(key:"current",value:"A"))
+    let forward = Store(Line(key:"current",value:"B"))
+    let ops = [forward,back,forward]
+    let rolled = cut_sweep(b,ops,"first","second")?
+    if rolled.first_bad != 4 or rolled.checks != 6 { return Ok(false) }
+    let fault = image_at(b,ops,rolled.first_bad)?
+    if load_line(fault,"current")? != "A" { return Ok(false) }
+    let self = Store(Line(key:"current",value:"current"))
+    if cut_sweep(b,[self,forward],"first","second")?.first_bad != 2 { return Ok(false) }
+    let forged: Map[String,String] = {"current":"A","A":"un\nchecked"}
+    let corrupt = Services(..a,storage:Virtual(Image(files:forged,micros:0)))
+    match image_at(corrupt,ops,0) { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    match load_line(corrupt,"A") { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    var files: Map[String,String] = {"current":"A","A":"first","B":"second"}
+    for i in 1 to 509 { files = files.put(f"key{i}","entry") }
+    let image = Services(..b,storage:Virtual(Image(files:files,micros:100)))
+    match replace_line(image,"extra","too many") { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    let move_key = Publish(Rename(source:"key1",dest:"after"))
+    let moved = image_at(image,[move_key],2)?
+    if load_line(moved,"after")? != "entry" { return Ok(false) }
+    match load_line(moved,"key1") { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    var line = "x"
+    for i in 1 to 16 { line = concat(line,line) }
+    let full = replace_line(moved,"after",line)?
+    if textlen(load_line(full,"after")?) != 65536 { return Ok(false) }
+    match replace_line(full,"after",concat(line,"x")) { Ok(_) => Ok(false), Err(_) => Ok(true) }
+}
+
+test "recovery cannot revert a publication and renaming works even at capacity" {
+    match regressions() {
+        Ok(ok) => { assert ok }
+        Err(e) => { print(e); assert false }
+    }
+}

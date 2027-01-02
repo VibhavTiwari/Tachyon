@@ -5,6 +5,7 @@ module recovery
 pub fn recover(files: Map[String,String]) -> Result[String,String] {
     if not files.contains("current") { return Err("Missing generation pointer.") }
     let key = files.at("current")
+    if key == "current" or textlen(key) == 0 { return Err("Invalid generation pointer.") }
     if not files.contains(key) { return Err("Incomplete generation.") }
     Ok(files.at(key))
 }
