@@ -110,3 +110,29 @@ fn sum(n) {
     a+b+c+d+e
 }
 fn main() { sum(5) }
+
+// case clamped-linear-wide-input pass 17\n17\n17\n18\n27\n
+fn scale(x) { if x < 132 { 17 } else { 17+(x-132)*7/10 } }
+fn main() {
+    print(scale(-9223372036854775808))
+    print(scale(131))
+    print(scale(132))
+    print(scale(134))
+    scale(147)
+}
+
+// case clamped-linear-high-threshold pass 8\n
+fn scale(x) { if x < 9223372036854775799 { -1 } else { -1+(x-9223372036854775799)*9/8 } }
+fn main() { scale(9223372036854775807) }
+
+// case clamped-linear-product-overflow overflow
+fn scale(x) { if x < 50 { 6 } else { 6+(x-50)*2/100 } }
+fn main() { scale(9223372036854775807) }
+
+// case clamped-linear-add-overflow overflow
+fn scale(x) { if x < 2 { 9223372036854775807 } else { 9223372036854775807+(x-2)*2/7 } }
+fn main() { scale(6) }
+
+// case clamped-linear-negative-threshold overflow
+fn scale(x) { if x < -1 { 7 } else { 7+(x - -1)*2/7 } }
+fn main() { scale(9223372036854775807) }
