@@ -165,7 +165,7 @@ fn namederror(id, message: String) -> Int {
 // checked without adding their dependencies to production executables.
 fn require_runtime(group) {
     if mem(158) != 0 {
-        if group == 34 or group == 53 { fail("This build only allows standard streams. Pass data through input() instead of file paths or arguments.") }
+        if group == 34 or group == 53 or group == 76 { fail("This build only allows standard streams. Pass data through input() instead of file paths or arguments.") }
         if group == 46 or group == 47 { fail("This build only allows standard streams. Remove the worker or process call.") }
     }
     let f = mem(7)

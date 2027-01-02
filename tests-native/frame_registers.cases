@@ -185,3 +185,7 @@ fn run(x) {
     guard(a,10)
 }
 fn main() { run(4) }
+
+// case numeric-worker-slot-shadow pass 93\n
+fn worker_slot_arg() { 93 }
+fn main() { worker_slot_arg() }

@@ -598,7 +598,8 @@ fn file_writer() {
 }
 
 fn runtime_files() {
-    if mem(37) != 0 { file_argument() }
+    if band(mem(37),1) != 0 { file_argument() }
+    if band(mem(37),2) != 0 { file_worker_slot() }
     if mem(38) != 0 or mem(39) != 0 { file_path() }
     if mem(38) != 0 { file_reader() }
     if mem(39) != 0 { file_writer() }
@@ -727,5 +728,43 @@ fn file_metadata() {
     r_ldr(0,31,16)
     r_label(".metadata.return")
     input_leave(224)
+    r_ret()
+}
+
+// Parse argv[1] as a canonical decimal worker number 1..16. Return
+// zero on absence or malformed input. Inspect at most three bytes and
+// never read beyond the first NUL. No managed text enters this path.
+fn file_worker_slot() {
+    r_label("rt_worker_slot_arg")
+    r_ldr(1,27,184)
+    r_mov_imm(2,2)
+    r_cmp(1,2)
+    r_b_cond(3,".slot.invalid")
+    r_ldr(1,27,192)
+    r_ldr(1,1,8)
+    r_ldrb(0,1,0)
+    r_sub_imm(0,0,49)
+    r_mov_imm(2,8)
+    r_cmp(0,2)
+    r_b_cond(8,".slot.invalid")
+    r_add_imm(0,0,1)
+    r_ldrb(2,1,1)
+    r_cmp(2,31)
+    r_b_cond(0,".slot.valid")
+    r_mov_imm(3,1)
+    r_cmp(0,3)
+    r_b_cond(1,".slot.invalid")
+    r_sub_imm(0,2,48)
+    r_mov_imm(3,6)
+    r_cmp(0,3)
+    r_b_cond(8,".slot.invalid")
+    r_ldrb(2,1,2)
+    r_cmp(2,31)
+    r_b_cond(1,".slot.invalid")
+    r_add_imm(0,0,10)
+    r_label(".slot.valid")
+    r_ret()
+    r_label(".slot.invalid")
+    r_mov_imm(0,0)
     r_ret()
 }

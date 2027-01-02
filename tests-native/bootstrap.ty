@@ -27,10 +27,30 @@ fn compiler_modules(dir: String) -> Result[Int,String] {
     Ok(0)
 }
 
+// The shared request is immutable. Each child gets a distinct canonical
+// slot in argv[1]. A malformed value must never select the linker.
+fn worker_slots(dir: String) -> Result[Int,String] {
+    let source = f"{dir}/slot.ty"
+    let exe = f"{dir}/slot"
+    write_file(source,"fn main() { worker_slot_arg() }\n")?
+    call(["./bin/tachyon",source,"--production","-o",exe])?
+    refuse(["./bin/tachyon",source,"--stdio-only","-o",f"{dir}/denied"])?
+    var i = 0
+    for value in ["1","9","10","16","0","01","17","100","2x","-1",""] {
+        let output = f"{dir}/slot-{i}"
+        let expected = if i < 4 { value } else { "0" }
+        if run_files([exe,value],"-",output,"") != 0 { return Err("Could not read worker slot.") }
+        if read_line(open_file(output)?)? != expected { return Err("Incorrect worker slot.") }
+        i = i+1
+    }
+    Ok(0)
+}
+
 fn run() -> Result[Int,String] {
     let dir = arg(0)?
     if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Use a fresh test directory.") }
     compiler_modules(dir)?
+    worker_slots(dir)?
     for target in ["linux-x86_64","macos-arm64"] {
         let binary = f"{dir}/{target}"
         call(["./bin/tachyon","bootstrap/driver.ty","--target",target,"--production","-o",binary])?

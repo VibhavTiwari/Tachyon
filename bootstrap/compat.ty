@@ -1,4 +1,4 @@
 // Pinned seeds build stage one without workers. Later stages use the
 // host's argument reader and can select the hardware hashing path.
-fn arg(i) -> Result[String,String] { Err("No worker during bootstrap.") }
+fn worker_slot_arg() { 0 }
 fn sha256block(k, block) { 0 }

@@ -38,6 +38,11 @@ fn builtin(id, args, hint, at) {
         systemcall(id,args,at)
     } else if mem(id+9) <= -20 or isname(id,"same_file") or isname(id,"newer_than") {
         host_info_call(id,args)
+    } else if isname(id,"worker_slot_arg") {
+        if not worker_host() { fail("Worker slots require Linux or macOS.") }
+        seq_check(args,0)
+        require_runtime(76)
+        native("rt_worker_slot_arg",args,1,0)
     } else if isname(id,"target_id") {
         seq_check(args,0)
         num(mem(40))
