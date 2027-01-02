@@ -1,0 +1,273 @@
+module kv
+
+pub type Entry { key: List[Int], value: List[Int] }
+pub type Snapshot { revision: Int, private entries: List[Entry] }
+pub type Edit { key: List[Int], value: Option[List[Int]] }
+
+pub fn utf8(text: String) -> List[Int] {
+    var bytes: List[Int] = []
+    for i in 0 until textlen(text) { bytes = bytes.push(textbyte(text,i)) }
+    bytes
+}
+
+pub fn store(key: List[Int], value: List[Int]) { Edit(key:key,value:Some(value)) }
+pub fn erase(key: List[Int]) { Edit(key:key,value:None) }
+
+fn store_word(at: Int, n: Int) {
+    for i in 0 until 4 { setbyte(at+i,band(shr(n,8*(3-i)),255)) }
+    0
+}
+
+fn load_word(at: Int) -> Int {
+    var n = 0
+    for i in 0 until 4 { n = n*256+octet(at+i) }
+    n
+}
+
+fn crc(count: Int) -> Int {
+    // Four steps of the reflected IEEE polynomial per table lookup.
+    let table = [0,498536548,997073096,651767980,1994146192,1802195444,1303535960,1342533948,
+        3988292384,4027552580,3604390888,3412177804,2607071920,2262029012,2685067896,3183342108]
+    var value = 4294967295
+    for i in 0 until count {
+        value = bxor(value,octet(i))
+        value = bxor(shr(value,4),table.at(band(value,15)))
+        value = bxor(shr(value,4),table.at(band(value,15)))
+    }
+    bxor(value,4294967295)
+}
+
+
+fn compare(a: List[Int], b: List[Int]) -> Int {
+    for i in 0 until a.len() {
+        if i >= b.len() { return 1 }
+        if a.at(i) != b.at(i) { return a.at(i)-b.at(i) }
+    }
+    a.len()-b.len()
+}
+
+fn fits(bytes: List[Int], limit: Int) -> Bool {
+    if bytes.len() > limit { return false }
+    for b in bytes { if b < 0 or b > 255 { return false } }
+    true
+}
+
+fn lower_bound(items: List[Entry], key: List[Int]) -> Int {
+    var low = 0
+    var high = items.len()
+    while low < high {
+        let m = (low+high)/2
+        if compare(items.at(m).key,key) < 0 { low = m+1 } else { high = m }
+    }
+    low
+}
+
+pub fn lookup(snapshot: Snapshot, key: List[Int]) -> Option[List[Int]] {
+    if key.len() == 0 or not fits(key,256) { return None }
+    let items = snapshot.entries
+    let at = lower_bound(items,key)
+    if at >= items.len() or compare(items.at(at).key,key) != 0 { return None }
+    Some(items.at(at).value)
+}
+
+fn starts(key: List[Int],prefix: List[Int]) -> Bool {
+    if key.len() < prefix.len() { return false }
+    for i in 0 until prefix.len() {
+        if key.at(i) != prefix.at(i) { return false }
+    }
+    true
+}
+
+pub fn scan(snapshot: Snapshot, prefix: List[Int]) -> Result[List[Entry],String] {
+    if not fits(prefix,256) { return Err("Invalid prefix.") }
+    let items = snapshot.entries
+    var out: List[Entry] = []
+    for i in lower_bound(items,prefix) until items.len() {
+        let entry = items.at(i)
+        if not starts(entry.key,prefix) { break }
+        out = out.push(entry)
+    }
+    Ok(out)
+}
+
+fn sorted_edits(changes: List[Edit], low: Int, high: Int) -> List[Edit] {
+    if high-low == 1 { return [changes.at(low)] }
+    let mid = (low+high)/2
+    let a = sorted_edits(changes,low,mid)
+    let b = sorted_edits(changes,mid,high)
+    var i = 0
+    var j = 0
+    var out: List[Edit] = []
+    while i < a.len() or j < b.len() {
+        if j == b.len() or (i < a.len() and compare(a.at(i).key,b.at(j).key) < 0) {
+            out = out.push(a.at(i))
+            i = i+1
+        } else {
+            out = out.push(b.at(j))
+            j = j+1
+        }
+    }
+    out
+}
+
+fn edited(current: Snapshot, batch: List[Edit]) -> Result[Snapshot,String] {
+    if current.revision >= 4294967295 { return Err("Revision exhausted.") }
+    if batch.len() == 0 or batch.len() > 4096 { return Err("Choose 1 to 4096 changes.") }
+    var total = 16
+    for edit in batch {
+        if edit.key.len() == 0 or not fits(edit.key,256) { return Err("Use 1 to 256 bytes per key.") }
+        let size = match edit.value {
+            Some(bytes) => {
+                if not fits(bytes,65536) { return Err("Use up to 65536 bytes per value.") }
+                8 + edit.key.len() + bytes.len()
+            }
+            None => 0
+        }
+        total = total+size
+        if total > 1048576 { return Err("Snapshot too large.") }
+    }
+    let changes = sorted_edits(batch,0,batch.len())
+    let old = current.entries
+    var out: List[Entry] = []
+    var i = 0
+    var j = 0
+    while j < changes.len() {
+        let change = changes.at(j)
+        if j > 0 and compare(changes.at(j-1).key,change.key) == 0 { return Err("Repeated key in one batch.") }
+        while i < old.len() and compare(old.at(i).key,change.key) < 0 {
+            out = out.push(old.at(i))
+            i = i+1
+        }
+        let found = i < old.len() and compare(old.at(i).key,change.key) == 0
+        match change.value {
+            Some(bytes) => { out = out.push(Entry(key:change.key,value:bytes)) }
+            None => { if not found { return Err("Cannot erase a missing key.") } }
+        }
+        if found { i = i+1 }
+        j = j+1
+    }
+    while i < old.len() { out = out.push(old.at(i)); i = i+1 }
+    if out.len() > 4096 { return Err("Too many records.") }
+    Ok(Snapshot(revision:current.revision+1,entries:out))
+}
+
+fn field(at: Int, length: Int) -> List[Int] {
+    var bytes: List[Int] = []
+    for i in 0 until length { bytes = bytes.push(octet(at+i)) }
+    bytes
+}
+
+fn decode(size: Int) -> Result[Snapshot,String] {
+    if size < 16 or size > 1048576 or load_word(0) != 1414223409 or load_word(8) > 4096 {
+        return Err("Invalid key-value header.")
+    }
+    if load_word(size-4) != crc(size-4) { return Err("Damaged snapshot.") }
+    var entries: List[Entry] = []
+    var at = 12
+    for i in 0 until load_word(8) {
+        if at+8 > size-4 { return Err("Missing key-value record.") }
+        let k = load_word(at)
+        let v = load_word(at+4)
+        if k == 0 or k > 256 or v > 65536 or at+8+k+v > size-4 { return Err("Invalid record length.") }
+        let key = field(at+8,k)
+        if i > 0 and compare(entries.at(i-1).key,key) >= 0 { return Err("Keys are out of order.") }
+        entries = entries.push(Entry(key:key,value:field(at+8+k,v)))
+        at = at+8+k+v
+    }
+    if at != size-4 { return Err("Unexpected trailing bytes.") }
+    Ok(Snapshot(revision:load_word(4),entries:entries))
+}
+
+fn read_snapshot(path: String) -> Result[Snapshot,String] {
+    let size = lane_size(path)
+    if size < 16 or size > 1048576 { return Err("Missing or invalid snapshot.") }
+    let file = open_file(path)?
+    var at = 0
+    while at < size {
+        let got = read_block(file,at,size-at)
+        if got <= 0 { return Err("Incomplete snapshot.") }
+        at = at+got
+    }
+    if read_block(file,at,1) != 0 { return Err("Snapshot length changed.") }
+    decode(size)
+}
+
+fn publish(dir: String, snapshot: Snapshot) -> Result[Snapshot,String] {
+    store_word(0,1414223409)
+    store_word(4,snapshot.revision)
+    store_word(8,snapshot.entries.len())
+    var at = 12
+    for pair in snapshot.entries {
+        let k = pair.key.len()
+        let v = pair.value.len()
+        if at + 8+k+v+4 > 1048576 { return Err("Snapshot too large.") }
+        store_word(at,k)
+        store_word(at+4,v)
+        at = at+8
+        for b in pair.key { setbyte(at,b); at = at+1 }
+        for b in pair.value { setbyte(at,b); at = at+1 }
+    }
+    store_word(at,crc(at))
+    write_block(f"{dir}/entries",0,at+4)?
+    if lane_sync_directory(dir) != 0 { return Err("Uncertain commit. Reopen before retrying.") }
+    Ok(snapshot)
+}
+
+fn locked(dir: String, expected: Int, batch: List[Edit]) -> Result[Snapshot,String] {
+    let path = f"{dir}/entries"
+    if expected == -2 {
+        if path_kind(path) != 0 { return Err("A database already exists.") }
+        let empty: List[Entry] = []
+        return publish(dir,Snapshot(revision:0,entries:empty))
+    }
+    let current = read_snapshot(path)?
+    if expected == -1 { return Ok(current) }
+    if current.revision != expected { return Err("Stale revision. Reopen before editing.") }
+    publish(dir,edited(current,batch)?)
+}
+
+fn transaction(dir: String, expected: Int, batch: List[Edit]) -> Result[Snapshot,String] {
+    let mode = lane_directory(dir)
+    if mode < 0 or band(mode,63) != 0 { return Err("Use a private directory you own.") }
+    if workspace_size() < 1048577 { return Err("Reserve 131073 workspace words.") }
+    if lane_lock(25,f"{dir}/write.lock") != 0 { return Err("The database is busy or unavailable.") }
+    let result = locked(dir,expected,batch)
+    if lane_close(25) != 0 { return Err("Unlock failed. Reopen before retrying.") }
+    result
+}
+
+pub fn create_store(dir: String) -> Result[Snapshot,String] {
+    let empty: List[Edit] = []
+    transaction(dir,0-2,empty)
+}
+pub fn open_store(dir: String) -> Result[Snapshot,String] {
+    let empty: List[Edit] = []
+    transaction(dir,0-1,empty)
+}
+pub fn commit_store(dir: String, revision: Int, changes: List[Edit]) -> Result[Snapshot,String] {
+    if revision < 0 { return Err("Invalid revision.") }
+    transaction(dir,revision,changes)
+}
+
+test "decoder rejects repeated keys, lengths and trailing bytes with valid checksums" {
+    if workspace_size() == 0 { workspace(131073) }
+    store_word(0,1414223409)
+    store_word(4,1)
+    store_word(8,2)
+    for i in 0 until 2 {
+        store_word(12+9*i,1)
+        store_word(16+9*i,0)
+        setbyte(20+9*i,3)
+    }
+    store_word(30,crc(30))
+    match decode(34) { Ok(_) => { assert false }, Err(_) => { assert true } }
+    setbyte(29,4)
+    store_word(30,crc(30))
+    match decode(34) { Ok(s) => { assert s.entries.len() == 2 }, Err(_) => { assert false } }
+    store_word(8,1)
+    store_word(30,crc(30))
+    match decode(34) { Ok(_) => { assert false }, Err(_) => { assert true } }
+    store_word(16,4294967295)
+    store_word(30,crc(30))
+    match decode(34) { Ok(_) => { assert false }, Err(_) => { assert true } }
+}

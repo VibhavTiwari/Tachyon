@@ -222,6 +222,9 @@ experimental/json/Tachyon.toml
 experimental/json/src/json.ty
 experimental/json/src/main.ty
 experimental/json/src/strings.ty
+experimental/keyvalue/Tachyon.toml
+experimental/keyvalue/src/kv.ty
+experimental/keyvalue/src/main.ty
 experimental/live/badmigration.ty
 experimental/live/broken.ty
 experimental/live/v1.ty
