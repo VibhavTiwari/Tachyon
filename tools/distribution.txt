@@ -463,6 +463,7 @@ tests-native/retest.ty
 tests-native/safety.cases
 tests-native/scalar_choice.cases
 tests-native/security.ty
+tests-native/short_circuit.cases
 tests-native/signed_stream.cases
 tests-native/sparse.cases
 tests-native/stability.ty

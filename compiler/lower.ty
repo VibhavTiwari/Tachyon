@@ -833,8 +833,8 @@ fn cg_small_operand(n) -> Bool {
         mem(11) == 112 and cg_wide_ops()
 }
 
-fn cg_if_branches(n,free,tail) {
-    let test = mem(n + 1)
+// Emit a comparison and return the condition for its false branch.
+fn cg_leaf_condition(test,free) {
     let op = mem(test + 1)
     var condition = 0
     if mem(test) == 9 and (op == 60 or op == 62 or (op >= 256 and op <= 259)) {
@@ -850,6 +850,52 @@ fn cg_if_branches(n,free,tail) {
         cg_expr(test, free, 0)
         cg_compare(0, 31)
     }
+    condition
+}
+
+// Build a forward list of branches to one arm. A short-circuiting
+// operand either selects that arm or skips only its right sibling.
+// Do not reorder, pre-evaluate or duplicate any operand.
+fn cg_join_tests(head) {
+    var next = head
+    while next != 0 {
+        cg_when(mem(next+1),pos(),mem(next+2))
+        next = mem(next)
+    }
+    0
+}
+
+fn cg_test_chain(test,free,head,whenTrue: Bool) -> Int {
+    let op = mem(test+1)
+    if mem(test) == 9 and (op == 260 or op == 261) {
+        let a = mem(test+2)
+        let b = mem(test+3)
+        let onTrue = op == 261
+        if onTrue == whenTrue {
+            let next = cg_test_chain(a,free,head,whenTrue)
+            cg_test_chain(b,free,next,whenTrue)
+        } else {
+            let skip = cg_test_chain(a,free,0,onTrue)
+            let next = cg_test_chain(b,free,head,whenTrue)
+            cg_join_tests(skip)
+            next
+        }
+    } else {
+        let condition = cg_leaf_condition(test,free)
+        let jump = alloc(3)
+        poke(jump,head)
+        poke(jump+1,emit(0))
+        poke(jump+2,if whenTrue { bxor(condition,1) } else { condition })
+        jump
+    }
+}
+
+fn cg_if_branches(n,free,tail) {
+    let test = mem(n+1)
+    let op = mem(test+1)
+    let chain = mem(test) == 9 and (op == 260 or op == 261) and mem(104) != 0 and
+        mem(11) == 112 and mem(157) <= 15 and cg_wide_ops() and mem(112) == 0
+    var condition = if chain { 0 } else { cg_leaf_condition(test,free) }
     var yes = mem(n+2)
     var no = mem(n+3)
     let site = mem(n+4)
@@ -859,7 +905,7 @@ fn cg_if_branches(n,free,tail) {
         no = mem(n+2)
         condition = bxor(condition,1)
     }
-    let otherwise = emit(0)
+    let otherwise = if chain { cg_test_chain(test,free,0,false) } else { emit(0) }
     let unit = mem(n + 6) == 0
     if mem(112) == 1 and tracked { pgo_probe(site,0) }
     if unit {
@@ -869,7 +915,7 @@ fn cg_if_branches(n,free,tail) {
     }
     if no != 0 {
         let done = emit(0)
-        cg_when(otherwise, pos(), condition)
+        if chain { cg_join_tests(otherwise) } else { cg_when(otherwise, pos(), condition) }
         if mem(112) == 1 and tracked { pgo_probe(site,8) }
         if unit {
             cg_discard(no, free)
@@ -877,9 +923,8 @@ fn cg_if_branches(n,free,tail) {
             cg_expr(no, free, tail)
         }
         cg_end(done)
-    } else {
-        cg_when(otherwise, pos(), condition)
-    }
+    } else if chain { cg_join_tests(otherwise) }
+    else { cg_when(otherwise, pos(), condition) }
     0
 }
 
