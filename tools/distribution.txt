@@ -85,6 +85,7 @@ docs/l2.md
 docs/language.md
 docs/live.md
 docs/model-checking.md
+docs/native-ui.md
 docs/numeric.md
 docs/numerics.md
 docs/ownership.md
@@ -196,6 +197,9 @@ experimental/live/badmigration.ty
 experimental/live/broken.ty
 experimental/live/v1.ty
 experimental/live/v2.ty
+experimental/native-ui/Tachyon.toml
+experimental/native-ui/src/main.ty
+experimental/native-ui/src/terminal.ty
 experimental/numerics/Tachyon.toml
 experimental/numerics/src/frame.ty
 experimental/numerics/src/main.ty
