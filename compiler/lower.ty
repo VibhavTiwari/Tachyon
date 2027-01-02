@@ -632,9 +632,10 @@ fn cg_call(n, free, tail, update, stop, replacement) {
         if again {
             cg_jump(if transfer { mem(107) } else { mem(102) })
         } else {
-            frame_spill(true)
+            let width = if mem(105) > 1 { frame_clobbers(target) } else { 5 }
+            frame_spill(true,width)
             callfn(target)
-            frame_spill(false)
+            frame_spill(false,width)
         }
     }
     skip

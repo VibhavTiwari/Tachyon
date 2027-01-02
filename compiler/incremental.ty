@@ -132,7 +132,7 @@ fn inc_node(n) -> Int {
     else if op == 6 { inc_node(a); inc_node(b) }
     else if op == 9 { inc_word(a); inc_node(b); inc_node(c) }
     else if op == 10 or op == 11 or op == 23 or op == 24 { inc_node(a) }
-    else if op == 12 { inc_signature(a); inc_list(b) }
+    else if op == 12 { inc_signature(a); inc_word(frame_clobbers(a)); inc_list(b) }
     else if op == 13 { inc_word(native_target(a)); inc_word(c); inc_list(b) }
     else if op == 14 { inc_text(a) }
     else if op == 15 { inc_word(b); inc_list(a) }
