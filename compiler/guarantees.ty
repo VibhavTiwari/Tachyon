@@ -1,0 +1,150 @@
+// A declared effect is an upper bound. A callee needs its own contract,
+// including calls reached through a module alias, overload or dot syntax.
+// The first eight bits agree with policy.ty. Grants stay module-specific.
+fn contract_effect() {
+    let bit = if word("read") {1} else if word("write") {2}
+        else if word("args") {4} else if word("clock") {8}
+        else if word("workers") {16} else if word("accelerator") {128}
+        else if word("input") {256} else if word("output") {512} else {0}
+    if bit == 0 { fail("Choose input, output, read, write, args, clock, workers or accelerator.") }
+    advance()
+    bit
+}
+
+fn function_contract(f,strict: Bool,expand: Bool) {
+    if expand { fail("Declare effects on a function. Macros are checked at each use.") }
+    if strict or word("needs") {
+        let rule = alloc(2)
+        poke(f+52,rule)
+        if strict {
+            poke(rule+1,1)
+            if word("needs") { fail("A strict function cannot use services. Remove needs or strict.") }
+        } else {
+            advance()
+            expect(40)
+            if token() != 41 {
+                while true {
+                    let bit = contract_effect()
+                    if band(mem(rule),bit) != 0 { fail("List each service only once.") }
+                    poke(rule,bor(mem(rule),bit))
+                    if not accept(44) { break }
+                }
+            }
+            expect(41)
+        }
+    }
+    if word("fails") {
+        if mem(f+4) <= 0 { fail("Give the success type before fails, like '-> Int fails(String)'.") }
+        advance()
+        expect(40)
+        let error = type_value()
+        expect(41)
+        poke(f+4,type2(29,mem(f+4),error))
+    }
+    0
+}
+
+// Check the resolved operations, including implicit calls such as typed
+// input. New runtime operations require an explicit classification.
+fn contract_builtin(id,args) {
+    if isname(id,"rt_refine") or isname(id,"rt_num_add") or isname(id,"rt_num_sub") or isname(id,"rt_num_mul") or
+       isname(id,"rt_num_div") or isname(id,"rt_num_mod") or isname(id,"rt_num_neg") or
+       isname(id,"rt_num_cast") or isname(id,"rt_num_gt") or isname(id,"rt_num_lt") or
+       isname(id,"rt_num_ge") or isname(id,"rt_num_le") or isname(id,"rt_num_eq") or
+       isname(id,"rt_num_ne") or isname(id,"rt_band") or isname(id,"rt_bor") or
+       isname(id,"rt_bxor") or isname(id,"rt_shl") or isname(id,"rt_shr") or
+       isname(id,"rt_len") or isname(id,"rt_get") or isname(id,"rt_get_or") or
+       isname(id,"rt_byte_get") or isname(id,"rt_byte_get_or") or isname(id,"rt_last") or
+       isname(id,"rt_byte_last") or isname(id,"rt_textlen") or isname(id,"rt_textbyte") { 0 }
+    else if isname(id,"rt_input_text") or isname(id,"rt_input_int") or isname(id,"rt_input_bool") or
+       isname(id,"rt_read_input_text") or isname(id,"rt_read_input_int") or isname(id,"rt_read_input_bool") {
+        // Only the synthetic null prompt is silent. A real prompt writes.
+        if mem(args) == 1 and typ(args) == 1 and mem(args+1) == 0 {256} else {768}
+    }
+    else if isname(id,"rt_print") or isname(id,"rt_num_print") or
+       isname(id,"rt_print_text") or isname(id,"rt_print_bool") {512}
+    else if isname(id,"rt_monotonic_us") {8}
+    else if isname(id,"rt_arg") {4}
+    else if isname(id,"rt_open_file") or isname(id,"rt_read_line") or isname(id,"rt_path_kind") {1}
+    else if isname(id,"rt_write_file") or isname(id,"rt_write_checked") or
+       isname(id,"rt_write_scratch") or isname(id,"rt_make_directory") {2}
+    else if isname(id,"rt_metal_matmul") {128}
+    else if isname(id,"rt_workers_supported") or isname(id,"rt_process_id") or isname(id,"rt_worker_join") or
+       isname(id,"rt_worker_poll") or isname(id,"rt_worker_cancel") or isname(id,"rt_worker_fork") or
+       isname(id,"rt_shared_words") or isname(id,"rt_shared_store") or isname(id,"rt_shared_load") {16}
+    else { fail("I cannot verify this built-in under the function's guarantees yet.") }
+}
+
+fn contract_allow(rule,mask) {
+    if band(mem(rule),mask) != mask { fail("This function uses a service outside its needs list. Check its calls and prompts.") }
+    if band(mask,255) != 0 and not policy_has(1) {
+        fail("A needs list grants no host access. Add the required permission in the entry file.")
+    }
+    0
+}
+
+// Check every branch before any optimisation, even when its condition
+// folds to false. Never infer a guarantee from a function's name.
+fn contract_node(n,rule,depth) -> Int {
+    if n == 0 { 0 } else { contract_operation(n,rule,depth) }
+}
+
+fn contract_operation(n,rule,depth) -> Int {
+    if depth > 192 { fail("Break this expression into smaller checked functions.") }
+    let op = mem(n)
+    let a = mem(n+1)
+    let b = mem(n+2)
+    let c = mem(n+3)
+    if op == 1 or op == 2 or op == 7 or op == 8 { 0 }
+    else if op == 3 { contract_node(b,rule,depth+1) }
+    else if op == 4 or op == 15 {
+        if op == 15 and mem(rule+1) != 0 { fail("This value needs heap storage. A strict function cannot allocate.") }
+        contract_nodes(a,rule,depth+1)
+    } else if op == 5 {
+        contract_node(a,rule,depth+1)
+        contract_node(b,rule,depth+1)
+        contract_node(c,rule,depth+1)
+    } else if op == 6 {
+        contract_node(a,rule,depth+1)
+        contract_node(b,rule,depth+1)
+    } else if op == 9 {
+        contract_node(b,rule,depth+1)
+        contract_node(c,rule,depth+1)
+    } else if op == 10 or op == 11 or op == 16 or op == 23 or op == 24 { contract_node(a,rule,depth+1) }
+    else if op == 12 or op == 13 {
+        if op == 12 {
+            let child = mem(a+52)
+            if child == 0 { namederror(mem(a+8),"has no service declaration. Add needs(...) or strict to that function.") }
+            contract_allow(rule,mem(child))
+            if mem(rule+1) != 0 and mem(child+1) == 0 { fail("A strict function can call only other strict functions.") }
+        } else if isname(a,"rt_text_literal") {
+            if mem(rule+1) != 0 { fail("Text may require storage. Pass existing text as an input instead.") }
+        } else { contract_allow(rule,contract_builtin(a,b)) }
+        contract_nodes(b,rule,depth+1)
+    } else if op == 14 {
+        if mem(rule+1) != 0 { fail("Keep literal text outside a strict function.") }
+    } else if op == 17 or op == 18 {
+        contract_node(b,rule,depth+1)
+        contract_node(c,rule,depth+1)
+        contract_node(mem(n+4),rule,depth+1)
+        contract_node(mem(n+7),rule,depth+1)
+    } else { fail("I cannot verify this operation under the function's guarantees yet.") }
+    0
+}
+
+fn contract_nodes(first,rule,depth) -> Int {
+    var n = first
+    while n != 0 {
+        contract_node(n,rule,depth)
+        n = mem(n+5)
+    }
+    0
+}
+
+fn verify_contract(f,body) {
+    let after = mem(3)
+    poke(3,mem(f+5))
+    contract_node(body,mem(f+52),0)
+    poke(3,after)
+    0
+}

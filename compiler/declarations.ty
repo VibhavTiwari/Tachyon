@@ -52,7 +52,7 @@ fn register_alternative(root,other) {
 // While a direct tail call is being resolved, +0 and +1 temporarily link
 // the caller to the callee and back. +2 holds conditional type evidence.
 // Tail fields 44..49 describe generic and inferred specializations.
-fn signature(expand: Bool) {
+fn signature(expand: Bool, strict: Bool) {
     expect(300)
     let id = name()
     let prior = mem(id+3)
@@ -92,6 +92,7 @@ fn signature(expand: Bool) {
     expect(41)
     poke(f+3, n)
     poke(f+4, if accept(262) { readtype() } else { -1 })
+    if strict or token() != 123 { function_contract(f,strict,expand) }
     poke(f+49,mem(f+4))
     poke(147,0)
     if expand {
@@ -168,9 +169,10 @@ fn declarations() {
             datatype()
         } else {
             let expand = word("macro")
-            if expand { advance() }
+            let strict = word("strict")
+            if expand or strict { advance() }
             if token() != 300 { fail("Start a function with 'fn', like 'fn main() { 42 }'.") }
-            let f = signature(expand)
+            let f = signature(expand,strict)
             if expand {
                 poke(f+7,macros)
                 macros = f
@@ -252,6 +254,7 @@ fn resolve(f) -> Int {
             poke(3, mem(body+7))
             fail("A test ends with a step like 'assert result == 42'. Use assert to check this value.")
         }
+        if mem(f+52) != 0 { verify_contract(f,body) }
         if mem(f+1) != 0 { poke(mem(f+1),0) }
         poke(f+4, answer)
         poke(f+1, body)

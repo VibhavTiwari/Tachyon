@@ -229,6 +229,7 @@ fn generic_target(base,args,values,at) -> Int {
         f = newfn()
         poke(f+8,id)
         poke(f+43,mem(base+43))
+        poke(f+52,mem(base+52))
         poke(f+47,args)
         poke(f+46,mem(base+45))
         poke(base+45,f)
