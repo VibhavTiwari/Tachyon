@@ -8,6 +8,18 @@ The constant evaluator and optimizer share signed 64-bit overflow rules. A faili
 
 The [implementation audit](audit.md#performance-sample) compares the new optimizer with the preceding revision, including small workloads that got slower. The worker benchmark keeps a mutable local in each helper so the optimizer still has separate functions to distribute.
 
+## Checked data processing
+
+All the following changes are automatic in eligible production programs. They add no syntax or tuning flags.
+
+- **Register allocation.** A small scalar function without returning calls can reuse the same register for disjoint lifetimes. All operands of one expression overlap. Values needed on a later loop iteration stay live across the back edge. Functions with more than 48 slots or 16 loops retain the weighted allocation plan. A call that returns still has distinct places to save live registers.
+- **Conditions.** An integer comparison can select either of its two existing operands directly. Compound loop conditions branch as soon as the result is known. A skipped call or division is never evaluated.
+- **Workspace.** A matching load and store can share the address check when intervening arithmetic cannot modify the index or the workspace. Separate word loads from one row can share endpoint checks. Mixed byte and 16-bit loads require consecutive addresses. x86-64 sparse scans inspect eight words at a time using SSE2, with scalar handling at boundaries. They restart after processing each nonzero value.
+- **Records and lists.** A flat immutable record with up to 32 integer fields can use its field slots if every use is a direct projection. Escaping, captured or reassigned records retain their owner. A simple append loop may fill an allocated segment after the first ordinary iteration. Each list must own its storage exclusively. Growth and checked arithmetic retain their original order.
+- **Piecewise sums.** A group contains 16 to 256 consecutive additions of nonnegative terms to one integer. Each term has a nonnegative base plus a positive multiple of the input above a nonnegative threshold, divided by a common positive integer greater than one. The compiler checks that the constants fit the table. For a bounded product below 2³⁰ it can use an exact integer reciprocal on SSE2 or NEON. Larger inputs keep checked scalar products. Nonnegative additions make every overflowing prefix detectable in the final sum.
+- **Signed audio.** ARM64 NEON and Linux x86-64 SSE2 can combine peak magnitude, sign changes and squared differences on signed little-endian 16-bit samples. The previous sample, address span and length must be safe. The compiler runs any incomplete block with individual checks. Windows x86-64 keeps the scalar path for these reductions.
+- **Matrices.** On Linux x86-64 with compatible AVX-512 VNNI hardware and OS support, eligible dense integer products can pack input rows and partial sums into private result storage. The compiler uses this path only when the values and intermediate sums fit. Other layouts, widths and processors retain their existing kernels.
+
 ## Expression registers
 
 For a checked integer expression such as `(a*b + c*d) + (e*f + g*h)`, Vulcan keeps a completed product or partial sum in a register while it evaluates the next term. An input which is just a literal or a local may be read later if the intervening computation cannot change it. When both sides can trap, the left side still runs first.
