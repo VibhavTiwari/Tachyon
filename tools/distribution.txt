@@ -107,6 +107,7 @@ docs/retest.md
 docs/safety.md
 docs/security.md
 docs/simulation.md
+docs/studio.md
 docs/syntax.md
 docs/tasks.md
 docs/training.md
@@ -271,6 +272,10 @@ experimental/simulation/src/cuts.ty
 experimental/simulation/src/main.ty
 experimental/simulation/src/providers.ty
 experimental/simulation/src/recovery.ty
+experimental/studio/Tachyon.toml
+experimental/studio/src/board.ty
+experimental/studio/src/browser.ty
+experimental/studio/src/main.ty
 experimental/tasks/counter.ty
 experimental/tasks/example/Tachyon.toml
 experimental/tasks/example/src/main.ty

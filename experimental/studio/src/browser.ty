@@ -1,0 +1,92 @@
+module browser
+
+// Only text nodes receive application strings. Attributes, paths and
+// presentation values come from the renderer or from typed numbers.
+fn encoded(text: String) -> String {
+    text.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;")
+        .split("\"").join("&quot;").split("'").join("&#39;")
+}
+
+fn styles() -> String {
+    [
+        "*{box-sizing:border-box}body{margin:0;background:#f4f3ee;color:#202f2d;font:1rem/1.45 system-ui,sans-serif}",
+        "main{width:min(100% - 2rem,59rem);margin:3rem auto;overflow-wrap:anywhere}form{margin:0}",
+        "header{position:relative;isolation:isolate;overflow:hidden;border-radius:1.6rem;background:#163c38;color:#fffaf0;padding:clamp(1.4rem,4vw,2.65rem)}",
+        "header svg{position:absolute;right:0;bottom:0;width:48%;z-index:-1}header>div{width:59%}",
+        "small{font:bold .79rem/1.5 ui-monospace,monospace;letter-spacing:.1em;text-transform:uppercase}",
+        "h1{font:normal clamp(2.25rem,5vw,3.6rem)/1.05 Georgia,serif;letter-spacing:-.035em;margin:.75rem 0 1.6rem}",
+        "p{margin:0}.score{display:flex;gap:.4rem .95rem;flex-wrap:wrap;align-items:baseline;font-size:.95rem}",
+        ".score strong{font-weight:650}progress{width:100%;height:.55rem;margin-top:.95rem;border:0;border-radius:1rem;overflow:hidden;background:#456763;color:#f9cf77}",
+        "progress::-webkit-progress-bar{background:#456763}progress::-webkit-progress-value{background:#f9cf77}progress::-moz-progress-bar{background:#f9cf77}",
+        "nav,nav div{display:flex;align-items:center;justify-content:space-between;gap:.35rem;flex-wrap:wrap}nav{margin:1.5rem 0 1rem}",
+        "button{font:inherit;color:inherit;cursor:pointer;background:none;border:none;padding:.64rem .95rem;min-height:2.8rem;min-width:2.8rem;border-radius:1.5rem}",
+        "button:focus-visible{outline:3px solid #9e4212;outline-offset:3px}button:hover{background:#e1e8df}",
+        "nav button[aria-pressed=true]{background:#163c38;color:white}nav>button{text-decoration:underline;text-underline-offset:.2rem}",
+        "ol{list-style:none;margin:0;padding:0;display:grid;gap:.6rem}li button,.empty{background:white;border:1px solid #d8ddd8;width:100%;border-radius:1rem;padding:1.1rem 1.35rem}",
+        "li button{display:flex;align-items:center;gap:1.25rem;text-align:left}li button>span{min-width:0}",
+        ".check{display:grid;place-items:center;flex:0 0 1.6rem;height:1.6rem;border-radius:50%;border:1.5px solid #667b73}",
+        ".check svg{visibility:hidden}li [aria-pressed=true] .check{background:#176453;border-color:#176453}li [aria-pressed=true] svg{visibility:visible}",
+        "li strong{display:block;font-weight:600;font-size:1.07rem}li small{color:#53665f;font-size:.75rem}",
+        "li [aria-pressed=true] strong{text-decoration:line-through;color:#53665f}.time{margin-left:auto;color:#36564d;white-space:nowrap;font-variant-numeric:tabular-nums}",
+        ".empty{text-align:center;color:#36564d}footer{margin:1.25rem .5rem;color:#506359;font-size:.9rem}",
+        "@media(max-width:44rem){main{margin:1rem auto}header>div{width:100%}header svg{display:none}nav{margin:1rem 0}nav button{padding:.6rem}",
+        "li button{gap:.8rem;padding:1rem}.time{font-size:.9rem}li strong{font-size:1rem}}",
+        "@media(forced-colors:active){[aria-pressed=true]{outline:2px solid Highlight}.check{border-color:ButtonText}}"
+    ].join("")
+}
+
+fn skyline() -> String {
+    [
+        "<svg aria-hidden=\"true\" viewBox=\"0 0 400 220\" fill=\"none\">",
+        "<circle cx=\"229\" cy=\"115\" r=\"68\" fill=\"#f9cf77\"/>",
+        "<path d=\"M1 182 76 155V120H98V106H111V120H133V160H161V133H195V162H226V95H235V89H243V95H259V134H280V117H329V90H354V101H392V145H400V220H0Z\" fill=\"#417669\"/>",
+        "<path d=\"M0 216 128 159 231 182 312 155V130H346V148H365V74H389V100H400V220H0Z\" fill=\"#27584f\"/>",
+        "<path d=\"M0 220 161 203V180H197V200H220V188H247V212L280 195V178H312V187H355V169H380V155H400V220Z\" fill=\"#103430\"/>",
+        "<path d=\"M81 82q9 -3 17 4q7 -9 16 -9 M103 61q8 -2 13 4q4 -9 13 -10 M137 88q6 -2 9 2q3 -6 9 -5\" stroke=\"#fffaf0\" stroke-width=\"2\" stroke-linecap=\"round\"/>",
+        "<path d=\"M323 142h11 M373 85h9 M94 137h9 M171 189h11 M176 143h8\" stroke=\"#f9cf77\" stroke-width=\"4\"/></svg>"
+    ].join("")
+}
+
+fn row(card: Row) -> String {
+    let active = if card.complete { "true" } else { "false" }
+    let item = card.item
+    [
+        f"<li><button type=\"submit\" name=\"e\" value=\"{card.key}\" aria-pressed=\"{active}\">",
+        "<span class=\"check\" aria-hidden=\"true\"><svg width=\"16\" height=\"12\" viewBox=\"0 0 16 12\"><path d=\"m2 6 4 4 8-8\" fill=\"none\" stroke=\"white\" stroke-width=\"2\"/></svg></span>",
+        f"<span><small>{encoded(item.category)}</small><strong>{encoded(item.title)}</strong></span>",
+        f"<span class=\"time\">{item.minutes} min</span></button></li>"
+    ].join("")
+}
+
+fn choice(key: String, label: String, selected: Bool) -> String {
+    let state = if selected { "true" } else { "false" }
+    f"<button type=\"submit\" name=\"e\" value=\"{key}\" aria-pressed=\"{state}\">{label}</button>"
+}
+
+pub fn page(view: View) -> String {
+    let mode = match view.state.filter { All => 0, Open => 1, Closed => 2 }
+    let title = encoded(view.title)
+    let status = if view.completed == view.count { "Complete" } else { f"{view.remaining} min left" }
+    var parts = [
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'\">",
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\">",
+        f"<title>{title} | {status}</title><style>{styles()}</style></head><body><main>",
+        f"<header>{skyline()}<div><small>{encoded(view.eyebrow)}</small><h1>{title}</h1>",
+        f"<p class=\"score\"><strong>{view.completed} of {view.count} done</strong><span>{status}</span></p>",
+        f"<progress aria-label=\"Items completed\" max=\"{view.count}\" value=\"{view.completed}\"></progress></div></header>",
+        "<form method=\"get\" aria-label=\"Plan items\">",
+        f"<input type=\"hidden\" name=\"s\" value=\"{view.state.done}\"><input type=\"hidden\" name=\"v\" value=\"{mode}\">",
+        "<nav aria-label=\"Filter items\"><div>",choice("all","All",mode == 0),choice("open","Open",mode == 1),choice("closed","Done",mode == 2),
+        "</div><button type=\"submit\" name=\"e\" value=\"reset\">Reset</button></nav>"
+    ]
+    if view.visible.len() == 0 {
+        let message = if mode == 1 { "All done. Take a break." } else { "Completed items will appear here." }
+        parts = parts.push(f"<p class=\"empty\">{message}</p>")
+    } else {
+        parts = parts.push("<ol>")
+        for item in view.visible { parts = parts.push(row(item)) }
+        parts = parts.push("</ol>")
+    }
+    parts.push(f"</form><footer>{view.total} min planned. Select an item to mark it done or undo it.</footer></main></body></html>").join("\n")
+}

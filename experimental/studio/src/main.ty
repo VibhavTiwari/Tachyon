@@ -1,0 +1,125 @@
+module main
+from board import begin
+from board import apply
+from board import request
+from board import screen
+from browser import page
+
+type Item { title: String, category: String, minutes: Int }
+type Board { title: String, eyebrow: String, items: List[Item] }
+enum Filter { All, Open, Closed }
+type State { done: Int, filter: Filter }
+enum Action { Toggle(Int), Show(Filter), Reset }
+type Row { key: Int, item: Item, complete: Bool }
+type View {
+    title: String, eyebrow: String, state: State, visible: List[Row],
+    completed: Int, count: Int, total: Int, remaining: Int
+}
+
+fn shoot() -> Board {
+    Board(
+        title: "A city at dawn",
+        eyebrow: "Field notes  /  Shot list 01",
+        items: [
+            Item(title: "Blue hour over the rooftops", category: "Wide", minutes: 15),
+            Item(title: "Opening the flower market", category: "Tracking", minutes: 20),
+            Item(title: "Hands folding a newspaper", category: "Detail", minutes: 5),
+            Item(title: "First light on a bus window", category: "Close-up", minutes: 10),
+            Item(title: "The rush at the crossing", category: "Wide", minutes: 15)
+        ]
+    )
+}
+
+fn draw(query: String) -> Result[String,String] {
+    let model = shoot()
+    let state = request(model,query)?
+    Ok(page(screen(model,state)?))
+}
+
+fn main() {
+    let cgi = match get_env("GATEWAY_INTERFACE") { Ok(_) => true, Err(_) => false }
+    let query = if cgi { match get_env("QUERY_STRING") { Ok(q) => q, Err(_) => "" } }
+        else { match arg(0) { Ok(q) => q, Err(_) => "" } }
+    match draw(query) {
+        Ok(view) => {
+            if cgi { print("Content-Type: text/html; charset=utf-8\nCache-Control: no-store\nX-Content-Type-Options: nosniff\n") }
+            print(view)
+            quit(0)
+        }
+        Err(_) => {
+            if cgi { print("Status: 400 Bad Request\nContent-Type: text/plain; charset=utf-8\n") }
+            print("Invalid board action.")
+            quit(if cgi { 0 } else { 1 })
+        }
+    }
+}
+
+fn unwrap(result: Result[State,String]) -> State {
+    match result {
+        Ok(state) => state
+        Err(problem) => { print(problem); quit(1); begin() }
+    }
+}
+
+fn unwrap(result: Result[View,String]) -> View {
+    match result {
+        Ok(view) => view
+        Err(problem) => { print(problem); quit(1); View(title:"",eyebrow:"",state:begin(),
+            visible:[],completed:0,count:0,total:0,remaining:0) }
+    }
+}
+
+test "a filtered action addresses a stable item" {
+    let model = shoot()
+    let fresh = begin()
+    let checked = apply(model,fresh,Toggle(1)).unwrap()
+    let state = apply(model,checked,Show(Open)).unwrap()
+    let view = screen(model,state).unwrap()
+    assert fresh.done == 0
+    assert view.count == 5 and view.completed == 1
+    assert view.total == 65 and view.remaining == 45
+    assert view.visible.len() == 4 and view.visible.at(1).key == 2
+    assert apply(model,state,Toggle(1)).unwrap().done == 0
+    assert apply(model,state,Reset).unwrap().done == 0
+}
+
+test "all states and transitions survive a form round trip" {
+    let model = shoot()
+    for n in 0 until 32 {
+        for f in 0 until 3 {
+            let q = f"s={n}&v={f}&e="
+            for id in 0 until 5 {
+                let next = request(model,concat(q,text_int(id))).unwrap()
+                assert next.done == bxor(n,shl(1,id))
+            }
+            let all = screen(model,request(model,concat(q,"all")).unwrap()).unwrap()
+            let left = screen(model,request(model,concat(q,"open")).unwrap()).unwrap()
+            let right = screen(model,request(model,concat(q,"closed")).unwrap()).unwrap()
+            assert all.visible.len() == left.visible.len()+right.visible.len()
+            assert right.visible.len() == all.completed
+        }
+    }
+}
+
+test "invalid data fails before rendering" {
+    for bad in ["s=00&v=0&e=0","s=32&v=0&e=0","s=0&v=3&e=all","s=0&v=0&e=5",
+        "s=1&v=1&e=0&e=1","s=1&v=1&e=%30","s=1&v=1&e=-1","s=0&v=0&e=0#",
+        "s=0&v=0&e=65536","s=99999999999999999999&v=1&e=0","v=1&e=2","s=0&s=0&e=1"] {
+        assert match draw(bad) { Ok(_) => false, Err(_) => true }
+    }
+    let model = shoot()
+    assert match screen(Board(..model,items:[]),begin()) { Ok(_) => false, Err(_) => true }
+    assert match apply(model,begin(),Toggle(-1)) { Ok(_) => false, Err(_) => true }
+    assert match screen(model,State(done:-1,filter:All)) { Ok(_) => false, Err(_) => true }
+}
+
+test "labels stay text and every action is a named button" {
+    let data = "\"><script>'&"
+    let item = Item(title:data,category:"Basic",minutes:2)
+    let model = Board(title:data,eyebrow:data,items:[item])
+    let output = page(screen(model,begin()).unwrap())
+    assert output.split("<script>").len() == 1
+    assert output.split("&quot;&gt;&lt;script&gt;&#39;&amp;").len() >= 5
+    assert output.split("name=\"e\"").len() == 6
+    assert output.split("aria-pressed=\"true\"").len() == 2
+}

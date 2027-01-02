@@ -1,0 +1,95 @@
+module board
+
+// A board holds between one and sixteen items. Each position has one
+// stable bit independent of the active filter and the rendering target.
+pub fn begin() -> State { State(done:0,filter:All) }
+
+fn label(s: String) -> Bool {
+    if textlen(s) == 0 or textlen(s) > 128 { return false }
+    for i in 0 until textlen(s) {
+        let n = textbyte(s,i)
+        if n < 32 or n == 127 { return false }
+    }
+    true
+}
+
+fn validate(model: Board, state: State) -> Result[Int,String] {
+    let count = model.items.len()
+    if count < 1 or count > 16 { return Err("Choose 1 to 16 items.") }
+    if state.done < 0 or state.done >= shl(1,count) { return Err("Unknown selection.") }
+    if not label(model.title) or not label(model.eyebrow) { return Err("Use a short single-line heading.") }
+    for item in model.items {
+        if item.minutes < 1 or item.minutes > 1440 { return Err("Give each item 1 to 1440 minutes.") }
+        if not label(item.title) or not label(item.category) { return Err("Use short single-line labels.") }
+    }
+    Ok(count)
+}
+
+pub fn apply(model: Board, before: State, event: Action) -> Result[State,String] {
+    let n = validate(model,before)?
+    match event {
+        Toggle(key) => {
+            if key < 0 or key >= n { return Err("Choose an existing item.") }
+            Ok(State(..before,done:bxor(before.done,shl(1,key))))
+        }
+        Show(mode) => Ok(State(..before,filter:mode))
+        Reset => Ok(begin())
+    }
+}
+
+pub fn screen(model: Board, state: State) -> Result[View,String] {
+    let count = validate(model,state)?
+    var visible: List[Row] = []
+    var total = 0
+    var remaining = 0
+    var completed = 0
+    for key in 0 until count {
+        let card = model.items.at(key)
+        let done = band(state.done,shl(1,key)) != 0
+        total = total + card.minutes
+        if done { completed = completed + 1 } else { remaining = remaining + card.minutes }
+        if match state.filter { All => true, Open => not done, Closed => done } {
+            visible = visible.push(Row(key:key,item:card,complete:done))
+        }
+    }
+    Ok(View(title:model.title,eyebrow:model.eyebrow,state:state,visible:visible,
+        completed:completed,count:count,total:total,remaining:remaining))
+}
+
+// No coercion or partial parsing. Repeated fields, extra fields and unknown
+// encodings cannot describe one of the form submissions produced here.
+fn decimal(s: String) -> Result[Int,String] {
+    if textlen(s) == 0 or textlen(s) > 5 { return Err("Invalid number.") }
+    if textlen(s) > 1 and textbyte(s,0) == 48 { return Err("Use an unpadded number.") }
+    var value = 0
+    for i in 0 until textlen(s) {
+        let d = textbyte(s,i)-48
+        if d < 0 or d > 9 { return Err("Use decimal digits.") }
+        value = value*10 + d
+    }
+    Ok(value)
+}
+
+fn get(pair: String, key: String) -> Result[String,String] {
+    let fields = pair.split("=")
+    if fields.len() != 2 or fields.at(0) != key { return Err("Unexpected form field.") }
+    Ok(fields.at(1))
+}
+
+pub fn request(model: Board, query: String) -> Result[State,String] {
+    if query == "" { return apply(model,begin(),Reset) }
+    if textlen(query) > 32 { return Err("Too many fields.") }
+    let args = query.split("&")
+    if args.len() != 3 { return Err("Submit one action.") }
+    let flags = decimal(get(args.at(0),"s")?)?
+    let mode = decimal(get(args.at(1),"v")?)?
+    if mode > 2 { return Err("Unknown filter.") }
+    let filter = if mode == 0 { All } else if mode == 1 { Open } else { Closed }
+    let state = State(done:flags,filter:filter)
+    let action = get(args.at(2),"e")?
+    if action == "all" { return apply(model,state,Show(All)) }
+    if action == "open" { return apply(model,state,Show(Open)) }
+    if action == "closed" { return apply(model,state,Show(Closed)) }
+    if action == "reset" { return apply(model,state,Reset) }
+    apply(model,state,Toggle(decimal(action)?))
+}
