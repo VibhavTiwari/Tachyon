@@ -76,7 +76,7 @@ fn contract_builtin(id,args) {
        isname(id,"rt_num_ge") or isname(id,"rt_num_le") or isname(id,"rt_num_eq") or
        isname(id,"rt_num_ne") or isname(id,"rt_band") or isname(id,"rt_bor") or
        isname(id,"rt_bxor") or isname(id,"rt_shl") or isname(id,"rt_shr") or
-       isname(id,"rt_len") or isname(id,"rt_get") or isname(id,"rt_get_or") or
+       isname(id,"rt_len") or isname(id,"rt_tensor_index") or isname(id,"rt_get") or isname(id,"rt_get_or") or
        isname(id,"rt_byte_get") or isname(id,"rt_byte_get_or") or isname(id,"rt_last") or
        isname(id,"rt_byte_last") or isname(id,"rt_textlen") or isname(id,"rt_textbyte") { 0 }
     else if isname(id,"rt_input_text") or isname(id,"rt_input_int") or isname(id,"rt_input_bool") or
