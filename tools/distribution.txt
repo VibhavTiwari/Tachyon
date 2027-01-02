@@ -95,6 +95,7 @@ compiler/types.ty
 compiler/vector.ty
 compiler/vulcan.ty
 compiler/wasm.ty
+compiler/word_region.ty
 compiler/workers.ty
 compiler/x86.ty
 compiler/x86_image.ty
@@ -477,6 +478,7 @@ tests-native/tune.ty
 tests-native/vulcan.cases
 tests-native/vulcan_p4.cases
 tests-native/wasm.ty
+tests-native/word_region.cases
 tools/application-match.ty
 tools/compare-rust.ty
 tools/derive.ty
