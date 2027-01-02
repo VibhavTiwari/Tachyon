@@ -111,6 +111,59 @@ fn round_relu(acc, divisor) {
 
 fn minimum(x, y) { if x < y { x } else { y } }
 
+// Expand only the current panel, including zero-point correction. The
+// matrix product then reuses each decoded value across several outputs.
+fn panel(p: Packed, start, rows, depth, width) -> Tensor[Int] {
+    let bytes_in = p.data
+    var values = fill(0, [rows * width]).flatten()
+    var dst = 0
+    for i in start until start + rows {
+        let z = p.zeros.at(selected(i, p.zeros.len()))
+        var at = p.offset + i * p.pitch + depth * p.stride
+        for k in 0 until width {
+            values = values.update(dst, unpack(at, p.bits, bytes_in) - z)
+            dst = dst + 1
+            at = at + p.stride
+        }
+    }
+    reshape(values, rows, width)
+}
+
+// Bound scratch space independently of the reduction length. Every term
+// has magnitude <= 255*255. No partial sum, including the final bias, can
+// overflow Int, so blocking does not change an observable arithmetic trap.
+fn blocked(a: Packed, b: Packed, bias: List[Int], tile, divisor) -> Result[List[Int], String] {
+    let block = minimum(tile, 64)
+    let step_k = 512
+    var out = fill(0, [a.rows * b.rows]).flatten()
+    for i in 0 until a.rows step block {
+        let nr = minimum(block, a.rows - i)
+        let first = panel(a, i, nr, 0, minimum(a.cols, step_k))
+        for j in 0 until b.rows step block {
+            let nc = minimum(block, b.rows - j)
+            let right = panel(b, j, nc, 0, minimum(a.cols, step_k))
+            var sums = first.matmul(right.transpose())
+            for k in step_k until a.cols step step_k {
+                let width = minimum(step_k, a.cols - k)
+                let x = panel(a, i, nr, k, width)
+                let y = panel(b, j, nc, k, width)
+                sums = sums.add(x.matmul(y.transpose()))
+            }
+            for r in 0 until nr {
+                for c in 0 until nc {
+                    let value = sums.at(r, c) + bias.at(j + c)
+                    if value < -2147483648 or value > 2147483647 {
+                        return Err("A dot product with bias does not fit in Int32.")
+                    }
+                    let code = if divisor == 0 { value } else { round_relu(value, divisor) }
+                    out = out.update((i + r) * b.rows + j + c, code)
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 // A @ transpose(B). Both operands remain packed between calls. All
 // products are zero-point corrected. Even the worst permitted reduction
 // (MAX_CELLS * 255 * 255) fits in Int. Reject overflow before narrowing.
@@ -121,6 +174,9 @@ pub fn project(a: Packed, b: Packed, bias: List[Int], tile: Int, divisor: Int, m
     if tile < 1 or tile > 256 or divisor < 0 or divisor > 2147483647 or bias.len() != b.rows { return Err("Invalid tile, divisor or bias size.") }
     for value in bias {
         if value < -2147483648 or value > 2147483647 { return Err("A bias must fit in Int32.") }
+    }
+    if tile >= 8 and a.rows >= 8 and b.rows >= 8 and a.cols >= 16 {
+        return blocked(a, b, bias, tile, divisor)
     }
     let left = a.data
     let right = b.data
@@ -254,4 +310,31 @@ test "odd packed tiles, bias, fused ReLU, ties and output budgets" {
     assert round_relu(7, 2) == 4
     assert round_relu(-1, 2) == 0
     assert round_relu(300, 2) == 127
+}
+
+// Tile 1 takes the scalar path. Exercise both layouts with odd nibble
+// offsets and a partial depth panel after the first 512 products.
+fn panel_checks() -> Result[Bool,String] {
+    var x: List[Int] = []
+    var y: List[Int] = []
+    for i in 0 until 9 * 1027 { x = x.push(i % 16 - 8) }
+    for j in 0 until 11 * 513 { y = y.push(j % 197 - 98) }
+    let packed = pack_codes(4, 9, 1027, x, [1.0], [2])?
+    let a = columns(packed, 1, 513, 2)?
+    let b = pack_codes(8, 11, 513, y, [0.5], [-31])?
+    let bias = [-14, 1, 2, 3, 4, 5, 6, 7, 8, 101, -500]
+    for divisor in [0, 64] {
+        let expected = project(a, b, bias, 1, divisor, 99)?
+        let actual = project(a, b, bias, 8, divisor, 99)?
+        for i in 0 until 99 {
+            if actual.at(i) != expected.at(i) { return Ok(false) }
+        }
+    }
+    let p = pack_codes(8, 8, 16, fill(1,[128]).flatten(), [1.0], [0])?
+    let hi = fill(2147483647,[8]).flatten()
+    Ok(bad_project(project(p, p, hi, 16, 64, 64)))
+}
+
+test "blocked projections preserve strided INT4 data and check overflow before ReLU" {
+    assert match panel_checks() { Ok(ok) => ok, Err(_) => false }
 }
