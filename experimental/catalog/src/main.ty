@@ -1,5 +1,7 @@
 module main
 from storage import database
+from storage import mirror
+from replicas import majority_price
 from catalog import load_prices
 from catalog import send_query
 from catalog import answer
@@ -73,6 +75,21 @@ fn command(args: List[String]) -> Result[Int,String] {
         print(state.number)
         return Ok(0)
     }
+    if args.len() == 3 and op == "mirror" {
+        let image = mirror(args.at(1),args.at(2))?
+        print(image.number)
+        return Ok(0)
+    }
+    if args.len() == 6 and op == "quorum" {
+        let dirs = [args.at(1),args.at(2),args.at(3)]
+        let revision = number(args.at(4),true)?
+        let key = number(args.at(5),false)?
+        match majority_price(dirs,revision,key,5000)? {
+            Missing => print("missing")
+            Found(cents) => print(cents)
+        }
+        return Ok(0)
+    }
     if args.len() == 3 and op == "get" {
         let key = number(args.at(2),false)?
         let state = database(args.at(1),OpenCatalog)?
@@ -93,12 +110,12 @@ fn command(args: List[String]) -> Result[Int,String] {
         print(saved.number)
         return Ok(0)
     }
-    Err("Use init DIR, version DIR, get DIR ITEM, put DIR REV ITEM CENTS or drop DIR REV ITEM.")
+    Err("Use init DIR, version DIR, get DIR ITEM, put DIR REV ITEM CENTS drop DIR REV ITEM, mirror SOURCE DEST or quorum A B C REV ITEM.")
 }
 
 fn run() -> Result[Int,String] {
     var args: List[String] = []
-    for i in 0 to 5 {
+    for i in 0 to 6 {
         match arg(i) {
             Ok(value) => { args = args.push(value) }
             Err(reason) => {
