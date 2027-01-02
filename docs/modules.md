@@ -42,6 +42,28 @@ The answer is 51. `import items` lets you use `items.Item`, `items.Choice`, `ite
 
 Run the example with `./bin/tachyon run PATH_TO_PROJECT --production`. No module lookup runs in the finished program.
 
+## Publish a library of data types
+
+A package can define just the data shared by its clients. Put this example in `schema/src/models.ty`.
+
+```tachyon
+module models
+
+/// A score before the bonus.
+/// example Score(points: 40)
+pub type Score { points: Int }
+
+/// example Rating.Good(3)
+pub enum Rating { Poor, Good(Int) }
+
+/// example BONUS
+pub const BONUS = 2
+```
+
+Run `./bin/tachyon doc schema` to list the exports and type-check the examples as a client. Use `./bin/tachyon publish schema models 1.0.0 registry` with a local registry you control. A client that resolves `models 1.0.0` can write `import models as m` and use `m.Score(points: 40)`.
+
+Start each public declaration on its own line. Keep a function's signature on one line. Each published module needs a public declaration. The index lists exported record, enum, constant and trait names without showing their bodies. Put trait examples on functions that use the trait. Overloads can have separate examples.
+
 ## Use composition and hide data
 
 A record can hold another record. Let a module own its invariants by marking the protected fields `private`.

@@ -426,7 +426,7 @@ fn docs(cli: String, tools: String, project: String, tmp: String, publish: Bool)
         for row in lines(f"{tmp}/doc")? { rows = rows.push(row) }
         if lane_size(entry) > 0 { check([cli,example,"--check"])? }
     }
-    if rows.len() == 0 { return Err("No public functions. Export one with pub fn.") }
+    if rows.len() == 0 { return Err("No public declarations. Add 'pub' before a function, record, enum, trait or constant.") }
     put(f"{tmp}/docs",rows)
 }
 

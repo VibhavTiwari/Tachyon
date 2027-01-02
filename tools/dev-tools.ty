@@ -313,16 +313,41 @@ fn abi(file: File) -> Result[Int, String] {
     Ok(0)
 }
 
-fn public_name(line: String, first: Int) -> Int {
-    if not starts(line, first, "pub") or not space(textbyte(line, first + 3)) { return -1 }
-    let keyword = skip(line, first + 3)
-    if not starts(line, keyword, "fn") or not space(textbyte(line, keyword + 2)) { return -1 }
-    skip(line, keyword + 2)
+// Only read the declaration header. The compiler checks the declarations,
+// visibility, types and examples in a new client module.
+type Export { category: String, start: Int }
+
+fn public_header(line: String, first: Int) -> Export {
+    let absent = Export(category: "", start: -1)
+    if not starts(line, first, "pub") or not space(textbyte(line, first + 3)) { return absent }
+    var pos = skip(line, first + 3)
+    let modifier = (starts(line,pos,"strict") and space(textbyte(line,pos+6))) or
+        (starts(line,pos,"macro") and space(textbyte(line,pos+5)))
+    if modifier { pos = skip(line,pos + if starts(line,pos,"strict") { 6 } else { 5 }) }
+    for category in ["fn","type","enum","trait","const"] {
+        let end = pos + textlen(category)
+        if starts(line,pos,category) and space(textbyte(line,end)) {
+            if modifier and category != "fn" { return absent }
+            return Export(category: category, start: skip(line,end))
+        }
+    }
+    absent
+}
+
+fn example_for(example: String, name: String, category: String) -> Bool {
+    if not starts(example,0,name) { return false }
+    let end = skip(example,textlen(name))
+    let next = textbyte(example,end)
+    if category == "const" { return end == textlen(example) }
+    if category == "enum" { return next == 46 }
+    if category == "trait" { return false }
+    next == 40 or next == 91
 }
 
 // Compile exported examples as an external caller. Keep private names hidden.
 fn document(file: File, unit: String, required: Bool, path: String) -> Result[Int, String] {
     var imports: List[String] = []
+    var seen: Set[String] = set()
     var calls: List[String] = []
     var comments: List[String] = []
     var examples: List[String] = []
@@ -348,30 +373,38 @@ fn document(file: File, unit: String, required: Bool, path: String) -> Result[In
                     }
                     continue
                 }
-                let pos = public_name(line, first)
+                let header = public_header(line,first)
+                let pos = header.start
+                let category = header.category
                 if pos < 0 {
                     if comments.len() != 0 or examples.len() != 0 {
-                        return Err(f"{unit}.ty:{number}: Place /// examples directly above a pub fn.")
+                        return Err(f"{unit}.ty:{number}: Place /// examples directly above a public declaration.")
                     }
                     continue
                 }
                 var i = pos
                 while letter(textbyte(line, i)) or digit(textbyte(line, i)) { i = i + 1 }
                 let name = text_slice(line, pos, i)
-                if not identifier(name) { return Err(f"{unit}.ty:{number}: Give this function a name.") }
-                while i < end and textbyte(line, i) != 123 { i = i + 1 }
-                if i < end {
+                if not identifier(name) { return Err(f"{unit}.ty:{number}: Give this declaration a name.") }
+                var signature = f"{name} [{category}]"
+                if category == "fn" {
+                    while i < end and textbyte(line, i) != 123 { i = i + 1 }
                     while i > pos and space(textbyte(line, i - 1)) { i = i - 1 }
+                    signature = text_slice(line, pos, i)
+                    if not has(signature, ")") {
+                        return Err(f"{unit}.ty:{number}: Keep the public signature on one line for documentation.")
+                    }
                 }
-                let signature = text_slice(line, pos, i)
-                if not has(signature, ")") {
-                    return Err(f"{unit}.ty:{number}: Keep the public signature on one line for documentation.")
+                // Overloads share one name but keep separate documentation.
+                if not seen.contains(name) {
+                    imports = imports.push(f"from {unit} import {name}\n")
+                    seen = seen.insert(name)
                 }
-                imports = imports.push(f"from {unit} import {name}\n")
                 print(f"{unit}.{signature}  {join_text(comments)}")
                 for example in examples {
-                    if not starts(example, 0, name) or textbyte(example, skip(example, textlen(name))) != 40 {
-                        return Err(f"{unit}.ty:{number}: Start this example with {name}(...).")
+                    if not example_for(example,name,category) {
+                        if category == "trait" { return Err(f"{unit}.ty:{number}: Put the example on a function that uses this trait.") }
+                        return Err(f"{unit}.ty:{number}: Use {name} in this {category} example.")
                     }
                     let id = calls.len() + 1
                     calls = calls.push(f"fn docExample{id}() {{ {example} }}\n")
@@ -382,8 +415,8 @@ fn document(file: File, unit: String, required: Bool, path: String) -> Result[In
             }
         }
     }
-    if comments.len() != 0 or examples.len() != 0 { return Err(f"{unit}.ty:{number}: An example has no public function.") }
-    if imports.len() == 0 and required { return Err(f"{unit}.ty:{number}: A library module needs a public function.") }
+    if comments.len() != 0 or examples.len() != 0 { return Err(f"{unit}.ty:{number}: An example has no public declaration.") }
+    if imports.len() == 0 and required { return Err(f"{unit}.ty:{number}: Export at least one declaration from each library module.") }
     if imports.len() > 0 { calls = calls.push("fn main() { 0 }\n") }
     write_file(path, concat(join_text(imports), join_text(calls)), file)
 }
@@ -696,8 +729,14 @@ test "ABI and generator boundaries" {
 }
 
 test "public signatures and exact compiler probes" {
-    assert public_name("pub fn amount(x)", 0) == 7
-    assert public_name("pub fnx amount(x)", 0) == -1
+    assert public_header("pub fn amount(x)", 0).start == 7
+    assert public_header("pub strict fn amount(x)",0).category == "fn"
+    assert public_header("pub type Item { n: Int }",0).category == "type"
+    assert public_header("pub trait Priced {",0).category == "trait"
+    assert example_for("Tag.Some(3)","Tag","enum")
+    assert not example_for("TagLong.Some(3)","Tag","enum")
+    assert not example_for("OTHER","KEY","const")
+    assert public_header("pub fnx amount(x)", 0).start == -1
     assert probe_point("    poke(108, 0)") == 10
     assert probe_point("    poke(108, 0) // changed") == 0
 }
