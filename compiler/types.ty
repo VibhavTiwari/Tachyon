@@ -350,20 +350,32 @@ fn field_spelling(id) {
     }
 }
 
-fn type_field(t, id, index) {
+// A field carries its defining module only when private. The source
+// position of the use, including inside a specialisation, decides access.
+fn type_field(t, id, index, owner) {
     var p = mem(t + 1)
     while p != 0 {
         if mem(p + 1) == id { namederror(id, "already names a field of this record.") }
         p = mem(p + 5)
     }
     if not accept(58) { fail("Give this field a type, like 'price: Int'.") }
-    ir(0, id, 0, t, index, type_value())
+    ir(0, id, owner, t, index, type_value())
 }
 
 fn datatype() {
     advance()
     let id = name()
     let t = mem(id + 4)
+    var module = 0
+    var hidden = 0
+    if kind(t) == 31 and mem(137) != 0 and mem(137) != 83 {
+        module = module_at(mem(mem(3)-2))
+        if module != mem(132) {
+            let b = module_lookup(module,field_spelling(id))
+            if b == 0 { fail("This type declaration has no project binding.") }
+            if mem(b+3) == 0 { hidden = module }
+        }
+    }
     if mem(t+5) != 0 {
         expect(91)
         while token() != 93 { advance() }
@@ -374,8 +386,14 @@ fn datatype() {
     var count = 0
     var last = 0
     while token() != 125 {
+        var owner = hidden
+        if kind(t) == 31 and word("private") and mem(mem(3)+4) == 270 {
+            if module == 0 { fail("Use a project module to give this field a private boundary.") }
+            owner = module
+            advance()
+        }
         let key = name()
-        let part = if kind(t) == 31 { type_field(t, field_spelling(key), count) } else { type_variant(t, key, count) }
+        let part = if kind(t) == 31 { type_field(t, field_spelling(key), count, owner) } else { type_variant(t, key, count) }
         if last == 0 { poke(t + 1, part) } else { linknodes(last, part) }
         last = part
         count = count + 1

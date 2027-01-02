@@ -133,6 +133,9 @@ fn literal_field(t, id) {
     var part = mem(t + 1)
     while part != 0 and mem(part + 1) != id { part = mem(part + 5) }
     if part == 0 { namederror(id, "is not a field of this record.") }
+    if mem(part+2) != 0 and module_at(mem(mem(3)-2)) != mem(part+2) {
+        namederror(id,"is private. Use a public function from the module that owns this record.")
+    }
     part
 }
 

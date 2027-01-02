@@ -57,7 +57,7 @@ fn generic_fill(t) -> Int {
         var tail = 0
         while field != 0 {
             let item = generic_substitute(typ(field),mem(t+7))
-            let part = ir(0,mem(field+1),0,t,mem(field+4),item)
+            let part = ir(0,mem(field+1),mem(field+2),t,mem(field+4),item)
             if tail == 0 { poke(t+1,part) } else { linknodes(tail,part) }
             tail = part
             field = mem(field+5)

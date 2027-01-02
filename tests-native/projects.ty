@@ -178,6 +178,39 @@ fn exercise(tool: List[String], mode: String) -> Result[Int, String] {
     write_file("src/common.ty", common())
 }
 
+fn private_fields(tool: List[String]) -> Result[Int,String] {
+    let library = join_text([
+        "module wallet\npub type Balance { private amount: Int, label: String }\n",
+        "pub type Safe[T] { private item: T }\ntype Hidden { value: Int }\n",
+        "pub fn initial() { Balance(amount: 7, label: \"old\") }\n",
+        "pub fn read_amount(x: Balance) { x.amount }\n",
+        "pub fn hide() { Hidden(value: 42) }\n",
+        "pub fn seal[T](x: T) { Safe(item: x) }\n",
+        "pub fn open[T](v: Safe[T]) { v.item }\n"
+    ])
+    let header = "module app\nimport wallet as w\n"
+    let entry = join_text([
+        header,"type Account { balance: w.Balance }\nfn main() {\n",
+        "    let b = w.Balance(..w.initial(), label: \"new\")\n",
+        "    let a = Account(balance: b)\n    print(a.balance.label)\n",
+        "    w.read_amount(w.open(w.seal(a.balance)))\n}\n"
+    ])
+    write_file("src/wallet.ty",library)?
+    for mode in ["--dev","--production"] {
+        write_file("src/app.ty",entry)?
+        check_output(tool,["run",".",mode],f"wallet{mode}",0,"new\n7\n")?
+        let invalid = ["w.initial().amount","w.Balance(amount: 8, label: \"x\").label",
+            "w.Balance(..w.initial(), amount: 8).label","w.seal(6).item","w.hide().value",
+            "w.Safe[Int](item: 2).item","w.Safe(item: 5).item"]
+        for i in 0 until invalid.len() {
+            write_file("src/app.ty",join_text([header,"fn main() { ",invalid.at(i)," }\n"]))?
+            reject(tool,[".",mode,"--incremental","-o","leak"],f"private{mode}-{i}",["is private"])?
+        }
+    }
+    write_file("src/app.ty",app())?
+    command(["/bin/rm","src/wallet.ty"])
+}
+
 fn import_objects(tool: List[String]) -> Result[Int,String] {
     let library = join_text([
         "module items\npub type Item { cents: Int }\npub type Bag[T] { first: T }\n",
@@ -312,6 +345,7 @@ fn run() -> Result[Int, String] {
     reject(tool, ["."], "default-output", ["filename"])?
     for mode in ["--dev", "--production"] { exercise(tool, mode)? }
     import_objects(tool)?
+    private_fields(tool)?
     diagnostics(tool)?
     print("Project and user test checks passed.")
     Ok(0)
