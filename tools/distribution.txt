@@ -71,6 +71,7 @@ docs/accelerators.md
 docs/actors.md
 docs/audit.md
 docs/buffers.md
+docs/catalog.md
 docs/compatibility.md
 docs/compiler.md
 docs/data.md
@@ -161,6 +162,9 @@ experimental/actors/src/supervision.ty
 experimental/actors/src/sync.ty
 experimental/actors/src/tracing.ty
 experimental/buffers.ty
+experimental/catalog/Tachyon.toml
+experimental/catalog/src/catalog.ty
+experimental/catalog/src/main.ty
 experimental/data/Tachyon.toml
 experimental/data/countries.csv
 experimental/data/points.csv
