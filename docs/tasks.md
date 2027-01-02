@@ -137,3 +137,17 @@ print(winner.value)
 This example races two line counts with a 250,000-microsecond deadline. The returned index starts at zero. The saved bytes represent two lines. Use `from scheduler import race_ok` in the [service project](../experimental/services/src/main.ty). Run `./bin/tachyon test experimental/services --production` to check partial launches, timeouts and slot reuse.
 
 Submit 1 to 32 independent jobs, with up to 1,000,000 steps per computation and a deadline of 1 to 60,000,000 microseconds. Frame readers are rejected because cancellation cannot put input back. The scope uses the existing shared result area and worker slots starting at zero. Give it exclusive use of those slots. The deadline limits result acceptance. Waiting for cancelled workers can take longer.
+
+### Bound the number of active candidates
+
+Use `from scheduler import race_pool` to cap concurrent attempts when a race has more candidates than process slots.
+
+```tachyon
+let jobs = [CountLines("first.txt"), CountLines("second.txt"), CountLines("last.txt")]
+let winner = race_pool(jobs, 2, 250000)?
+print(winner.index)
+```
+
+At most two workers run together. A failed attempt frees its slot for the next queued candidate. The winner's index refers to the original list even if the slot was reused. Each completion carries its own candidate ticket. The parent accepts a value only after a matching ticket and a successful exit. All candidates are validated before launch. A successful result cancels every remaining worker and leaves queued jobs unstarted.
+
+Supply 1 to 256 jobs and 1 to 32 workers, with no more workers than jobs. By default `race_ok` still starts one worker per candidate. The deadline includes validation, launches and all attempts. A short deadline can expire before a queued job starts. A job that never finishes can occupy its slot until timeout. Jobs that wait for a fixed interval now yield whole milliseconds to the OS before checking any remaining fraction.
