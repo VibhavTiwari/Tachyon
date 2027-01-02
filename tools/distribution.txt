@@ -450,6 +450,7 @@ tests-native/requests.ty
 tests-native/results.cases
 tests-native/retest.ty
 tests-native/safety.cases
+tests-native/scalar_choice.cases
 tests-native/security.ty
 tests-native/stability.ty
 tests-native/system.cases

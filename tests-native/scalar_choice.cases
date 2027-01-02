@@ -1,0 +1,26 @@
+// case scalar-choice-ordered pass -11\n8\n-11\n8\n
+fn choose(a,b) {
+    print(if a < b { a } else { b })
+    print(if a <= b { b } else { a })
+    print(if b >= a { a } else { b })
+    if b > a { b } else { a }
+}
+fn main() { choose(-11,8) }
+
+// case scalar-choice-limits pass -9223372036854775808\n9223372036854775807\n
+fn compare(a,b) {
+    print(if a > b { b } else { a })
+    if a < b { b } else { a }
+}
+fn main() { compare(9223372036854775807,-9223372036854775808) }
+
+// case scalar-choice-equal pass 7\n
+fn limit(a) { if a >= 7 { 7 } else { a } }
+fn main() { limit(7) }
+
+// case scalar-choice-preserve-arm pass 12\n9\n
+fn side(a,b) {
+    let k = if a < b { print(12); a } else { b }
+    if k < b { k } else { 1/(b-b) }
+}
+fn main() { side(9,10) }

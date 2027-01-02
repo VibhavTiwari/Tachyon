@@ -84,6 +84,16 @@ fn cg_choice(n) -> Bool {
         cg_save(0,mem(b+1))
         cg_immediate(0,0)
         true
+    } else if typ(n) == 1 and ((same_int(a,yes) and same_int(b,no)) or
+        (same_int(a,no) and same_int(b,yes))) {
+        // The comparison already needs both operands. Select one without
+        // branching, but never speculate on the contents of either arm.
+        cg_direct(a,9)
+        cg_direct(b,0)
+        cg_compare(9,0)
+        let invert = if same_int(a,yes) { 0 } else { 1 }
+        cg_pick(bxor(cg_condition(op),invert))
+        true
     } else { typ(n) == 1 and op == 60 and cg_adjust(a,b,yes,no) }
 }
 
