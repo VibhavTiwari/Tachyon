@@ -1032,6 +1032,11 @@ fn tensor_simd_tile(width, loop: String, scalar: String) {
     }
     r_cmp(16,31)
     r_b_cond(1,"err_numeric")
+    tensor_store_tile(width)
+}
+
+fn tensor_store_tile(width) {
+    let lanes = 32 / width
     if machine_x86() { r_bits(1797) }
     else {
         r_bits(1031799232) // str q0,[x14]
@@ -1046,11 +1051,95 @@ fn tensor_simd_tile(width, loop: String, scalar: String) {
     r_b(".matmul.advance")
 }
 
-// Runtime groups 64 and 65 select only the data types actually requested.
+// For dense Int products, prove the signed-16 input bound before narrowing.
+// The unsigned test of (value + 32768) rejects both out-of-range ends,
+// including a machine wrap. Neither source is changed by the scan.
+fn tensor_scan16(src, loop: String) {
+    r_ldr(10,src,8)
+    r_ldr(11,src,0)
+    r_label(loop)
+    r_ldr(16,10,0)
+    r_add(16,16,0)
+    r_cmp(16,1)
+    r_b_cond(2,".matrix.strides")
+    r_add_imm(10,10,8)
+    r_sub_imm(11,11,1)
+    r_cmp(11,31)
+    r_b_cond(1,loop)
+}
+
+fn tensor_prove16() {
+    r_mov_imm(16,4)
+    r_cmp(9,16)
+    r_b_cond(3,".matrix.strides")
+    r_ldr(17,5,48)
+    r_cmp(17,16)
+    r_b_cond(3,".matrix.strides")
+    r_cmp(7,31)
+    r_b_cond(0,".matrix.strides")
+    r_mov_imm(16,2147483647)
+    r_cmp(7,16)
+    r_b_cond(8,".matrix.strides")
+    r_ldr(17,5,32)
+    r_cmp(17,31)
+    r_b_cond(1,".matrix.strides")
+    r_ldr(17,6,32)
+    r_cmp(17,31)
+    r_b_cond(1,".matrix.strides")
+    r_mov_imm(0,32768)
+    r_mov_imm(1,65536)
+    tensor_scan16(5,".matrix.scan.a")
+    tensor_scan16(6,".matrix.scan.b")
+    r_mov_imm(2,12) // private selector for this call only
+}
+
+// K <= 2^31-1 and |a*b| <= 2^30, hence every partial sum fits Int.
+// SSE2 represents each product as a nonnegative biased word and removes
+// the total bias at initialisation. NEON has a signed widening multiply.
+fn tensor_tile16() {
+    r_mov_imm(16,4)
+    r_cmp(8,16)
+    r_b_cond(3,".matmul.int")
+    if machine_x86() {
+        r_mov_imm(16,-2147483648)
+        r_mul(16,16,11)
+        r_bits(1798)
+    } else {
+        r_bits(1847598080) // eor v0.16b,v0.16b,v0.16b
+        r_bits(1847663649) // eor v1.16b,v1.16b,v1.16b
+    }
+    r_mov(17,4)
+    r_label(".matrix.int16")
+    if machine_x86() { r_bits(1799) }
+    else {
+        r_bits(1296091458) // ld1r {v2.4s},[x10]
+        r_bits(1035993379) // ldr q3,[x9]
+        r_bits(1035994404) // ldr q4,[x9,16]
+        r_bits(245442659)  // xtn v3.2s,v3.2d
+        r_bits(245442692)  // xtn v4.2s,v4.2d
+        r_bits(245530720)  // smlal v0.2d,v3.2s,v2.2s
+        r_bits(245530753)  // smlal v1.2d,v4.2s,v2.2s
+    }
+    r_add_imm(10,10,8)
+    r_add(9,9,17)
+    r_sub_imm(11,11,1)
+    r_cmp(11,31)
+    r_b_cond(1,".matrix.int16")
+    tensor_store_tile(8)
+}
+
+// Runtime groups 64 to 66 select only the data types actually requested.
 // Development, RISC-V, short rows, mapped and non-unit B column strides
 // keep the scalar path. Each output retains the scalar dot-product order.
 fn tensor_simd(groups) {
     if mem(11) == 112 and (machine_x86() or machine_arm()) {
+        if band(groups,274877906944) != 0 {
+            r_mov_imm(17,12)
+            r_cmp(2,17)
+            r_b_cond(1,".matrix.next16")
+            tensor_tile16()
+            r_label(".matrix.next16")
+        }
         if band(groups,68719476736) != 0 {
             r_mov_imm(17,7)
             r_cmp(2,17)
@@ -1070,6 +1159,7 @@ fn tensor_simd(groups) {
 }
 
 fn tensor_products(groups) {
+    let tile16 = mem(11) == 112 and (machine_x86() or machine_arm()) and band(groups,274877906944) != 0
     r_label("rt_matmul")
     r_mov(15, 30)
     r_ldr(16, 0, 16)
@@ -1117,7 +1207,7 @@ fn tensor_products(groups) {
     r_b_cond(1,".matrix.strides")
     r_mov_imm(16,1)
     r_cmp(7,16)
-    r_b_cond(1,".matrix.strides")
+    r_b_cond(1,if tile16 { ".matrix.try16" } else { ".matrix.strides" })
     r_ldr(16,5,32)
     r_cmp(16,31)
     r_b_cond(1,".matrix.strides")
@@ -1150,6 +1240,11 @@ fn tensor_products(groups) {
     r_cmp(3, 31)
     r_b_cond(1, ".matmul.outer_row")
     r_b(".matmul.done")
+
+    if tile16 {
+        r_label(".matrix.try16")
+        tensor_prove16()
+    }
 
     // A row, A column, B row and B column strides are independent.
     // Reuse allocator scratch slots only after the last allocation. The
@@ -1233,11 +1328,16 @@ fn tensor_products(groups) {
     r_label(".matmul.int")
     r_ldr(0, 10, 0)
     r_ldr(1, 9, 0)
-    r_smulh(16, 0, 1)
-    r_mul(0, 0, 1)
-    r_asr(17, 0, 63)
-    r_cmp(16, 17)
-    r_b_cond(1, "err_overflow")
+    if tile16 and machine_x86() {
+        r_mul(0, 0, 1)
+        r_b_cond(6, "err_overflow") // signed IMUL sets OF
+    } else {
+        r_smulh(16, 0, 1)
+        r_mul(0, 0, 1)
+        r_asr(17, 0, 63)
+        r_cmp(16, 17)
+        r_b_cond(1, "err_overflow")
+    }
     r_adds(12, 12, 0)
     r_b_cond(6, "err_overflow")
     r_add(10,10,19)
