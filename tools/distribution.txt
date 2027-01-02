@@ -281,6 +281,9 @@ experimental/proofs/zero-left.proof
 experimental/queries/Tachyon.toml
 experimental/queries/src/main.ty
 experimental/queries/src/store.ty
+experimental/quorum/Tachyon.toml
+experimental/quorum/src/main.ty
+experimental/quorum/src/storage.ty
 experimental/services/Tachyon.toml
 experimental/services/src/capture.ty
 experimental/services/src/main.ty

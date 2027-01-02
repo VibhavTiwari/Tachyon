@@ -1,0 +1,49 @@
+module main
+from storage import apply
+from storage import parse_frame
+from storage import encode
+from storage import number
+
+// 1 prepare, 2 accept, 3 promise, 4 accepted, 5 refusal.
+// 6 and 7 are local snapshots and never valid on the wire.
+type Frame { op: Int, cluster: Int, node: Int, ballot: Int, prior: Int, value: Int }
+enum Action { Initialize(Frame), Vote(Frame), Reserve(Int) }
+
+fn command(args: List[String]) -> Result[Int,String] {
+    if args.len() == 5 and args.first() == "init" {
+        let role = args.at(2)
+        if role != "voter" and role != "proposer" { return Err("Choose voter or proposer.") }
+        let op = if role == "voter" { 6 } else { 7 }
+        let cluster = number(args.at(3))?
+        let id = number(args.at(4))?
+        apply(args.at(1),Initialize(Frame(op:op,cluster:cluster,node:id,ballot:0,prior:0,value:0)))?
+        return Ok(0)
+    }
+    if args.len() == 3 and args.first() == "acceptor" {
+        let request = parse_frame(args.last())?
+        print(encode(apply(args.at(1),Vote(request))?))
+        return Ok(0)
+    }
+    Err("Use init DIR ROLE CLUSTER ID or acceptor DIR FRAME.")
+}
+
+fn run() -> Result[Int,String] {
+    var args: List[String] = []
+    for i in 0 to 7 {
+        match arg(i) {
+            Ok(value) => { args = args.push(value) }
+            Err(reason) => {
+                if reason != "argument" { return Err(reason) }
+                break
+            }
+        }
+    }
+    command(args)
+}
+
+fn main() {
+    match run() {
+        Ok(code) => quit(code)
+        Err(message) => { print(message); quit(1) }
+    }
+}
