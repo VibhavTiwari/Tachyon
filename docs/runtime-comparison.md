@@ -51,7 +51,7 @@ These numbers describe six integer programs. They cannot rank whole languages, c
 ./bin/tachyon run tools/runtime-match.ty --production -- --matrix "$PWD/build/matrix" Rust /absolute/path/to/rust
 ```
 
-Put an executable named `product` in each peer directory. The [program](../benchmarks/matrix/product.ty) reads a square side length and seed. It allocates two matrices, fills them from the input, multiplies them and checksums every output element. The control for size 17 and seed 65 is 678606. For each size the runner measures 11 rounds after two warmups, with seeds 65 to 77 inclusive. The CSV's iterations column gives the side length. A separate calculation splits the weight of each cell into row and column terms. It checks the result without forming the output matrix.
+Put an executable named `product` in each peer directory. The [program](../benchmarks/matrix/product.ty) reads a square side length and seed. It allocates two matrices, fills them from the input, multiplies them and checksums every output element. The control for size 17 and seed 65 is 678606. With peer clients the runner tests side lengths 128, 193, 256 and 512. For each size it measures 11 rounds after two warmups, with seeds 65 to 77 inclusive. The CSV's iterations column gives the side length. A separate calculation splits the weight of each cell into row and column terms. It checks the result without forming the output matrix.
 
 One Linux run used the same host, compiler versions and optimisation levels as the integer comparison. It shuffled the order on each round instead of rotating, with all programs pinned to one logical CPU. The table shows median CPU milliseconds including process launch, input, allocation, calculation, checksum and output. The C, C++ and Rust programs used single-threaded row updates with the shared dimension in the middle loop. No program used an external matrix library.
 
@@ -90,7 +90,7 @@ Vulcan recognises certain recurrences and skips iterations when the bounds allow
 
 ### Integer products and specialised controls
 
-We added size 512 and two specialised implementations. The ordinary checked and bounded programs use the earlier flags and loop order from the matrix section. The specialised clients use narrow inputs, packed data and AVX2 instructions. All ten executables include preparation and checksum work. We checked all 520 answers against the independent formula. Each size includes two warmups per executable and eleven measured rounds in shuffled order.
+We added size 512 and two specialised implementations. Both used GCC or G++ 14.2 with `-O3 -march=native -funroll-loops`. The standard runner rotates clients. This experiment shuffled them within each round. The ordinary checked and bounded programs use the earlier flags and loop order from the matrix section. The specialised clients use narrow inputs, packed data and AVX2 instructions. All ten executables include preparation and checksum work. We checked all 520 answers against the independent formula. Each size includes two warmups per executable and eleven measured rounds in shuffled order.
 
 | Side | Earlier | Tachyon | C checked | C++ checked | Rust checked | C bounded | C++ bounded | Rust bounded | C specialised | C++ specialised |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

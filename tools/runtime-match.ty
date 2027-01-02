@@ -104,7 +104,7 @@ fn run() -> Result[Int,String] {
             compare(dir,"product",17,"678606",labels,roots)?
             print("Checked matrix control passed.")
         } else {
-            for size in [128,193,256] { compare(dir,"product",size,"678606",labels,roots)? }
+            for size in [128,193,256,512] { compare(dir,"product",size,"678606",labels,roots)? }
         }
         return Ok(0)
     }
