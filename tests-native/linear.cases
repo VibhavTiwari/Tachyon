@@ -1,0 +1,65 @@
+// case linear-on-both-arms pass 4\n7\n
+fn finish(ticket) { ticket + 1 }
+fn send(enabled: Bool) {
+    linear ticket = 3
+    if enabled { return finish(ticket) }
+    finish(ticket) + 3
+}
+fn main() { print(send(true)); send(false) }
+
+// case linear-list-loop pass 6\n
+fn finish(xs: List[Int]) { xs.sum() }
+fn main() {
+    var total = 0
+    for i in 1 to 3 {
+        linear xs: List[Int] = [i]
+        total = total + xs.finish()
+    }
+    total
+}
+
+// case linear-drop reject
+fn main() { linear a = 3; 2 }
+
+// case linear-double reject
+fn end(x) { x }
+fn main() { linear a = 3; end(a) + end(a) }
+
+// case linear-interrupted reject
+fn end(x) { x }
+fn main() { linear a = 3; if input[Bool]() { return 1 }; end(a) }
+
+// case linear-branch-miss reject
+fn end(x) { x }
+fn main() { linear a = 3; if input[Bool]() { end(a) } else { 9 } }
+
+// case linear-short-circuit reject
+fn yes(x) { x > 0 }
+fn main() { linear a = 3; false and yes(a) }
+
+// case linear-alias reject
+fn main() { linear a = [1]; let b = move(a); b.sum() }
+
+// case linear-loop-escape reject
+fn end(x) { x }
+fn main() { linear a = 3; for i in 1 to 4 { print(end(a)) }; 0 }
+
+// case linear-pending-propagation reject
+fn use_both(a,b) { a+b }
+fn result() -> Result[Int,String] { Err("no") }
+fn check() -> Result[Int,String] {
+    linear a = 3
+    Ok(use_both(a,result()?))
+}
+fn main() { 0 }
+
+// case linear-capture reject
+fn end(x) { x }
+fn main() { linear a = 3; let f = fn() { end(a) }; f() }
+
+// case linear-break reject
+fn main() { for i in 1 to 2 { linear a = 3; break }; 1 }
+
+// case linear-same-call-twice reject
+fn receive(x,y) { x+y }
+fn main() { linear a = 2; receive(a,a) }
