@@ -17,13 +17,19 @@ fn range_endpoint() {
 fn range_bounds() {
     advance()
     expect(91)
-    let limits = alloc(2)
-    poke(limits,range_endpoint())
-    if not word("to") { fail("Include both ends with 'to', like Int[1 to 12].") }
-    advance()
-    poke(limits+1,range_endpoint())
-    expect(93)
-    if mem(limits) > mem(limits+1) { fail("Put the smaller number first in an Int range.") }
+    let limits = alloc(3)
+    if word("where") {
+        advance()
+        poke(limits+2,name())
+        expect(93)
+    } else {
+        poke(limits,range_endpoint())
+        if not word("to") { fail("Use 'to' for an interval or 'where' for a checked predicate.") }
+        advance()
+        poke(limits+1,range_endpoint())
+        expect(93)
+        if mem(limits) > mem(limits+1) { fail("Put the smaller number first in an Int range.") }
+    }
     limits
 }
 
@@ -50,8 +56,30 @@ fn range_inputs(f) {
     inputs
 }
 
-fn range_check(limits, n) {
+// A refinement may call only a statically bounded, service-free predicate.
+// Save the input once before checking it, including on reassignment.
+fn check_predicate(id,n) -> Int {
+    let f = mem(id+3)
+    if f == 0 or mem(f+3) != 1 or paramtype(f,0) != 1 or mem(f+49) != 2 or
+        mem(f+43) != 0 or mem(f+44) != 0 or mem(f+48) != 0 or mem(f+50) != 0 or
+        mem(f+51) != 0 or range_inputs(f) != 0 {
+        namederror(id,"needs one plain Int input and an explicit Bool result.")
+    }
+    let rule = mem(f+52)
+    if rule == 0 or mem(rule+1) != 2 or mem(rule+3) != 0 or mem(rule+4) != 0 {
+        namederror(id,"needs a work limit. Give the predicate a budget with no allocations or copies.")
+    }
+    let slot = freshslot()
+    let condition = checked_call(f,local(slot,1))
+    let args = linknodes(local(slot,1),condition)
+    require_runtime(72)
+    let check = native("rt_predicate",args,1,0)
+    ir(4,linknodes(store(slot,n),check),0,0,0,1)
+}
+
+fn range_check(limits, n) -> Int {
     if limits == 0 { n }
+    else if mem(limits+2) != 0 { check_predicate(mem(limits+2),n) }
     else if mem(n) == 1 or (mem(n) == 10 and mem(mem(n+1)) == 1 and mem(mem(n+1)+1) != -9223372036854775808) {
         let x = if mem(n) == 1 { mem(n+1) } else { 0-mem(mem(n+1)+1) }
         if x < mem(limits) or x > mem(limits+1) { fail("This number is outside the declared Int range. Both endpoints are allowed.") }
@@ -62,12 +90,12 @@ fn range_check(limits, n) {
     }
 }
 
-fn range_literals(f,head) {
+fn range_literals(f,head) -> Int {
     let inputs = range_inputs(f)
     if inputs != 0 {
         var n = head
         for i in 0 until mem(f+3) {
-            if mem(inputs+i) != 0 and (mem(n) == 1 or (mem(n) == 10 and mem(mem(n+1)) == 1 and mem(mem(n+1)+1) != -9223372036854775808)) {
+            if mem(inputs+i) != 0 and mem(mem(inputs+i)+2) == 0 and (mem(n) == 1 or (mem(n) == 10 and mem(mem(n+1)) == 1 and mem(mem(n+1)+1) != -9223372036854775808)) {
                 range_check(mem(inputs+i),n)
             }
             n = mem(n+5)
@@ -78,7 +106,7 @@ fn range_literals(f,head) {
 
 // Do not rely on a particular call site. The check in the callee also
 // runs on tail calls and callbacks. Each input expression runs once.
-fn range_guards(f,body) {
+fn range_guards(f,body) -> Int {
     let inputs = range_inputs(f)
     if inputs != 0 {
         for i in mem(f+3)-1 to 0 step -1 {
@@ -89,6 +117,14 @@ fn range_guards(f,body) {
         }
     }
     0
+}
+
+fn runtime_predicate() {
+    r_label("rt_predicate")
+    r_cmp(1,31)
+    r_b_cond(0,".predicate.err")
+    r_ret()
+    input_error(".predicate.err",".predicate.text","This value failed its declared condition. Check the function after 'where'.\n")
 }
 
 fn runtime_refine() {

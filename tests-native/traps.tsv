@@ -15,3 +15,4 @@ input_boolean	Enter true or false.
 input_utf8	This line is not valid UTF-8 text.
 separator	The separator is empty. Give split a character or a word.
 refinement	This number is outside the declared Int range. Both endpoints are allowed.
+predicate	This value failed its declared condition. Check the function after 'where'.

@@ -2561,6 +2561,7 @@ fn runtime() {
     if mem(151) == 1 { index_storage() }
     if band(groups,16384) != 0 { string_runtime() }
     if band(groups,8796093022208) != 0 { runtime_refine() }
+    if band(groups,17592186044416) != 0 { runtime_predicate() }
     if band(groups,1099511627776) != 0 {
         if mem(156) != 0 { fail("Keep Metal in a separate process from local worker operations.") }
         runtime_metal()
