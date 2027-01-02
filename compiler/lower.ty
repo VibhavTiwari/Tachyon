@@ -773,6 +773,8 @@ fn cg_block(n, free, tail) {
             } else if mem(child) == 12 {
                 cg_call(child,free,tail,-1,marker,0)
             } else { cg_expr(child, free, tail) }
+        } else if mem(child) == 3 and mem(105) != 0 and cg_wide_ops() and frame_update(child,free) {
+            0
         } else if mem(child) != 3 or mem(child+4) < 2 or not cg_transfer_decl(child,marker) {
             cg_discard(child, free)
         }
