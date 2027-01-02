@@ -66,7 +66,57 @@ fn docs(ty: String, file: String, clean: String) {
     reject([ty, "doc", "lib"], "bad-example")
     save(file, clean.split("pub fn double").join("fn double"))
     reject([ty, "doc", "lib"], "missing-public")
+    save(file,join_text([
+        "module prices\n/// example quote(3)\npub fn quote(x: Int) -> Int { x }\n",
+        "/// example quote(false)\npub fn quote(x: Bool) -> Int { if x { 1 } else { 0 } }\n",
+        "/// example zero()\npub strict fn zero() -> Int { 0 }\n"
+    ]))
+    command([ty,"doc","lib"],"-","overloads","")
+    for api in ["prices.quote(x: Int)","prices.quote(x: Bool)","prices.zero()"] {
+        find_text("overloads",api)
+    }
     save(file, clean)
+}
+
+fn data_library(ty: String) {
+    ensure(make_directory("schema") and make_directory("schema/src"), "Cannot stage a data library.")
+    let source = "schema/src/models.ty"
+    let library = join_text([
+        "module models\n/// The number of points.\n/// example Score(points: 2)\n",
+        "pub type Score { points: Int }\npub type Handle { private internal_id: Int }\n",
+        "/// example Rating.Good(3)\npub enum Rating { Poor, Good(Int) }\n",
+        "/// example BONUS\npub const BONUS = 2\n",
+        "pub trait Worth { fn points(self) -> Int }\n"
+    ])
+    let publish = [ty,"publish","schema","models","1.0.0","registry"]
+    save(source,library.split("Score(points: 2)").join("Score(points: false)"))
+    reject(publish,"wrong-field-type")
+    save(source,library.split("pub type Handle").join("/// example Handle(internal_id: 0)\npub type Handle"))
+    reject(publish,"private-field")
+    save(source,library.split("Rating.Good").join("Rating.Unknown"))
+    reject(publish,"missing-case")
+    save(source,library)
+    command([ty,"doc","schema"],"-","exports","")
+    for label in ["models.Score [type]","models.Rating [enum]","models.Worth [trait]","models.BONUS [const]"] {
+        find_text("exports",label)
+    }
+    ensure(not has("exports","internal_id"), "Documentation exposed a private field.")
+    command(publish,"-","schema-digest","")
+    ensure(make_directory("consumer") and make_directory("consumer/src"), "Cannot stage a client.")
+    save("consumer/Tachyon.toml","entry = \"app\"\n")
+    save("consumer/dependencies.txt","models 1.0.0\n")
+    save("consumer/src/app.ty",join_text([
+        "module app\nimport models as m\nfrom models import Score as Value\n",
+        "type Book { value: Value }\nfn points(x: Book) -> Int { x.value.points }\n",
+        "fn rate[T: m.Worth](x:T) { m.Good(x.points() + m.BONUS) }\n",
+        "fn main() { match rate(Book(value: Value(points: 40))) { m.Poor => 0, m.Good(n) => n } }\n"
+    ]))
+    invoke([ty,"resolve","consumer","registry"])
+    for mode in ["--dev","--production"] {
+        let result = f"consumer{mode}.out"
+        command([ty,"run","consumer",mode],"-",result,"")
+        exact(result,"42\n")
+    }
 }
 
 fn registry(ty: String, app: String, clean: String) {
@@ -229,6 +279,7 @@ pub fn developer(root: String, dir: String) {
     let clean = "module prices\n/// Double one ticket price.\n/// example double(2)\npub fn double(x) { x * 2 }\nfn secret(x) { x + 1 }\n"
     formatting(ty, root, app)
     registry(ty, app, clean)
+    data_library(ty)
     observer(ty)
     adapters(ty)
     editor(ty, root, dir, clean)

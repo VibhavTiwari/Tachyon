@@ -55,6 +55,8 @@ The [manifest](../examples/report/Tachyon.toml) contains `entry = "main"`. This 
 
 A project has one flat `src` directory. Use regular files whose names contain letters, digits and underscores and start with a letter or underscore. The loader copies the files into separate frames before compilation. The compiler starts at the entry file and visits each imported module once. It checks every function in those modules. Files outside the import graph do not contribute code or tests.
 
+See [module imports](modules.md) to use a namespace, import a record by another name, share traits or publish a library of data types.
+
 ## Try a bad row
 
 Add a malformed order to the copy. Keep the previous output for comparison.
