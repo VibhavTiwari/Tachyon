@@ -43,3 +43,22 @@ Median milliseconds of process CPU per invocation, including startup and input/o
 - The coupled and walk loops benefit from keeping several values in registers. The while loop improved but still trailed the checked Rust and C implementations. See [Vulcan](vulcan.md#several-live-values-in-one-loop) for the limits of this pass.
 
 These numbers describe six integer programs. They cannot rank whole languages, compare compile times or predict application throughput, tail latency, matrix performance or energy use. Repeat the comparison on the intended hardware and measure a representative application separately.
+
+## Test allocation and integer matrix multiplication
+
+```text
+./bin/tachyon run tools/runtime-match.ty --production -- --matrix "$PWD/build/matrix-control"
+./bin/tachyon run tools/runtime-match.ty --production -- --matrix "$PWD/build/matrix" Rust /absolute/path/to/rust
+```
+
+Put an executable named `product` in each peer directory. The [program](../benchmarks/matrix/product.ty) reads a square side length and seed. It allocates two matrices, fills them from the input, multiplies them and checksums every output element. The control for size 17 and seed 65 is 678606. For each size the runner measures 11 rounds after two warmups, with seeds 65 to 77 inclusive. The CSV's iterations column gives the side length. A separate calculation splits the weight of each cell into row and column terms. It checks the result without forming the output matrix.
+
+One Linux run used the same host, compiler versions and optimisation levels as the integer comparison. It shuffled the order on each round instead of rotating, with all programs pinned to one logical CPU. The table shows median CPU milliseconds including process launch, input, allocation, calculation, checksum and output. The C, C++ and Rust programs used single-threaded row updates with the shared dimension in the middle loop. No program used an external matrix library.
+
+| Side | Earlier | Tachyon | C checked | C++ checked | Rust checked | C bounded | C++ bounded | Rust bounded |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 3.290 | 3.196 | 4.776 | 4.782 | 5.209 | 2.908 | 2.781 | 3.249 |
+| 193 | 8.129 | 8.150 | 12.727 | 12.441 | 12.857 | 6.505 | 6.454 | 6.803 |
+| 256 | 18.846 | 18.238 | 30.658 | 32.540 | 27.962 | 16.211 | 15.091 | 14.218 |
+
+The checked peers check each multiply and add in the product and checksum for overflow. The bounded versions omit those checks. Their inputs guarantee safety here. The side is at most 512, the absolute values of the inputs are at most 8 and 9, and the weighted sum stays below 1.27 quadrillion in magnitude. Tachyon's production kernel checks bounds before selecting a fast path. Compare both sets of columns. The matrix timings changed little between the two Tachyon versions. These tests say nothing about floating-point kernels or GPU workloads.

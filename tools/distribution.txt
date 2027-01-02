@@ -5,6 +5,7 @@ benchmarks/integer/modular.ty
 benchmarks/integer/quadratic.ty
 benchmarks/integer/walk.ty
 benchmarks/integer/while.ty
+benchmarks/matrix/product.ty
 bootstrap/README.md
 bootstrap/compat.ty
 bootstrap/driver.ty
