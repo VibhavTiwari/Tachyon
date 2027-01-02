@@ -8,6 +8,16 @@ from preview import serve
 from raster import hit
 from raster import paint
 from raster import snapshot
+from estimate import planner
+
+type Limits { low: Int, high: Int }
+enum Rule { ShortText(Int), Integer(Limits) }
+type Control { key: String, label: String, rule: Rule }
+type Form { version: Int, fields: List[Control] }
+enum Issue { Missing, TooLong, BadNumber, Outside }
+enum Value { Letters(List[Int]), Whole(Int), Problem(Issue) }
+type Field { control: Control, raw: List[Int], value: Value }
+type Submission { fields: List[Field], errors: Int, sent: Bool }
 
 type Item { title: String, category: String, minutes: Int }
 type Board { title: String, eyebrow: String, items: List[Item] }
@@ -35,6 +45,7 @@ fn shoot() -> Board {
 }
 
 fn draw(query: String) -> Result[String,String] {
+    if query.split("=").first() == "form" { return planner(query) }
     let model = shoot()
     let state = request(model,query)?
     Ok(page(screen(model,state)?))
