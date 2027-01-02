@@ -97,6 +97,7 @@ compiler/wasm.ty
 compiler/workers.ty
 compiler/x86.ty
 compiler/x86_image.ty
+compiler/x86_packed.ty
 compiler/x86_vnni.ty
 compiler/x86_windows.ty
 docs/accelerators.md

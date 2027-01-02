@@ -397,6 +397,8 @@ fn x86_instruction(i,w) {
         x86_panel(w)
     } else if w >= 1825 and w <= 1829 {
         x86_panel_wide(w)
+    } else if w >= 1830 and w <= 1850 {
+        x86_packed(w)
     } else if w == 1823 {
         x86_spill(139,0,9)
         x86_4(102,15,110,248) // movd xmm7,eax
