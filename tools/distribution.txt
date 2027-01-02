@@ -169,6 +169,7 @@ experimental/buffers.ty
 experimental/catalog/Tachyon.toml
 experimental/catalog/src/catalog.ty
 experimental/catalog/src/main.ty
+experimental/catalog/src/storage.ty
 experimental/data/Tachyon.toml
 experimental/data/countries.csv
 experimental/data/points.csv

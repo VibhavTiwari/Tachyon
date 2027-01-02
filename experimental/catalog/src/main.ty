@@ -1,4 +1,5 @@
 module main
+from storage import database
 from catalog import load_prices
 from catalog import send_query
 from catalog import answer
@@ -6,6 +7,10 @@ from catalog import read_reply
 
 type Price { item: Int, cents: Int }
 type Catalog { prices: Map[Int,Int] }
+type Revision { number: Int, data: Catalog }
+enum Change { SetPrice(Price), DropItem(Int) }
+type Batch { expected: Int, changes: List[Change] }
+enum Operation { CreateCatalog, OpenCatalog, UpdateCatalog(Batch) }
 enum Quote { Missing, Found(Int) }
 
 // The example drives both ends of a real loopback connection in order.
@@ -47,7 +52,7 @@ fn example() -> Result[Int,String] {
 }
 
 fn main() {
-    workspace(2)
+    if workspace_size() == 0 { workspace(4099) }
     match example() {
         Ok(code) => quit(code)
         Err(message) => { print(message); quit(1) }
@@ -116,7 +121,7 @@ fn rejected(data: List[Int], request: Bool, finish: Bool) -> Bool {
 }
 
 test "loopback prices, absent keys, slot reuse, malformed frames and timeout" {
-    workspace(2)
+    if workspace_size() == 0 { workspace(4099) }
     assert match exercise() { Ok(_) => true, Err(_) => false }
     assert rejected([255],true,true)
     assert rejected([5,1,0],true,true)

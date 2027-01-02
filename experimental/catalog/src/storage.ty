@@ -1,0 +1,200 @@
+module storage
+
+// TYC1 stores generation, count, ordered key/value pairs and a trailing
+// CRC-32. All fields use unsigned big-endian 32-bit words.
+fn store_word(at: Int, n: Int) {
+    for i in 0 until 4 { setbyte(at+i,band(shr(n,8*(3-i)),255)) }
+    0
+}
+
+fn load_word(at: Int) -> Int {
+    var n = 0
+    for i in 0 until 4 { n = n*256+octet(at+i) }
+    n
+}
+
+fn crc(count: Int) -> Int {
+    // Four steps of the reflected IEEE polynomial per table lookup.
+    let table = [0,498536548,997073096,651767980,1994146192,1802195444,1303535960,1342533948,
+        3988292384,4027552580,3604390888,3412177804,2607071920,2262029012,2685067896,3183342108]
+    var value = 4294967295
+    for i in 0 until count {
+        value = bxor(value,octet(i))
+        value = bxor(shr(value,4),table.at(band(value,15)))
+        value = bxor(shr(value,4),table.at(band(value,15)))
+    }
+    bxor(value,4294967295)
+}
+
+fn decode(bytes: Int) -> Result[Revision,String] {
+    if bytes < 16 or bytes > 32784 or load_word(0) != 1415136049 { return Err("Invalid catalog header.") }
+    let count = load_word(8)
+    if count > 4096 or bytes != 16+count*8 { return Err("Invalid catalog length.") }
+    if load_word(bytes-4) != crc(bytes-4) { return Err("Catalog checksum mismatch.") }
+    var index: Map[Int,Int] = {}
+    for i in 0 until count {
+        let key = load_word(12+8*i)
+        if key == 0 or index.contains(key) { return Err("Missing or repeated catalog key.") }
+        index = index.put(key,load_word(16+8*i))
+    }
+    Ok(Revision(number:load_word(4),data:Catalog(prices:index)))
+}
+
+fn read_latest(dir: String) -> Result[Revision,String] {
+    let path = f"{dir}/prices"
+    let bytes = lane_size(path)
+    if bytes < 16 or bytes > 32784 { return Err("Missing, unsafe or invalid catalog.") }
+    let file = open_file(path)?
+    var at = 0
+    while at < bytes {
+        let n = read_block(file,at,bytes-at)
+        if n <= 0 { return Err("Incomplete catalog.") }
+        at = at+n
+    }
+    if read_block(file,at,1) != 0 { return Err("Trailing catalog data.") }
+    decode(bytes)
+}
+
+fn encode(next: Revision) -> Int {
+    store_word(0,1415136049)
+    store_word(4,next.number)
+    store_word(8,next.data.prices.len())
+    var at = 12
+    for key in next.data.prices {
+        store_word(at,key)
+        store_word(at+4,next.data.prices.at(key))
+        at = at+8
+    }
+    store_word(at,crc(at))
+    at+4
+}
+
+fn edited(old: Revision, changes: List[Change]) -> Result[Revision,String] {
+    if changes.len() < 1 or changes.len() > 4096 { return Err("Submit 1 to 4096 changes.") }
+    if old.number == 4294967295 { return Err("Catalog revisions exhausted.") }
+    var index = old.data.prices
+    for change in changes {
+        match change {
+            SetPrice(p) => {
+                if p.item < 1 or p.item > 4294967295 or p.cents < 0 or p.cents > 4294967295 {
+                    return Err("Invalid item or price.")
+                }
+                if index.len() >= 4096 and not index.contains(p.item) { return Err("Catalog full.") }
+                index = index.put(p.item,p.cents)
+            }
+            DropItem(key) => {
+                if not index.contains(key) { return Err("Cannot remove a missing item.") }
+                index = index.delete(key)
+            }
+        }
+    }
+    Ok(Revision(number:old.number+1,data:Catalog(prices:index)))
+}
+
+// Advisory lock on a stable inode. The snapshot itself is replaced by
+// rename, so locking that file would admit a second writer after rename.
+fn acquire(dir: String) -> Result[Int,String] {
+    if workspace_size() < 32785 { return Err("Reserve 4099 workspace words for the catalog.") }
+    let mode = lane_directory(dir)
+    if mode < 0 or band(mode,63) != 0 { return Err("Choose a private catalog directory you own.") }
+    if lane_lock(24,f"{dir}/lock") != 0 { return Err("Catalog busy or lock unavailable.") }
+    Ok(0)
+}
+
+fn publish(dir: String, next: Revision) -> Result[Revision,String] {
+    let bytes = encode(next)
+    write_block(f"{dir}/prices",0,bytes)?
+    // Only acknowledge after the new directory entry has been synced.
+    if lane_sync_directory(dir) != 0 { return Err("Uncertain commit. Reopen the catalog before retrying.") }
+    Ok(next)
+}
+
+fn locked(dir: String, action: Operation) -> Result[Revision,String] {
+    match action {
+        CreateCatalog => {
+            if path_kind(f"{dir}/prices") != 0 { return Err("A catalog already exists.") }
+            let empty: Map[Int,Int] = {}
+            publish(dir,Revision(number:0,data:Catalog(prices:empty)))
+        }
+        OpenCatalog => read_latest(dir)
+        UpdateCatalog(batch) => {
+            let current = read_latest(dir)?
+            if current.number != batch.expected { return Err("Stale catalog revision.") }
+            publish(dir,edited(current,batch.changes)?)
+        }
+    }
+}
+
+pub fn database(dir: String, action: Operation) -> Result[Revision,String] {
+    acquire(dir)?
+    let result = locked(dir,action)
+    if lane_close(24) != 0 { return Err("Cannot confirm catalog unlock. Reopen before retrying.") }
+    result
+}
+
+fn rejected(result: Result[Revision,String]) -> Bool {
+    match result { Ok(_) => false, Err(_) => true }
+}
+
+fn exercise(dir: String) -> Result[Bool,String] {
+    let path = f"{dir}/prices"
+    if not rejected(database(dir,OpenCatalog)) { return Ok(false) }
+    let empty = database(dir,CreateCatalog)?
+    if empty.number != 0 or not rejected(database(dir,CreateCatalog)) { return Ok(false) }
+    let first = SetPrice(Price(item:1,cents:0))
+    let last = SetPrice(Price(item:4294967295,cents:4294967295))
+    let init = UpdateCatalog(Batch(expected:0,changes:[first,last]))
+    let created = database(dir,init)?
+    if created.number != 1 or not rejected(database(dir,init)) { return Ok(false) }
+    // The first edit must not survive failure of the next one.
+    let bad = UpdateCatalog(Batch(expected:1,changes:[DropItem(1),DropItem(99)]))
+    if not rejected(database(dir,bad)) { return Ok(false) }
+    let readback = database(dir,OpenCatalog)?
+    if readback.number != 1 or readback.data.prices.at(1) != 0 or readback.data.prices.at(4294967295) != 4294967295 {
+        return Ok(false)
+    }
+    if lane_lock(25,f"{dir}/lock") != 0 { return Err("Could not reserve a competing writer.") }
+    let busy = rejected(database(dir,OpenCatalog))
+    if lane_close(25) != 0 or not busy { return Ok(false) }
+    let update = SetPrice(Price(item:1,cents:40))
+    let second = database(dir,UpdateCatalog(Batch(expected:1,changes:[DropItem(4294967295),update])))?
+    if second.number != 2 or second.data.prices.len() != 1 or second.data.prices.at(1) != 40 { return Ok(false) }
+    let bytes = encode(second)
+    setbyte(19,41)
+    write_block(path,0,bytes)?
+    if not rejected(database(dir,OpenCatalog)) or not rejected(database(dir,init)) { return Ok(false) }
+    encode(second)
+    write_block(path,0,bytes-1)?
+    if not rejected(database(dir,OpenCatalog)) { return Ok(false) }
+    write_block(path,0,bytes+1)?
+    if not rejected(database(dir,OpenCatalog)) { return Ok(false) }
+    var full: List[Change] = []
+    for i in 1 to 4096 { full = full.push(SetPrice(Price(item:i,cents:i*2))) }
+    let max = edited(empty,full)?
+    if not rejected(edited(max,[last])) or not rejected(edited(Revision(..max,number:4294967295),[first])) {
+        return Ok(false)
+    }
+    publish(dir,max)?
+    let recovered = database(dir,OpenCatalog)?
+    if recovered.data.prices.len() != 4096 or lane_size(path) != 32784 { return Ok(false) }
+    for i in 1 to 4096 { if recovered.data.prices.at(i) != 2*i { return Ok(false) } }
+    // A valid checksum cannot make duplicate keys valid.
+    store_word(20,1)
+    store_word(32780,crc(32780))
+    Ok(rejected(decode(32784)))
+}
+
+test "atomic catalog transactions, lock contention, corruption and full capacity" {
+    if workspace_size() == 0 { workspace(4099) }
+    for i in 0 until 9 { setbyte(i,49+i) }
+    assert crc(9) == 3421780262
+    let dir = f"build/catalog-{process_id()}-{monotonic_us()}"
+    assert make_directory(dir)
+    let result = exercise(dir)
+    assert run_process(["/bin/rm","-f",f"{dir}/prices",f"{dir}/lock"]) == 0
+    assert run_process(["/bin/rmdir",dir]) == 0
+    match result {
+        Ok(ok) => { assert ok }
+        Err(reason) => { print(reason); assert false }
+    }
+}
