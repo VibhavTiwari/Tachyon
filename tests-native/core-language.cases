@@ -195,3 +195,8 @@ fn main() {
     names = names.insert("mira")
     names.contains("mira")
 }
+
+// case colliding-identifier-hashes pass 36\n
+fn key01039(a_B2) { a_B2+7 }
+fn key00500(_0) { _0*3 }
+fn main() { key00500(key01039(5)) }

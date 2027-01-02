@@ -168,14 +168,23 @@ fn module_body() {
         if token() == 125 or token() == 300 { fail("Start this definition with '{'.") }
         advance()
     }
+    skip_body("Add a closing '}' before the end of this file.")
+}
+
+// During declaration discovery no token inside the body is consumed by
+// another parser. Keep a local cursor and restore the exact error location.
+fn skip_body(message: String) {
     expect(123)
+    var p = mem(3)
     var level = 1
     while level > 0 {
-        if token() == 0 { fail("Add a closing '}' before the end of this file.") }
-        if token() == 123 { level = level+1 }
-        if token() == 125 { level = level-1 }
-        advance()
+        let k = mem(p)
+        if k == 0 { poke(3,p); fail(message) }
+        if k == 123 { level = level+1 }
+        if k == 125 { level = level-1 }
+        p = p+4
     }
+    poke(3,p)
     0
 }
 

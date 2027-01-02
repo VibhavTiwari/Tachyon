@@ -186,10 +186,28 @@ fn lexnumber(start, token) {
     i
 }
 
+// The byte classes and reserved identifiers are shared by every module.
+// Class 1 may start a name. Class 2 may only continue one. A zero byte
+// terminates each source and always belongs to class 0.
+fn lex_table() {
+    if mem(18) == 0 {
+        keywords()
+        let table = alloc(259)
+        for i in 65 to 90 { poke(table+i,1); poke(table+i+32,1) }
+        poke(table+95,1)
+        for i in 48 to 57 { poke(table+i,2) }
+        poke(table+256,symbol("input"))
+        poke(table+257,symbol("read_input"))
+        poke(table+258,symbol("const"))
+        poke(18,table)
+    }
+    mem(18)
+}
+
 fn lex() {
-    keywords()
-    let input_id = symbol("input")
-    let reader_id = symbol("read_input")
+    let table = lex_table()
+    let input_id = mem(table+256)
+    let reader_id = mem(table+257)
     var i = mem(2)
     let first = alloc((mem(12) - i + 3) * 4)
     poke(15,first)
@@ -197,7 +215,7 @@ fn lex() {
     var nl = 0
     var field_depth = 0
     var constants = false
-    let const_id = symbol("const")
+    let const_id = mem(table+258)
     while i < mem(12) {
         let c = octet(i)
         let d = octet(i+1)
@@ -234,16 +252,22 @@ fn lex() {
             i = scan_text(i,p,true)
             if octet(i-1) == 123 { poke(p,277) }
             else { poke(p,276); field_depth = 0 }
-        } else if alpha(c) {
+        } else if mem(table+c) == 1 {
             let start = i
+            var h = c
             i = i + 1
-            while alpha(octet(i)) or digit(octet(i)) { i = i + 1 }
-            let id = intern(start,i-start)
+            var next = d
+            while mem(table+next) != 0 {
+                h = band(h*131+next,65535)
+                i = i+1
+                next = octet(i)
+            }
+            let id = intern_hashed(start,i-start,h)
             if id == const_id { constants = true }
             let key = mem(id + 6)
             poke(p, if key == 0 { 270 } else { key })
             poke(p+1,id)
-        } else if digit(c) {
+        } else if mem(table+c) == 2 {
             i = lexnumber(i,p)
         } else if c == 34 {
             if p > first and mem(p-4) == 270 and isname(mem(p-3),"test") { poke(144,1) }

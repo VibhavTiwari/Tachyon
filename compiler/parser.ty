@@ -66,8 +66,11 @@ fn ifexpr(hint) -> Int {
 
 fn namedvalue(joined, hint) -> Int {
     let id = name()
-    let entry = binding(id)
-    if entry == 0 and token() == 91 and (joined == 1 or not newline()) and (isname(id,"input") or isname(id,"read_input")) and mem(id+3) == 0 {
+    // callvalue already resolves local closures and shadowing.
+    let direct = token() == 40 and (joined == 1 or not newline())
+    let entry = if direct { 0 } else { binding(id) }
+    if direct { callvalue(id,0,hint) }
+    else if entry == 0 and token() == 91 and (joined == 1 or not newline()) and (isname(id,"input") or isname(id,"read_input")) and mem(id+3) == 0 {
         typedinput(isname(id,"read_input"))
     } else if entry == 0 and token() == 91 and (joined == 1 or not newline()) and (kind(mem(id+4)) == 31 or mem(id+3) != 0) {
         if kind(mem(id+4)) == 31 {
@@ -76,8 +79,6 @@ fn namedvalue(joined, hint) -> Int {
         } else if mem(mem(id+3)+44) != 0 {
             generic_call(mem(id+3),0,mem(3)-4,hint)
         } else { fail("This function takes no type parameters.") }
-    } else if token() == 40 and (joined == 1 or not newline()) {
-        callvalue(id,0,hint)
     } else if entry != 0 {
         named_local(entry)
     } else if kind(mem(id+4)) == 32 and accept(46) {
@@ -161,7 +162,9 @@ fn expr(minimum,joined,hint) -> Int {
     let first = mem(3)
     var left = atom(joined,hint)
     while true {
-        if accept(46) {
+        let next = token()
+        if next == 46 {
+            advance()
             if token() != 270 { fail("Add a name after the dot, like 'value.square()'.") }
             let id = name()
             if token() == 91 and mem(id+3) != 0 and mem(mem(id+3)+44) != 0 and (joined == 1 or not newline()) {
@@ -169,22 +172,24 @@ fn expr(minimum,joined,hint) -> Int {
             } else if token() == 40 and (joined == 1 or not newline()) {
                 left = callvalue(id,left,hint)
             } else { left = recordfield(left,field_spelling(id)) }
-        } else if token() == 91 and (joined == 1 or not newline()) {
+        } else if next == 91 and (joined == 1 or not newline()) {
             left = subscript(left)
-        } else if token() == 63 and not newline() {
+        } else if next == 63 and not newline() {
             left = propagate(left,first)
             advance()
         } else { break }
     }
-    while precedence(token()) >= minimum and (joined == 1 or not newline()) {
+    while true {
         let op = token()
+        let rank = precedence(op)
+        if rank < minimum or (joined != 1 and newline()) { break }
         advance()
         let k = token()
         if k == 125 or k == 0 or k == 44 or k == 59 or k == 301 or k == 302 or k == 305 or k == 306 or k == 308 or k == 309 {
             poke(3,mem(3)-4)
             fail("Add a value after this operator or remove it.")
         }
-        let other = expr(precedence(op)+1,joined,if numeric(typ(left)) { -1 } else { typ(left) })
+        let other = expr(rank+1,joined,if numeric(typ(left)) { -1 } else { typ(left) })
         left = binary(op,left,other)
     }
     if hint > 0 { convert(left,hint) } else { left }
