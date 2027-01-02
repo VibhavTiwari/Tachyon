@@ -22,3 +22,11 @@ The report checks two reachable states and returns `Proved`. A cycle is allowed.
 The checker validates all rows, including unreachable ones. It accepts up to 65,536 states and 1,048,576 directed edges. A breadth-first search stores one predecessor per discovered state. `replay(model, report)` checks the starting state, edges and first failure in a witness. Running the search again is necessary to confirm minimality.
 
 The [tests](../experimental/verify/src/main.ty) compare all 512 directed graphs on three states with each of eight safety masks against an independent bit-set calculation.
+
+## Sample a property
+
+The [sampler](../experimental/verify/src/properties.ty) calls a deterministic `trial(n: Int) -> Option[Bool]` in [claim.ty](../experimental/verify/src/claim.ty). Replace the example with your property. Return `None` for an excluded input or `Some(condition)` to test it. A run that excludes every input returns `Unknown`.
+
+`sample(1, 32, 128)` uses seed 1 to try up to 32 integers from 0 through 127. Seeds range from 1 to 2,147,483,646. Both sample count and domain size range from 1 to 65,536. Samples can repeat. A passing run only establishes `Sampled`.
+
+The example rounds down when estimating the number of pages. It first fails at input 15. Scanning all smaller inputs finds the minimum counterexample, 9 entries on a page that holds 8. The witness stores the seed, count, domain size, zero-based trial index, failing input and minimum input. `replay_sample(report)` reruns the trial and checks every field. Keep the property and generator unchanged for replay.

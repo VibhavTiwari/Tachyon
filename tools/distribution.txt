@@ -290,8 +290,10 @@ experimental/training/learn/dependencies.txt
 experimental/training/learn/src/learn.ty
 experimental/training/network/src/attention.ty
 experimental/verify/Tachyon.toml
+experimental/verify/src/claim.ty
 experimental/verify/src/main.ty
 experimental/verify/src/models.ty
+experimental/verify/src/properties.ty
 experimental/web/Tachyon.toml
 experimental/web/src/html.ty
 experimental/web/src/main.ty

@@ -1,0 +1,49 @@
+module properties
+from claim import trial
+
+// Scan instead of bisecting. A property need not be monotone.
+// None excludes an input from both checking and reduction.
+fn smallest(failure: Int) -> Int {
+    for candidate in 0 until failure {
+        match trial(candidate) {
+            None => 0
+            Some(ok) => { if not ok { return candidate } }
+        }
+    }
+    failure
+}
+
+pub fn sample(seed: Int, trials: Int, domain: Int) -> Report {
+    if seed < 1 or seed >= 2147483647 or trials < 1 or trials > 65536 or domain < 1 or domain > 65536 {
+        return Report(verdict: Unknown,checked: 0,reason: "invalid sampling inputs",witness: [])
+    }
+    var state = seed
+    var checked = 0
+    for i in 0 until trials {
+        state = state * 48271 % 2147483647
+        let n = state % domain
+        match trial(n) {
+            None => 0
+            Some(ok) => {
+                checked = checked + 1
+                if not ok {
+                    return Report(verdict: Violated,checked: checked,reason: "property violation",
+                        witness: [seed,trials,domain,i,n,smallest(n)])
+                }
+            }
+        }
+    }
+    if checked == 0 { return Report(verdict: Unknown,checked: 0,reason: "all inputs excluded",witness: []) }
+    Report(verdict: Sampled,checked: checked,reason: "sample passed",witness: [])
+}
+
+pub fn replay_sample(report: Report) -> Bool {
+    match report.verdict { Violated => 0, _ => { return false } }
+    let path = report.witness
+    if path.len() != 6 { return false }
+    let again = sample(path.at(0),path.at(1),path.at(2))
+    match again.verdict { Violated => 0, _ => { return false } }
+    if report.checked != again.checked or report.reason != again.reason { return false }
+    for i in 0 until 6 { if path.at(i) != again.witness.at(i) { return false } }
+    true
+}

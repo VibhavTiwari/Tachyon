@@ -1,0 +1,9 @@
+module claim
+
+// Replace this deliberately faulty estimator with your own property.
+// How many pages of eight entries are needed for a nonempty input?
+pub fn trial(n: Int) -> Option[Bool] {
+    if n == 0 { return None }
+    let pages = if n <= 8 { 1 } else { n / 8 }
+    Some(pages * 8 >= n)
+}
