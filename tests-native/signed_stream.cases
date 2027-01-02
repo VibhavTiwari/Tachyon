@@ -1,0 +1,177 @@
+// case signed-stream-shared-pass pass -32768\n-19\n21\n33\n32767\n30063853556\n28\n32768\n-32768\n34358689781\n29\n32768\n-32768\n68717379581\n37\n32768\n32767\n73012215806\n38\n32768\n-32768\n77307052031\n39\n32768\n
+fn reduce(start,end) {
+    var last = -32768
+    var count = 21
+    var maximum = 33
+    var total = -19
+    for i in start until end step 2 {
+        let u = octet(i)+octet(i+1)*256
+        let x = if u < 32768 { u } else { u-65536 }
+        if (x < 0) != (last < 0) { count = count+1 }
+        let m = if x < 0 { 0-x } else { x }
+        if m > maximum { maximum = m }
+        let d = x-last
+        total = total+d*d
+        last = x
+    }
+    print(last)
+    print(total)
+    print(count)
+    maximum
+}
+fn main() {
+    print(reduce(-3,-4))
+    workspace(5)
+    for i in 1 until 37 step 4 {
+        setbyte(i,255)
+        setbyte(i+1,127)
+        setbyte(i+2,0)
+        setbyte(i+3,128)
+    }
+    print(reduce(1,15))
+    print(reduce(1,17))
+    print(reduce(1,33))
+    print(reduce(1,35))
+    reduce(1,36)
+}
+
+// case signed-stream-standalone-peak pass 32768\n70000\n
+fn peak(start) {
+    var best = start
+    for i in 0 until 16 step 2 {
+        let u = octet(i)+256*octet(i+1)
+        let x = if u < 32768 { u } else { u-65536 }
+        let m = if x < 0 { 0-x } else { x }
+        if m > best { best = m }
+    }
+    best
+}
+fn main() {
+    workspace(2)
+    setbyte(15,128)
+    print(peak(-1))
+    peak(70000)
+}
+
+// case signed-stream-wide-prior pass 1073741824\n1073807361\n
+fn sum(start) {
+    var prior = start
+    var total = 0
+    for i in 0 until 16 step 2 {
+        let raw = octet(i)+256*octet(i+1)
+        let x = if raw < 32768 { raw } else { raw-65536 }
+        let delta = x-prior
+        total = total+delta*delta
+        prior = x
+    }
+    total
+}
+fn main() {
+    workspace(2)
+    print(sum(32768))
+    sum(-32769)
+}
+
+// case signed-stream-checked-sum overflow
+fn main() {
+    workspace(2)
+    var prior = 1
+    var total = 9223372036854775807
+    for i in 0 until 16 step 2 {
+        let raw = octet(i)+256*octet(i+1)
+        let x = if raw < 32768 { raw } else { raw-65536 }
+        let d = x-prior
+        total = total+d*d
+        prior = x
+    }
+    total
+}
+
+// case signed-stream-checked-signs overflow
+fn main() {
+    workspace(2)
+    setbyte(15,255)
+    var prior = 0
+    var flips = 9223372036854775807
+    for i in 0 until 16 step 2 {
+        let raw = octet(i)+256*octet(i+1)
+        let x = if raw < 32768 { raw } else { raw-65536 }
+        if (x < 0) != (prior < 0) { flips = flips+1 }
+        prior = x
+    }
+    flips
+}
+
+// case signed-stream-invalid-end-earlier-overflow overflow
+fn main() {
+    workspace(2)
+    var prior = 9223372036854775807
+    var total = 0
+    for i in 0 until 32 step 2 {
+        let raw = octet(i)+256*octet(i+1)
+        let x = if raw < 32768 { raw } else { raw-65536 }
+        let d = x-prior
+        total = total+d*d
+        prior = x
+    }
+    total
+}
+
+// case signed-stream-odd-last-word bounds
+fn main() {
+    workspace(3)
+    var prior = 0
+    var flips = 0
+    for i in 1 until 24 step 2 {
+        let raw = octet(i)+256*octet(i+1)
+        let x = if raw < 32768 { raw } else { raw-65536 }
+        if (x < 0) != (prior < 0) { flips = flips+1 }
+        prior = x
+    }
+    flips
+}
+
+// case signed-stream-no-lag-update pass 8\n
+fn main() {
+    workspace(2)
+    var prior = -1
+    var total = 0
+    for i in 0 until 16 step 2 {
+        let raw = octet(i)+256*octet(i+1)
+        let x = if raw < 32768 { raw } else { raw-65536 }
+        let d = x-prior
+        total = total+d*d
+    }
+    total
+}
+
+// case signed-stream-dependent-reductions pass 2\n
+fn main() {
+    workspace(2)
+    var prior = -1
+    var score = 0
+    for i in 0 until 16 step 2 {
+        let raw = octet(i)+256*octet(i+1)
+        let x = if raw < 32768 { raw } else { raw-65536 }
+        let d = x-prior
+        score = score+d*d
+        if (x < 0) != (prior < 0) { score = score+1 }
+        prior = x
+    }
+    score
+}
+
+// case signed-stream-different-sign-test pass 32768\n
+fn main() {
+    workspace(2)
+    setbyte(15,128)
+    var prior = 0
+    var flips = 0
+    for i in 0 until 16 step 2 {
+        let raw = octet(i)+256*octet(i+1)
+        let x = if raw < 32769 { raw } else { raw-65536 }
+        if (x < 0) != (prior < 0) { flips = flips+1 }
+        prior = x
+    }
+    prior+flips
+}
