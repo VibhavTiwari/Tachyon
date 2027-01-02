@@ -1,5 +1,5 @@
-// Upgrade the early loop spelling. Match a simple loop header before
-// any string or comment on its line and preserve the rest of that line.
+// Upgrade range operators in loop headers. A single pass walks statement
+// boundaries, skipping quoted text, comments, slices and nested arguments.
 fn skip(s: String, pos: Int) -> Int {
     var i = pos
     while i < textlen(s) and (textbyte(s,i) == 32 or textbyte(s,i) == 9) { i = i+1 }
@@ -16,58 +16,105 @@ fn word_end(s: String, pos: Int) -> Int {
     i
 }
 
-fn header(s: String, pos: Int) -> String {
+fn header(s: String, pos: Int) -> Int {
     let n = textlen(s)
     let name = skip(s,pos)
     let end = word_end(s,name)
     let keyword = skip(s,end)
-    if end == name or keyword+2 >= n or textbyte(s,keyword) != 105 or textbyte(s,keyword+1) != 110 { return s }
+    if end == name or keyword+2 >= n or textbyte(s,keyword) != 105 or textbyte(s,keyword+1) != 110 { return 0 }
     let start = skip(s,keyword+2)
-    if start == keyword+2 or start >= n { return s }
-    let a = if textbyte(s,start) == 45 { start+1 } else { start }
-    let b = word_end(s,a)
-    let dots = skip(s,b)
-    if a == b or dots+2 >= n or textbyte(s,dots) != 46 or textbyte(s,dots+1) != 46 { return s }
-    let inclusive = textbyte(s,dots+2) == 61
-    let next = skip(s,if inclusive { dots+3 } else { dots+2 })
-    if next >= n or (not part(textbyte(s,next)) and textbyte(s,next) != 45) { return s }
-    let connector = if inclusive { " to " } else { " until " }
-    [text_slice(s,0,b),connector,text_slice(s,next,n)].join("")
+    if start == keyword+2 or start >= n { return 0 }
+    var i = start
+    var depth = 0
+    while i+1 < n {
+        let c = textbyte(s,i)
+        if c == 34 or c == 123 or c == 125 or c == 59 or (c == 47 and textbyte(s,i+1) == 47) { break }
+        if c == 40 or c == 91 { depth = depth+1 }
+        if c == 41 or c == 93 { depth = depth-1 }
+        if depth == 0 and c == 46 and textbyte(s,i+1) == 46 { return i }
+        i = i+1
+    }
+    0
 }
 
 fn upgrade(s: String) -> String {
-    var i = skip(s,0)
     let n = textlen(s)
+    var i = 0
+    var at = 0
+    var begin = true
+    var pieces: List[String] = []
     while i < n {
-        if i+3 < n and textbyte(s,i) == 102 and textbyte(s,i+1) == 111 and textbyte(s,i+2) == 114 and skip(s,i+3) > i+3 {
-            return header(s,i+3)
-        }
-        while i < n and textbyte(s,i) != 123 and textbyte(s,i) != 59 {
-            if textbyte(s,i) == 34 or textbyte(s,i) == 47 { return s }
+        let c = textbyte(s,i)
+        if c == 47 and i+1 < n and textbyte(s,i+1) == 47 { break }
+        if c == 34 {
+            // A formatted string can contain quotes in its expressions.
+            // Leave it and the rest of this line to the normal parser.
+            if i > 0 and textbyte(s,i-1) == 102 { break }
             i = i+1
+            while i < n and textbyte(s,i) != 34 {
+                if textbyte(s,i) == 92 { i = i+1 }
+                i = i+1
+            }
+            begin = false
+            i = i+1
+            continue
         }
-        i = skip(s,i+1)
+        if begin and i+3 < n and c == 102 and textbyte(s,i+1) == 111 and textbyte(s,i+2) == 114 and skip(s,i+3) > i+3 {
+            let dots = header(s,i+3)
+            if dots > 0 {
+                var before = dots
+                while before > at and (textbyte(s,before-1) == 32 or textbyte(s,before-1) == 9) { before = before-1 }
+                let inclusive = dots+2 < n and textbyte(s,dots+2) == 61
+                let next = skip(s,if inclusive { dots+3 } else { dots+2 })
+                if pieces.len() >= 2048 { return s }
+                pieces = pieces.push(text_slice(s,at,before)).push(if inclusive { " to " } else { " until " })
+                at = next
+                i = next
+                begin = false
+                continue
+            }
+        }
+        if c != 32 and c != 9 { begin = c == 123 or c == 59 }
+        i = i+1
     }
-    s
+    if at == 0 { s } else { join_text(pieces.push(text_slice(s,at,n))) }
 }
 
-fn migrate(input: File) -> Result[String,String] {
-    var rows: List[String] = []
+// read_line validates UTF-8 but removes line endings. Save the original
+// bytes once so newline checks and compiler input use the same snapshot.
+fn migrate(dir: String, file: File, check: Bool) -> Result[String,String] {
     var size = 0
-    while true {
-        match read_line(input) {
-            Ok(line) => {
-                size = size+textlen(line)+1
-                if size > 4194304 or rows.len() >= 100000 { return Err("Use at most 4 MiB and 100000 lines.") }
-                rows = rows.push(upgrade(line))
-            }
-            Err(problem) => {
-                if problem != "eof" { return Err(problem) }
-                break
-            }
-        }
+    while size < workspace_size() {
+        let n = read_block(file,size,workspace_size()-size)
+        if n < 0 { return Err("Cannot read the original file.") }
+        if n == 0 { break }
+        size = size+n
     }
-    Ok(rows.push("").join("\n"))
+    if size > 4194304 { return Err("Use at most 4 MiB of source.") }
+    let snapshot = f"{dir}/input"
+    write_scratch_block(snapshot,0,size)?
+    let input = open_file(snapshot)?
+    var rows: List[String] = []
+    var at = 0
+    while at < size {
+        let line = read_line(input)?
+        if rows.len() >= 200000 { return Err("Use at most 100000 lines.") }
+        let next = upgrade(line)
+        if check and line != next { return Err("Found an old range. Give a new filename to save the update.") }
+        rows = rows.push(next)
+        at = at+textlen(line)
+        if at == size { break }
+        if at+1 < size and octet(at) == 13 and octet(at+1) == 10 {
+            rows = rows.push("\r\n")
+            at = at+2
+        } else if at < size and octet(at) == 10 {
+            rows = rows.push("\n")
+            at = at+1
+        } else { return Err("Unsupported line ending. Use LF or CRLF.") }
+    }
+    let updated = join_text(rows)
+    checked(dir,updated)?
+    Ok(updated)
 }
 
 fn checked(dir: String, text: String) -> Result[Int,String] {
@@ -86,20 +133,20 @@ fn run() -> Result[Int,String] {
         Ok(_) => { return Err("Give one source and one new file.") }
         Err(problem) => { if problem != "argument" { return Err(problem) } }
     }
-    if path_kind(path) != 1 or path_kind(out) != 0 { return Err("Choose a regular input and an unused destination.") }
+    let check = out == "--check"
+    if path_kind(path) != 1 or (not check and path_kind(out) != 0) { return Err("Choose a regular input and an unused destination.") }
     let file = open_file(path)?
-    let updated = migrate(file)?
     let pid = process_id()
     let dir = f"./build/.upgrade-{pid}-{monotonic_us()}"
     if pid <= 0 or not make_directory(dir) { return Err("Cannot reserve a private directory.") }
-    let result = checked(dir,updated)
+    let result = migrate(dir,file,check)
     if run_process(["/bin/rm","-rf",dir]) != 0 { return Err("Cannot clean the staging directory.") }
-    let status = result?
-    if path_kind(out) != 0 { return Err("This file exists. Choose a new destination.") }
-    write_file(out,updated,file)
+    let text = result?
+    if check { Ok(0) } else { create_file(out,text) }
 }
 
 fn main() {
+    workspace(524289)
     match run() {
         Ok(_) => quit(0)
         Err(reason) => { print(reason); quit(1) }
