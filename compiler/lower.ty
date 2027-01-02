@@ -1615,7 +1615,8 @@ fn cg_expr(n, free, tail) -> Int {
     } else if op == 7 or op == 8 {
         cg_exit(op - 5)
     } else if op == 9 {
-        if a == 260 or a == 261 {
+        if a == 43 and mem(b) == 13 and mem(11) == 112 and cg_wide_ops() and cg_octet_pair(b,c) { 0 }
+        else if a == 260 or a == 261 {
             cg_expr(b, free, 0)
             cg_compare(0, 31)
             let short = emit(0)

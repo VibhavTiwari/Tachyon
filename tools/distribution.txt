@@ -60,6 +60,7 @@ compiler/main.ty
 compiler/metal.ty
 compiler/modules.ty
 compiler/numbers.ty
+compiler/octet_pair.ty
 compiler/ownership.ty
 compiler/parser.ty
 compiler/patterns.ty
@@ -408,6 +409,7 @@ tests-native/meaning.cases
 tests-native/metrics.ty
 tests-native/migrate.ty
 tests-native/numbers.cases
+tests-native/octet_pair.cases
 tests-native/orders.ty
 tests-native/owners.ty
 tests-native/ownership.cases

@@ -232,6 +232,10 @@ fn x86_instruction(i,w) {
         x86_3(15,144+x86_condition(bxor(inverse,1)),192)
         x86_3(15,182,192)
         x86_save(d,0)
+    } else if w == 2019584832 {
+        x86_get(0,26)
+        x86_4(78,15,183,36) // movzx r12,word ptr [rax+r12]
+        x86_byte(32)
     } else if w == 4167072576 or w == 4162878273 or w == 945843008 or w == 941648705 {
         x86_workspace(w)
     } else if w == 1035993216 or w == 1848653824 or w == 235027461 {
