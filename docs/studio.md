@@ -50,3 +50,16 @@ The tests enumerate the 32 possible selections and three filters in the demo. Th
 Run `./build/studio serve` after building the project. Open the printed address on this computer. Press Tab to reach an item and Enter to toggle it. Choose Open to hide completed items, Done to review them, or Reset to start again.
 
 The [preview](../experimental/studio/src/preview.ty) listens only on 127.0.0.1 on a system-selected port. It uses one connection per HTTP/1.1 GET, reads at most 8 KiB of headers, checks the host and port, and rejects request bodies. A peer gets two seconds. The preview stops once it has handled 128 connections, been idle for one minute or spent five minutes accepting connections. The user can stop it earlier with Ctrl+C. Reserve the workspace and lanes 25 and 26 for this call. The preview is for local public sample data only. It has no authentication, encryption or shared storage.
+
+## Render the same state as native pixels
+
+The [raster renderer](../experimental/studio/src/raster.ty) draws the board directly into memory. It uses the same `screen` and `apply` functions as the browser. It draws an 800-pixel-wide bitmap with a small uppercase alphabet, clips long labels by cell count and substitutes a question mark for unsupported characters.
+
+```text
+./build/studio frame > build/all.bmp
+./build/studio frame 68 288 153 186 > build/remaining.bmp
+```
+
+The second command clicks the first row and then the Open filter. It produces an 800 × 566 image with four items and 50 minutes remaining. The first coordinate measures pixels from the left, the second from the top. Supply at most 64 pairs. A miss or an incomplete pair returns status 1 before sending any image.
+
+To embed the renderer, send pointer coordinates to `hit(view, x, y)`. A hit returns `Some(event)`. Apply it to the model and rebuild the view. A miss returns `None`. Call `paint(view)` to get the byte count of a complete uncompressed BMP in the workspace. The 54-byte header is followed by top-down BGRX rows of 3,200 bytes each. Painting overwrites this region, including the unused byte of every pixel. Reserve 610,407 words for the largest frame, or start with an empty workspace and let `paint` reserve it once. Use separate storage for network I/O. This backend supplies pixels and hit testing. It does not create operating-system windows or connect to a device event loop.

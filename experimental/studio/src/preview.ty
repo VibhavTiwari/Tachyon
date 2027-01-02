@@ -149,7 +149,7 @@ fn accepted(data: String) -> Bool {
 }
 
 test "preview accepts only a single local GET request" {
-    workspace(1024)
+    if workspace_size() == 0 { workspace(610407) }
     let start = "GET / HTTP/1.1\r\n"
     let host = "Host: 127.0.0.1:9999\r\n"
     assert accepted([start,host,"\r\n"].join(""))
