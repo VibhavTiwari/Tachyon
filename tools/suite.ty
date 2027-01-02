@@ -34,6 +34,7 @@ fn additions(temp: String) {
         check(["./bin/tachyon","test","experimental/queries",mode,"--stdio-only"])
         check(["./bin/tachyon","run","experimental/numerics",mode,"--","voices"])
         check(["./bin/tachyon","run","experimental/numerics",mode,"--","matrix"])
+        check(["./bin/tachyon","run","experimental/numerics",mode,"--","parallel"])
         let journal = f"{temp}/journal{mode}"
         if not make_directory(journal) { quit(1) }
         check(["./bin/tachyon","run","experimental/actors",mode,"--","recover",journal])
