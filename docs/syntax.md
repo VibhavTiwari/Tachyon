@@ -4,6 +4,8 @@ The [L2 review](l2.md) separates the features tested in both compiler modes from
 
 See [checked functions and values](#checked-functions-and-values), [type inference](#type-inference), [parallel work and data](#parallel-work-and-data) and [experimental contracts and services](#experimental-contracts-and-services) for the new examples.
 
+For applications, try the [responsive form and shared screen state](studio.md), the [WebAssembly target](web.md) and the [persistent price catalog](catalog.md). Run [incremental tests](retest.md) when changing a project.
+
 See the [core language rules](language.md), [constants and text](#constants-and-text), [sorting and taking items](#sorting-and-taking-items), [generics and borrows](#generics-borrows-and-closures) and [developer commands](development.md).
 
 Start with [projects and tests](#projects-and-tests), [the basics](#the-basics) and [standard input](#read-standard-input), or jump to [numbers and precision](#numbers-and-precision), [memory and ownership](#memory-and-ownership), [tensor shapes](#tensors-and-shapes), [typed tensors](#typed-tensors), [tensor arithmetic](#tensor-arithmetic) or [building tools](#building-tools-in-tachyon).
@@ -62,9 +64,44 @@ test "two tickets" {
 }
 ```
 
-The import makes `double` available as `twice`. You can also write `from prices import double` and call `double(21)`. A function stays private unless you put `pub` before `fn`. Give each imported module the same name as its file. Keep `main`, records and enums in the entry file. This version exports functions only. An import cycle is an error.
+The import makes `double` available as `twice`. You can also write `from prices import double` and call `double(21)`. A function stays private unless you put `pub` before `fn`. Give each imported module the same name as its file. Keep `main` in the entry file. Use `pub` to export functions, records, enums and their cases, traits and constants. An import cycle is an error.
 
-An installed library uses the same syntax. The [desk example](projects.md#build-a-client-of-a-local-request-library) declares its dependency, runs `./bin/tachyon resolve PROJECT REGISTRY` and uses `from requests import serve`. Resolving selects and verifies the package. Importing brings a public function into scope. You cannot import a whole object, class or arbitrary foreign module.
+An installed library uses the same syntax. The [desk example](projects.md#build-a-client-of-a-local-request-library) declares its dependency, runs `./bin/tachyon resolve PROJECT REGISTRY` and uses `from requests import serve`. Resolving selects and verifies the package. An import selects what you can use in a file. For example, use these declarations at the top of a project module.
+
+```text
+import items as inv
+from items import Item as Ticket, amount as price
+```
+
+Now `Ticket(cents: 40)` and `inv.Item(cents: 40)` create the same type. You can also write `import items` and use `items.Item`. A record can contain another record. Mark a field `private` in its defining module to keep outside code from reading or setting it. See [complete projects with imports and composition](modules.md) and [publishing packages](projects.md).
+
+### Let different types share an interface
+
+```tachyon
+trait Priced { fn price(self) -> Int }
+
+type Book { cents: Int }
+enum Plan { Monthly, Weekly }
+
+fn price(x: Book) -> Int { x.cents }
+fn price(x: Plan) -> Int {
+    match x { Monthly => 30, Weekly => 10 }
+}
+
+fn total[T: Priced](item: T) { item.price() + 5 }
+
+fn main() {
+    print(Book(cents: 20).total())
+    total(Weekly)
+}
+```
+
+```text
+25
+15
+```
+
+A book stores its price. A plan calculates it. Both work with `total` because they supply the required method. The compiler selects that method before the program runs. Use `T: Priced + Named` to require two [traits](modules.md#give-different-types-a-common-interface).
 
 ### Run a named test
 
@@ -2867,7 +2904,41 @@ fn main() { 5.square() }
 
 The compiler checks that `square` uses no host services, allocates no heap storage and copies no collection buffers. An ordinary `fn` needs no annotation. Stack space, moving a number and checking arithmetic are still allowed. If the compiler cannot verify a requested guarantee it rejects the function.
 
-For a work limit, write `strict fn square(x) budget(4) { x * x }`. The four steps are the block, the multiplication and the two reads of `x`. The longer form `budget(steps, allocations, copies)` sets three upper limits. Both branches and all declared callee costs count. These are compiler operations. Timing depends on the machine. See [function guarantees and limits](guarantees.md).
+For a work limit, write `strict fn square(x) budget(4) { x * x }`. The four steps are the block, the multiplication and the two reads of `x`. The longer form `budget(steps, allocations, copies)` sets three upper limits. Both branches and all declared callee costs count. A loop with literal bounds and step charges the body for each iteration, at least once. A budgeted function cannot loop an unknown number of times. These limits count operations. Timing depends on the machine. See [function guarantees and limits](guarantees.md).
+
+### Require a positive even number
+
+```tachyon
+fn valid(n: Int) -> Bool budget(15) { n > 0 and n % 2 == 0 }
+fn half(n: Int[where valid]) { n / 2 }
+fn main() { half(42) }
+```
+
+```text
+21
+```
+
+The compiler checks that the rule has a bounded cost and uses no heap allocations or collection copies. The running program checks the value before it enters `half`. Passing 41 fails the check. This enforces a condition on an integer. It does not prove the condition for every possible caller.
+
+### Read a resource before handing it over
+
+```tachyon
+fn inspect(read xs: List[Int]) { xs.len() }
+fn finish(xs: List[Int]) { xs.sum() }
+
+fn main() {
+    linear items = [4, 8]
+    print(inspect(items))
+    finish(items)
+}
+```
+
+```text
+2
+12
+```
+
+The reader borrows the list until it returns. The final call takes ownership. The compiler rejects a second handoff or an overlapping move. See [linear resources and their limits](guarantees.md).
 
 ### Describe input and errors separately
 
