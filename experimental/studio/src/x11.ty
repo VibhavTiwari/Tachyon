@@ -1,0 +1,338 @@
+module x11
+from board import apply, begin, decimal, screen
+from raster import hit, paint
+
+// Core X11 protocol. Only a dedicated, authenticated loopback display
+// with a little-endian 24-bit TrueColor root is accepted.
+type Host { root: Int, window: Int, gc: Int, lines: Int }
+
+fn u16(p: Int) { octet(p)+256*octet(p+1) }
+fn u32(p: Int) { u16(p)+65536*u16(p+2) }
+fn put16(p: Int, value: Int) {
+    setbyte(p,value)
+    setbyte(p+1,shr(value,8))
+}
+fn put32(p: Int, value: Int) {
+    put16(p,value)
+    put16(p+2,shr(value,16))
+}
+fn packet(code: Int, detail: Int, words: Int) {
+    for i in 0 until 48 { setbyte(i,0) }
+    setbyte(0,code)
+    setbyte(1,detail)
+    put16(2,words)
+}
+
+fn wait_time(end: Int) -> Result[Int,String] {
+    let now = monotonic_us()
+    if now < 0 or now >= end { return Err("Display timed out.") }
+    Ok((end-now+999)/1000)
+}
+
+fn transfer(start: Int, count: Int, sending: Bool) -> Result[Int,String] {
+    var used = 0
+    let end = monotonic_us()+5000000
+    while used < count {
+        let ms = wait_time(end)?
+        let ready = if sending { lane_writable(24,ms) } else { lane_ready(24,ms) }
+        if ready != 1 { return Err("Display did not respond.") }
+        let n = if sending { lane_send(24,start+used,count-used) } else { lane_read(24,start+used,count-used) }
+        if n <= 0 { return Err("Display connection closed.") }
+        used = used+n
+    }
+    Ok(count)
+}
+
+fn send_header(size: Int) -> Result[Int,String] { transfer(0,size,true) }
+
+// Accept one Xauthority record, explicitly bound to 127.0.0.1 and this
+// display. Xauthority uses network order, even for a little-endian client.
+fn record_header(number: String) {
+    let n = textlen(number)
+    let name = "MIT-MAGIC-COOKIE-1"
+    for i in 64 until 128 { setbyte(i,0) }
+    setbyte(67,4)
+    setbyte(68,127)
+    setbyte(71,1)
+    setbyte(73,n)
+    for i in 0 until n { setbyte(74+i,textbyte(number,i)) }
+    setbyte(75+n,18)
+    for i in 0 until 18 { setbyte(76+n+i,textbyte(name,i)) }
+    setbyte(95+n,16)
+}
+
+fn display_number() -> Result[String,String] {
+    let number = arg(1)?
+    if decimal(number)? > 999 { return Err("Use an X11 display from 0 through 999.") }
+    match arg(3) {
+        Ok(_) => { return Err("Supply a display and a path.") }
+        Err(e) => { if e != "argument" { return Err(e) } }
+    }
+    Ok(number)
+}
+
+// Create a fresh private session. Never print credentials or accept them
+// as command-line arguments. The server and client receive only the path.
+pub fn authority() -> Result[Int,String] {
+    let number = display_number()?
+    let path = arg(2)?
+    let n = textlen(number)
+    workspace(16)
+    record_header(number)
+    if read_block(open_file("/dev/urandom")?,96+n,16) != 16 { return Err("Cannot read random bytes.") }
+    if not make_directory(path) { return Err("Choose a new private directory.") }
+    let result = write_block(f"{path}/Xauthority",64,48+n)
+    for i in 64 until 128 { setbyte(i,0) }
+    result
+}
+
+fn credentials(number: String, file: String) -> Result[Int,String] {
+    let n = textlen(number)
+    if path_kind(file) != 1 or lane_size(file) != 48+n { return Err("Supply the dedicated IPv4 Xauthority record.") }
+    let fd = open_file(file)?
+    if read_block(fd,64,48+n) != 48+n or read_block(fd,127,1) != 0 { return Err("Cannot read the display authority.") }
+    format_hello(number)
+}
+
+fn format_hello(number: String) -> Result[Int,String] {
+    let n = textlen(number)
+    let name = "MIT-MAGIC-COOKIE-1"
+    if u16(64) != 0 or u16(66) != 1024 or u32(68) != 16777343 or u16(72) != n*256 or
+       u16(74+n) != 4608 or u16(94+n) != 4096 { return Err("Expected one loopback display credential.") }
+    for i in 0 until n {
+        if octet(74+i) != textbyte(number,i) { return Err("Wrong display number.") }
+    }
+    packet(108,0,11)
+    put16(6,18)
+    put16(8,16)
+    for i in 0 until 18 {
+        if octet(76+n+i) != textbyte(name,i) { return Err("Unsupported X11 authentication method.") }
+        setbyte(12+i,textbyte(name,i))
+    }
+    for i in 0 until 16 { setbyte(32+i,octet(96+n+i)) }
+    Ok(48)
+}
+
+fn visual(offset: Int, size: Int) -> Bool {
+    let id = u32(offset+32)
+    var p = offset+40
+    for depth in 0 until octet(offset+39) {
+        if p+8 > size { return false }
+        let count = u16(p+2)
+        let bits = octet(p)
+        p = p+8
+        if p+24*count > size { return false }
+        for i in 0 until count {
+            if bits == 24 and u32(p) == id and octet(p+4) == 4 and u32(p+8) == 16711680 and
+               u32(p+12) == 65280 and u32(p+16) == 255 { return true }
+            p = p+24
+        }
+    }
+    false
+}
+
+fn setup(size: Int) -> Result[Host,String] {
+    if size < 40 or u16(2) != 11 or octet(28) == 0 or octet(30) != 0 { return Err("Unsupported X11 setup.") }
+    let first = 40+4*((u16(24)+3)/4)
+    let root = first+8*octet(29)
+    if root+40 > size or octet(root+38) != 24 { return Err("Choose a 24-bit root window.") }
+    var matches = false
+    for p in first until root step 8 {
+        if octet(p) == 24 and octet(p+1) == 32 and octet(p+2) == 32 { matches = true }
+    }
+    if not matches or not visual(root,size) { return Err("The screen cannot display BGRX pixels.") }
+    let base = u32(12)
+    let mask = u32(16)
+    let bit = band(mask,0-mask)
+    let lines = (u16(26)-6)/800
+    if bit == 0 or band(bit*2,mask) == 0 or band(base,mask) != 0 or lines < 1 {
+        return Err("Invalid X11 resource or image limits.")
+    }
+    Ok(Host(root:u32(root),window:base+bit,gc:base+bit*2,lines:lines))
+}
+
+fn handshake() -> Result[Host,String] {
+    let result = send_header(48)
+    for i in 0 until 128 { setbyte(i,0) }
+    result?
+    transfer(0,8,false)?
+    if octet(0) != 1 { return Err("The X11 server refused this session.") }
+    let bytes = u16(6)*4
+    transfer(8,bytes,false)?
+    setup(8+bytes)
+}
+
+fn atom(name: String) -> Result[Int,String] {
+    let words = 2+(textlen(name)+3)/4
+    packet(16,0,words)
+    put16(4,textlen(name))
+    for i in 0 until textlen(name) { setbyte(8+i,textbyte(name,i)) }
+    send_header(words*4)?
+    transfer(0,32,false)?
+    if octet(0) != 1 or u32(4) != 0 or u32(8) == 0 { return Err("Missing X11 property.") }
+    Ok(u32(8))
+}
+
+fn create(host: Host, height: Int, protocols: Int, close: Int) -> Result[Int,String] {
+    packet(1,0,10)
+    put32(4,host.window)
+    put32(8,host.root)
+    put16(16,800)
+    put16(18,height)
+    put16(22,1)
+    put32(28,2050)
+    put32(32,16053230)
+    put32(36,163844)
+    send_header(40)?
+    let title = "Tachyon Studio"
+    packet(18,0,10)
+    put32(4,host.window)
+    put32(8,39)
+    put32(12,31)
+    setbyte(16,8)
+    put32(20,textlen(title))
+    for i in 0 until textlen(title) { setbyte(24+i,textbyte(title,i)) }
+    send_header(40)?
+    packet(18,0,7)
+    put32(4,host.window)
+    put32(8,protocols)
+    put32(12,4)
+    setbyte(16,32)
+    put32(20,1)
+    put32(24,close)
+    send_header(28)?
+    packet(55,0,4)
+    put32(4,host.gc)
+    put32(8,host.window)
+    send_header(16)?
+    packet(8,0,2)
+    put32(4,host.window)
+    send_header(8)
+}
+
+fn redraw(host: Host, view: View) -> Result[Int,String] {
+    let bytes = paint(view)?
+    let height = (bytes-54)/3200
+    // Clear previously visible rows below the new image.
+    packet(61,0,4)
+    put32(4,host.window)
+    put16(10,height)
+    send_header(16)?
+    var y = 0
+    while y < height {
+        let rows = if height-y > host.lines { host.lines } else { height-y }
+        packet(72,2,6+rows*800)
+        put32(4,host.window)
+        put32(8,host.gc)
+        put16(12,800)
+        put16(14,rows)
+        put16(18,y)
+        setbyte(21,24)
+        send_header(24)?
+        transfer(54+y*3200,rows*3200,true)?
+        y = y+rows
+    }
+    Ok(height)
+}
+
+fn session(model: Board) -> Result[Int,String] {
+    let host = handshake()?
+    let protocols = atom("WM_PROTOCOLS")?
+    let close = atom("WM_DELETE_WINDOW")?
+    var view = screen(model,begin())?
+    create(host,246+view.count*80,protocols,close)?
+    while true {
+        let status = lane_ready(24,1000)
+        if status < 0 { return Err("Lost the display.") }
+        if status == 0 { continue }
+        transfer(0,32,false)?
+        let event = band(octet(0),127)
+        if event == 0 or event == 1 or event == 35 { return Err("Unexpected X11 response.") }
+        if event == 17 and u32(8) == host.window { return Ok(0) }
+        if event == 33 and octet(1) == 32 and u32(4) == host.window and u32(8) == protocols and u32(12) == close {
+            return Ok(0)
+        }
+        if event == 12 and u32(4) == host.window and u16(16) == 0 { redraw(host,view)? }
+        if event == 4 and octet(1) == 1 and u32(12) == host.window {
+            match hit(view,u16(24),u16(26)) {
+                Some(action) => {
+                    view = screen(model,apply(model,view.state,action)?)?
+                    redraw(host,view)?
+                }
+                None => 0
+            }
+        }
+    }
+    Ok(0)
+}
+
+pub fn show_window(model: Board) -> Result[Int,String] {
+    let number = display_number()?
+    let display = decimal(number)?
+    let path = arg(2)?
+    workspace(610407)
+    credentials(number,path)?
+    if lane_connect(24,6000+display) != 0 { return Err("Cannot connect to the loopback display.") }
+    let result = session(model)
+    lane_close(24)
+    result
+}
+
+fn valid_display(size: Int) -> Bool {
+    match setup(size) {
+        Ok(h) => h.lines == 81 and h.window == 1025 and h.gc == 1026
+        Err(_) => false
+    }
+}
+
+fn valid_hello(number: String) -> Bool {
+    match format_hello(number) { Ok(size) => size == 48, Err(_) => false }
+}
+
+test "X11 requires an exact display and loopback address" {
+    if workspace_size() == 0 { workspace(610407) }
+    record_header("73")
+    for i in 0 until 16 { setbyte(98+i,i+1) }
+    assert valid_hello("73")
+    assert octet(0) == 108 and u16(2) == 11 and octet(47) == 16
+    assert not valid_hello("74")
+    setbyte(71,2)
+    assert not valid_hello("73")
+    record_header("73")
+    setbyte(78,0)
+    assert not valid_hello("73")
+}
+
+test "X11 checks screen bounds, request size and pixel layout" {
+    if workspace_size() == 0 { workspace(610407) }
+    for i in 0 until 120 { setbyte(i,0) }
+    put16(2,11)
+    put32(12,1024)
+    put32(16,255)
+    put16(26,65535)
+    setbyte(28,1)
+    setbyte(29,1)
+    setbyte(40,24)
+    setbyte(41,32)
+    setbyte(42,32)
+    put32(80,7)
+    setbyte(86,24)
+    setbyte(87,1)
+    setbyte(88,24)
+    put16(90,1)
+    put32(96,7)
+    setbyte(100,4)
+    put32(104,16711680)
+    put32(108,65280)
+    put32(112,255)
+    assert valid_display(120)
+    for end in 0 until 120 { assert not valid_display(end) }
+    for index in [2,28,30,40,41,42,86,87,88,90,96,100,104,108,112] {
+        let before = octet(index)
+        setbyte(index,bxor(before,1))
+        assert not valid_display(120)
+        setbyte(index,before)
+    }
+    put16(26,805)
+    assert not valid_display(120)
+}

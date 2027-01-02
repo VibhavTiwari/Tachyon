@@ -297,6 +297,7 @@ experimental/studio/src/main.ty
 experimental/studio/src/offline.ty
 experimental/studio/src/preview.ty
 experimental/studio/src/raster.ty
+experimental/studio/src/x11.ty
 experimental/tasks/counter.ty
 experimental/tasks/example/Tachyon.toml
 experimental/tasks/example/src/main.ty

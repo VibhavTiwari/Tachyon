@@ -10,6 +10,7 @@ from raster import hit
 from raster import paint
 from raster import snapshot
 from estimate import planner
+from x11 import authority, show_window
 
 type Limits { low: Int, high: Int }
 enum Rule { ShortText(Int), Integer(Limits) }
@@ -63,6 +64,18 @@ fn main() {
         }
         match standalone(shoot()) {
             Ok(html) => { print(html); quit(0) }
+            Err(reason) => { print(reason); quit(1) }
+        }
+    }
+    if not cgi and query == "authority" {
+        match authority() {
+            Ok(_) => quit(0)
+            Err(reason) => { print(reason); quit(1) }
+        }
+    }
+    if not cgi and query == "window" {
+        match show_window(shoot()) {
+            Ok(_) => quit(0)
             Err(reason) => { print(reason); quit(1) }
         }
     }

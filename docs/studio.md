@@ -99,3 +99,32 @@ Use the entry module's field declarations and call this inside a function return
 - `Problem` distinguishes `Missing`, `TooLong`, `BadNumber` and `Outside`. A number must use ASCII digits and no extra leading zero. No implicit conversion of decimals, exponents, blanks or special floating-point values occurs.
 - A form accepts 1 to 8 fields, up to 2,048 encoded query bytes total, labels up to 128 bytes, text limits of 1 to 128 scalars and whole numbers from 0 to 1,000,000. A single raw field can decode to at most 256 scalars before validation. The query limit applies even when each field meets its individual limit.
 - Duplicate, missing, reordered or extra keys and a mismatched schema version are request errors. These examples calculate results without writing anything. Reloading the same valid URL repeats a calculation. They do not provide authenticated mutations or persistent conflict resolution.
+
+## Open a native X11 window
+
+The [window backend](../experimental/studio/src/x11.ty) connects to a dedicated X11 display on 127.0.0.1. It uses the board's existing actions, hit testing and pixel renderer. The server receives pixels directly in strips limited by its negotiated request size. Clicking a row changes the shared state. Filters and Reset redraw the board. The client restores exposed pixels, clears rows hidden by a filter and exits on a window manager close request or window destruction.
+
+Use a trusted test machine with an isolated loopback network. The client connects only to loopback. An X server started with TCP enabled can listen on other interfaces, and the X11 connection carries the cookie and screen data without encryption. Keep TCP inaccessible to other hosts. Use a fresh, dedicated server. Do not enable TCP on a personal desktop or disable access controls.
+
+Build the project and choose a free display number from 0 to 999. For display 74, create a fresh session in a directory you control.
+
+```text
+./bin/tachyon experimental/studio --production -o build/studio
+./build/studio authority 74 build/session74
+```
+
+The second command makes a private directory. It reads 16 bytes from the operating system's random device and writes a single display-specific MIT-MAGIC-COOKIE-1 record to `build/session74/Xauthority`. It refuses to reuse an existing directory. Supply the same file to the dedicated X server and client. For example, on an isolated Linux test host with only a loopback interface, start this virtual display in a separate terminal.
+
+```text
+Xvfb :74 -screen 0 1024x768x24 -listen tcp -auth "$PWD/build/session74/Xauthority"
+```
+
+Start the client from the checkout root.
+
+```text
+./build/studio window 74 build/session74/Xauthority
+```
+
+Xvfb is a headless display. Use a dedicated visible X11 server with the same settings to interact directly. The window is 800 pixels wide and 646 pixels high for the five-item board. Close the window or interrupt the client, then stop the test server and discard the private session directory. The client never starts a server.
+
+This first backend supports pointer actions on a little-endian 24-bit TrueColor screen with 32-bit BGRX pixels. It requires one IPv4 authority record for the selected loopback display. Unix-domain display sockets, shared desktop authority files, native keyboard navigation, dynamic layout on resize, Wayland, Cocoa and mobile windows remain separate work. See the [X11 core protocol](https://www.x.org/releases/X11R7.7/doc/xproto/x11protocol.html) for the connection, requests and events.
