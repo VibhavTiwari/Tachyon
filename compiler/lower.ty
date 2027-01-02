@@ -1113,6 +1113,84 @@ fn cg_range_delta(rhs, reg) {
     cg_test(6, rt("err_overflow"))
 }
 
+// For positive steps d and u, consider
+//     if x >= p { x = x - d } else { x = x + u }.
+// On [p-d, p+u) this adds u modulo d+u relative to p-d. The interval
+// is invariant, so every original update fits. Accept strict and reversed
+// comparisons by moving the pivot or exchanging the arms. Until all guards
+// succeed only x3..x6 change, leaving the ordinary checked loop intact.
+fn cg_interval_step(op, down, up) {
+    cg_compare(down, 31)
+    let bad_down = emit(0)
+    cg_compare(up, 31)
+    let bad_up = emit(0)
+    var strict = 0
+    var pivot = 9
+    if op == 62 or op == 258 {
+        pivot = 3
+        cg_immediate(3, 1)
+        r_adds(3, 9, 3)
+        strict = emit(0)
+    }
+    r_subs(4, pivot, down)
+    let low = emit(0)
+    r_adds(5, pivot, up)
+    let high = emit(0)
+    cg_compare(2, 4)
+    let below = emit(0)
+    cg_compare(2, 5)
+    let above = emit(0)
+    // The positive width fits unsigned even across the sign boundary.
+    // Require width squared to fit signed before computing the offset.
+    r_sub(5, 5, 4)
+    cg_immediate(3, 3037000499)
+    cg_compare(5, 3)
+    let wide = emit(0)
+    r_subs(6, 0, 1)
+    let long = emit(0)
+    r_sdiv(1, 6, 5)
+    r_sub(2, 2, 4)
+    r_msub(0, 1, 5, 6)
+    r_mul(0, 0, up)
+    r_add(0, 0, 2)
+    r_sdiv(1, 0, 5)
+    r_msub(2, 1, 5, 0)
+    r_add(2, 2, 4)
+    let done = emit(0)
+    cg_when(bad_down, pos(), 13)
+    cg_when(bad_up, pos(), 13)
+    if strict != 0 { cg_when(strict, pos(), 6) }
+    cg_when(low, pos(), 6)
+    cg_when(high, pos(), 6)
+    cg_when(below, pos(), 11)
+    cg_when(above, pos(), 10)
+    cg_when(wide, pos(), 8)
+    cg_when(long, pos(), 6)
+    done
+}
+
+fn cg_interval_guard(op, yes, no) {
+    let yes_op = mem(mem(yes + 2) + 1)
+    let no_op = mem(mem(no + 2) + 1)
+    if (op == 259 or op == 62) and yes_op == 45 and no_op == 43 { cg_interval_step(op, 10, 11) }
+    else if (op == 60 or op == 258) and yes_op == 43 and no_op == 45 { cg_interval_step(op, 11, 10) }
+    else { 0 }
+}
+
+// Only copy a small body for known, long ranges. Requiring an exact
+// multiple avoids a tail check and preserves the original trap order.
+fn cg_branch_copies(n) {
+    let first = mem(n + 2)
+    let bound = mem(n + 3)
+    if mem(first) != 1 or mem(bound) != 1 or mem(first + 1) < 0 or mem(bound + 1) < mem(first + 1) { 1 }
+    else {
+        let length = mem(bound + 1) - mem(first + 1)
+        if length >= 64 and band(length, 3) == 0 { 4 }
+        else if length >= 32 and band(length, 1) == 0 { 2 }
+        else { 1 }
+    }
+}
+
 fn cg_range_branch(n, branch) -> Bool {
     let test = mem(branch + 1)
     let op = mem(test + 1)
@@ -1136,17 +1214,24 @@ fn cg_range_branch(n, branch) -> Bool {
             let z = cg_range_reg(mem(mem(no + 2) + 3), counter, slot, 11)
             cg_compare(1, 0)
             let empty = emit(0)
+            let joined = if a == 2 and b == 9 and y == 10 and z == 11 { cg_interval_guard(op, yes, no) } else { 0 }
+            let copies = if joined == 0 { cg_branch_copies(n) } else { 1 }
+            let indexed = a == 1 or b == 1 or y == 1 or z == 1
             let start = pos()
-            cg_compare(a, b)
-            let otherwise = emit(0)
-            cg_range_delta(mem(yes + 2), y)
-            let done = emit(0)
-            cg_when(otherwise, pos(), bxor(cg_condition(op), 1))
-            cg_range_delta(mem(no + 2), z)
-            cg_end(done)
-            r_add_imm(1, 1, 1)
+            for turn in 0 until copies {
+                cg_compare(a, b)
+                let otherwise = emit(0)
+                cg_range_delta(mem(yes + 2), y)
+                let done = emit(0)
+                cg_when(otherwise, pos(), bxor(cg_condition(op), 1))
+                cg_range_delta(mem(no + 2), z)
+                cg_end(done)
+                if indexed { r_add_imm(1, 1, 1) }
+            }
+            if not indexed { r_add_imm(1, 1, copies) }
             cg_compare(1, 0)
             cg_test(1, start)
+            if joined != 0 { cg_end(joined) }
             cg_when(empty, pos(), 10)
             cg_save(2, slot)
             cg_immediate(0, 0)
