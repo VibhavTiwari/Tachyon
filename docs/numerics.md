@@ -93,13 +93,17 @@ The held-out set uses separate seeds, unseen wave periods and stronger noise. Bo
 
 `classify(samples, threshold)` accepts one to eight complete frames and returns one decision per frame. Invalid samples or a partial frame fail the whole batch. The `detect` command reads a single frame at a time, reuses a 320-byte input workspace and emits one binary byte, 1 for a score above the threshold or 0 otherwise. The workspace figure excludes temporary lists, training, stack and runtime storage. The command stops after 4,096 frames. A truncated final frame or input beyond the cap returns status 2. Earlier complete frames remain on the output stream. Close standard input to signal completion.
 
-## Native floating-point matrix products
+## Native matrix products
 
 In production, `Float32` and `Float64` matrix multiplication on x86-64 and Arm64 uses two 128-bit accumulators when the right input has consecutive columns. One left value feeds eight single-precision or four double-precision columns. The loop follows the actual row and column strides. Short tails, mapped views and unsupported layouts use the scalar implementation. Development builds retain the scalar path.
 
 Each lane multiplies and adds separately in the original order. This preserves per-operation rounding. Infinity or NaN in a product or running sum stays nonfinite through later additions. A check across both accumulators rejects a nonfinite lane before either vector is stored. The [regression cases](../tests-native/tensors.cases) include cancellation, separate rounding, a transposed input, an odd tail and overflow in the last lane.
 
-For dense `Int` products with at least four rows, four columns and two terms, Vulcan can use four 64-bit SIMD lanes. A scan first checks that every input fits signed 16 bits. The inner dimension must fit 31 bits. Every partial sum then has magnitude below 2⁶¹. Arm64 widens before accumulating. SSE2 offsets each signed product by 2³¹ and starts the accumulator at minus the total offset. No packed copy is needed. An out-of-range input falls back to checked scalar arithmetic, preserving valid large values and intermediate overflow errors.
+For dense `Int` products with at least four rows, four columns and two terms, Vulcan can use four 64-bit SIMD lanes. A scan first checks that every input fits signed 16 bits. The inner dimension must fit 31 bits. Every partial sum then has magnitude below 2⁶¹. Arm64 widens before accumulating. SSE2 offsets each signed product by 2³¹ and starts the accumulator at minus the total offset. An out-of-range input falls back to checked scalar arithmetic, preserving valid large values and intermediate overflow errors.
+
+For at least 16 rows, columns and terms, the same scan can prove a tighter bound. Flip the bits of each negative input and leave positive inputs unchanged. For each matrix take the bitwise OR of the resulting values and add one. These bounds cover the magnitudes of all inputs, including −32,768. If both bounds multiplied by the inner dimension fit a signed 32-bit integer, every partial sum and every pair of products also fits.
+
+Vulcan can then accumulate 16 columns in parallel. A 3,840-byte stack buffer holds up to 120 terms of the right matrix at a time. SSE2 combines two terms at once. NEON widens signed halfwords during multiplication. The final odd term reads only one input and a short final panel recomputes overlapping columns from zero. Stored results remain ordinary signed 64-bit integers. Insufficient stack space or an inconclusive bound keeps the four-column implementation.
 
 ## Elementwise addition
 

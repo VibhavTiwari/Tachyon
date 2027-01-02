@@ -139,6 +139,66 @@ fn x86_matrix(w) {
     0
 }
 
+// Collect four low dwords from consecutive 64-bit cells, including at
+// unaligned row starts. XMM5 is temporary. SHUFPS copies the bits exactly.
+fn x86_panel_dwords(vec,slot,offset) {
+    x86_matrix_mem(0,16,vec,slot,offset)
+    x86_matrix_mem(0,16,5,slot,offset+16)
+    x86_4(15,198,197+8*vec,136)
+}
+
+// XMM0..3 hold 16 independent sums. In the packed B panel each dword is
+// a signed word pair from consecutive rows. PMADDWD computes the pair of
+// products and sums it. The entire prefix bound includes the pair itself.
+fn x86_panel(w) {
+    if w == 1802 {
+        for v in 0 until 4 {
+            x86_panel_dwords(0,9,v*32)
+            x86_panel_dwords(1,16,v*32)
+            x86_4(102,15,114,240); x86_byte(16) // pslld xmm0,16
+            x86_4(102,15,114,208); x86_byte(16) // psrld xmm0,16
+            x86_4(102,15,114,241); x86_byte(16) // pslld xmm1,16
+            x86_4(102,15,235,193) // por xmm0,xmm1
+            x86_matrix_mem(0,17,0,10,v*16)
+        }
+    } else if w == 1803 {
+        for v in 0 until 4 { x86_3(15,87,192+9*v) }
+    } else if w == 1804 {
+        for v in 0 until 4 { x86_panel_dwords(v,14,v*32) }
+    } else if w == 1805 or w == 1806 {
+        if w == 1805 {
+            x86_matrix_mem(0,16,4,10,0)
+            x86_4(102,15,112,228); x86_byte(8) // pshufd xmm4,xmm4,8
+            x86_4(242,15,112,228); x86_byte(8) // pshuflw xmm4,xmm4,8
+        } else {
+            // Odd K. Read one term and make the second multiplier zero.
+            let base = x86_base(10)
+            if base >= 8 { x86_byte(65) }
+            x86_2(15,183)
+            x86_offset(0,base,0) // movzx eax,word [A]
+            x86_4(102,15,110,224) // movd xmm4,eax
+        }
+        x86_4(102,15,112,228); x86_byte(0) // pshufd xmm4,xmm4,0
+        for v in 0 until 4 {
+            x86_matrix_mem(0,16,5,9,v*16)
+            x86_4(102,15,245,236) // pmaddwd xmm5,xmm4
+            x86_4(102,15,254,197+8*v) // paddd xmmN,xmm5
+        }
+    } else {
+        // Sign extend the dword sums back to ordinary Int storage.
+        for v in 0 until 4 {
+            x86_3(15,87,237) // xorps xmm5,xmm5
+            x86_4(102,15,102,232+v) // pcmpgtd xmm5,xmmN
+            x86_3(15,40,224+v) // movaps xmm4,xmmN
+            x86_4(102,15,98,229) // punpckldq xmm4,xmm5
+            x86_4(102,15,106,197+8*v) // punpckhdq xmmN,xmm5
+            x86_matrix_mem(0,17,4,14,v*32)
+            x86_matrix_mem(0,17,v,14,v*32+16)
+        }
+    }
+    0
+}
+
 fn x86_instruction(i,w) {
     var next = i+1
     let d = band(w,31)
@@ -184,6 +244,8 @@ fn x86_instruction(i,w) {
         x86_system(i)
     } else if w >= 1792 and w <= 1801 {
         x86_matrix(w)
+    } else if w >= 1802 and w <= 1807 {
+        x86_panel(w)
     } else if w != 3573751839 {
         x86_math(w,d,n,m)
     }
