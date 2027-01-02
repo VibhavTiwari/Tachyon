@@ -1,0 +1,107 @@
+// Allocate frequently used scalar locals for the full function. The
+// original stack slot remains the spill home across real calls. No
+// generated instruction can observe an address for these private slots.
+// p: number of slots, loop count, weighted call count, five selected
+// slots plus one (zero = unused), then one weight per original slot.
+fn frame_hit(p,slot,weight) {
+    if slot >= 0 and slot < mem(p) {
+        let at = p+8+slot
+        poke(at,mem(at)+weight)
+    }
+    0
+}
+
+fn frame_profile(p,n,w) -> Bool {
+    let op = mem(n)
+    let a = mem(n+1)
+    let b = mem(n+2)
+    let c = mem(n+3)
+    if n == 0 or cg_owned(n) { false }
+    else if op == 1 or op == 7 or op == 8 { true }
+    else if op == 2 { frame_hit(p,a,w); true }
+    else if op == 3 { frame_hit(p,a,w); frame_profile(p,b,w) }
+    else if op == 4 {
+        var child = a
+        while child != 0 {
+            if not frame_profile(p,child,w) { break }
+            child = mem(child+5)
+        }
+        child == 0
+    } else if op == 5 {
+        frame_profile(p,a,w) and frame_profile(p,b,w) and (c == 0 or frame_profile(p,c,w))
+    } else if op == 6 or op == 17 or op == 18 {
+        poke(p+1,mem(p+1)+1)
+        let nested = if w < 512 { w*8 } else { w }
+        if op == 6 { frame_profile(p,a,nested) and frame_profile(p,b,nested) }
+        else {
+            frame_hit(p,a,3*nested)
+            frame_profile(p,b,w) and frame_profile(p,c,w) and frame_profile(p,mem(n+4),w) and
+                frame_profile(p,mem(n+7),nested)
+        }
+    } else if op == 9 { frame_profile(p,b,w) and frame_profile(p,c,w) }
+    else if op == 10 or op == 11 or op == 23 { frame_profile(p,a,w) }
+    else if op == 12 or op == 13 {
+        var ok = true
+        if op == 12 { poke(p+2,mem(p+2)+w) }
+        else {
+            let target = native_target(a)
+            ok = cg_intrinsic(target) != 0 or target == optionalrt("rt_quit")
+        }
+        var arg = b
+        while ok and arg != 0 {
+            ok = frame_profile(p,arg,w)
+            arg = mem(arg+5)
+        }
+        ok
+    } else { false }
+}
+
+fn frame_select(body,locals) {
+    let p = alloc(8+locals)
+    var used = 0
+    poke(p,locals)
+    if frame_profile(p,body,1) and mem(p+1) > 0 {
+        for j in 0 until 5 {
+            let row = p+3+j
+            var best = mem(p+2)*2+1
+            for slot in 0 until locals {
+                let score = mem(p+8+slot)
+                if score > best {
+                    best = score
+                    poke(row,slot+1)
+                }
+            }
+            if mem(row) == 0 { break }
+            poke(p+7+mem(row),0)
+            used = used+1
+        }
+        for i in 0 until locals { poke(p+8+i,0) }
+        for j in 0 until used { poke(p+7+mem(p+3+j),13+j) }
+    }
+    if used == 0 { 0 } else { p }
+}
+
+fn frame_register(slot) {
+    let p = mem(105)
+    if p == 0 { 0 }
+    else if p == 1 {
+        if slot >= 5 { fail("Invalid register frame slot.") }
+        slot+13
+    } else if slot >= mem(p) { 0 }
+    else { mem(p+8+slot) }
+}
+
+// Do not use cg_load or cg_save for spills. They refer to the register
+// in the active plan. Direct eight-byte displacements address its home.
+fn frame_spill(save: Bool) {
+    let p = mem(105)
+    if p > 1 {
+        for i in 0 until 5 {
+            let home = mem(p+3+i)
+            if home == 0 { break }
+            if save { r_str(13+i,31,8*(home-1)) }
+            else { r_ldr(13+i,31,8*(home-1)) }
+        }
+    }
+    0
+}

@@ -121,3 +121,7 @@ Before emitting this path the compiler bounds every source intermediate, includi
 ### Delay remainder correction
 
 For a polynomial such as `x = (x*x+i)%d`, the compiler checks nonnegative coefficients and every intermediate over the wider interval from zero through `2*d-1`. A high product using a constant reciprocal gives a quotient at most one too small. Each iteration can retain that wider representative because addition and multiplication preserve the remainder. The final subtraction restores the ordinary result. Other inputs take the checked path. A data-dependent chain of squares still requires one step per iteration.
+
+### Allocate scalar locals across a function
+
+For a scalar function that outgrows the five-register leaf path, [the frame allocator](../compiler/registers.ty) weights reads and writes by loop nesting. A selected local keeps one location across branches and loop backedges. It uses a stack home across function calls. The estimate charges for both the save and restore before choosing a register. Five locals can stay in registers at once. Managed values, scheduler checkpoints and unsupported runtime operations retain conventional frames. This pass works per function. It does not compute interference across the entire call graph.

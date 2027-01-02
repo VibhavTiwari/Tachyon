@@ -63,6 +63,7 @@ compiler/patterns.ty
 compiler/policy.ty
 compiler/process.ty
 compiler/refinements.ty
+compiler/registers.ty
 compiler/residue.ty
 compiler/runtime.ty
 compiler/rv.ty
@@ -356,6 +357,7 @@ tests-native/diagnostics.cases
 tests-native/editor.ty
 tests-native/examples.tsv
 tests-native/fixtures.ty
+tests-native/frame_registers.cases
 tests-native/gates/Tachyon.toml
 tests-native/gates/fixtures/arg.ty
 tests-native/gates/fixtures/path.ty
