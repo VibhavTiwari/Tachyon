@@ -1,0 +1,71 @@
+// case frame-mixed-call pass 701\n
+fn helper(a, b) {
+    var r = a
+    for j in 0 until b { r = r + j }
+    r
+}
+fn sum(n) {
+    var a = 1
+    var b = 2
+    var c = 3
+    var d = 4
+    var e = 5
+    var f = 6
+    for i in 0 until n {
+        a = a + i
+        b = b + c
+        c = c + d
+        d = d + e
+        f = helper(f, 3)
+    }
+    a+b+c+d+e+f
+}
+fn main() { sum(8) }
+
+// case frame-nested-branches pass 39\n
+fn run(n) {
+    var a = 0
+    var b = 0
+    var t = 2
+    var i = 0
+    while i < n {
+        i = i+1
+        if i == 2 { continue }
+        for j in 0 until i {
+            if j == 4 { break }
+            a = a+t
+            b = b+j
+        }
+    }
+    a+b
+}
+fn main() { run(5) }
+
+// case frame-unreachable-error pass 25\n
+fn choose(n) {
+    var x = n
+    var a = 3
+    var b = 1
+    var t = 0
+    for i in 1 to 9 {
+        t = t+a+b
+        x = x+i
+        if i == 3 { return x+t }
+    }
+    n/(x-x)
+}
+fn main() { choose(7) }
+
+// case frame-workspace-check bounds
+fn read(i) {
+    var a = 0
+    var b = 0
+    var t = 0
+    for j in 1 to 10 {
+        a = a+mem(i)
+        b = b+octet(j)
+        t = t+b
+    }
+    a+t
+}
+fn main() { workspace(2); read(-1) }

@@ -17,10 +17,10 @@ fn loop_slot(plan,slot,access) {
         }
     }
     if selected != 0 { selected }
-    else if count >= 5 or (mem(105) != 0 and slot >= 5) { 0 }
+    else if count >= 5 or (mem(105) != 0 and frame_register(slot) == 0) { 0 }
     else {
         let row = plan+2+count*3
-        let reg = if mem(105) == 0 { count+13 } else { slot+13 }
+        let reg = if mem(105) == 0 { count+13 } else { frame_register(slot) }
         poke(row,slot)
         poke(row+1,reg)
         poke(row+2,access)
