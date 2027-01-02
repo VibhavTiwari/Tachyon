@@ -46,6 +46,7 @@ fn main() {
         poke(12,start+size)
         if size > 2 and octet(start) == 0 and octet(start+1) == 70 {
             poke(2,start+3)
+            poke(130,alloc(4))
             mode = checked_program(octet(start+2))
             inc_snapshot(start,mode)
         } else {

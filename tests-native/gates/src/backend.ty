@@ -41,10 +41,18 @@ fn worker_graph(root: String) {
     let compiler = [f"{root}/build/tachyon"]
     let mode = if target_id() == 0 { "P" } else { "Y" }
     let start = put(0, f"\u0000F{mode}")
-    block("request", 0, append_file("live.ty", start))
+    // A dense snapshot of this source would exceed the 64 MiB budget.
+    let end = append_file("live.ty", start)
+    for i in end until end+2097152 { setbyte(i,32) }
+    block("request", 0, end+2097152)
     command(compiler, "request", "graph", "graph-log")
     let n = append_file("graph", 16) - 16
-    ensure(n > 1, "Missing checked graph.")
+    find_text("graph-log", "Parsed and checked once")
+    ensure(n > 2097152 and n < 4194304, "Expected a compact graph.")
+    // The first skip follows the fixed header. Account for the 16-byte
+    // request prefix when looking up the arena base in workspace slot 21.
+    let gap = 2+mem(2+21)-512
+    ensure(mem(2+130) == 1 and gap > 2 and gap+2 < n/8, "Missing token skip.")
     for length in [1, n-1, n+8] {
         let digits = f"{length}"
         let pad = text_slice("0000000000", 0, 10-textlen(digits))
@@ -69,6 +77,15 @@ fn worker_graph(root: String) {
     }
     command(extend(compiler,["4"]), "valid", "last-worker", "")
     ensure(not empty("last-worker"), "The last worker returned no bundle.")
+    for bad in [-1,mem(gap),mem(gap)+1,2147483648] {
+        poke(gap+1,bad)
+        put(0, f"\u0000W9904{pad}{digits}")
+        block("bad-gap", 0, n+16)
+        let err = f"gap-{bad}"
+        let out = f"gap-out-{bad}"
+        ensure(run_files(extend(compiler,["1"]),"bad-gap",out,err) != 0 and empty(out), "Accepted an invalid skip.")
+        find_text(err,"Invalid incremental build data")
+    }
     0
 }
 

@@ -6,7 +6,7 @@
 // 116 jobs, 117 worker (zero links), 118..119 incoming bundle bounds,
 // 120 runtime length, 121..123 function count and ordinal tables,
 // 124 header, 125..127 outgoing chunks, 128 hits, 129 fresh functions,
-// 130 byte cursor while encoding a key (zero for fixed-width fixups).
+// 130 temporary gap list during a snapshot, then byte cursor for keys.
 fn inc_bad() { fail("Invalid incremental build data. Rebuild without the cache.") }
 
 fn inc_digits(start, n) {
@@ -431,18 +431,40 @@ fn inc_remaining(start) {
     if p >= end { fail("The input exceeds the 2 GiB compiler workspace.") }
     p-start
 }
+// The lexer reserves four words per input byte. Record untouched tails in
+// allocation order. No scan for zeros and no change to workspace offsets.
+fn inc_gap(first,stop) {
+    let list = mem(130)
+    let item = alloc(3)
+    poke(item,first*8)
+    poke(item+1,stop*8)
+    if mem(list) == 0 { poke(list,item) } else { poke(mem(list+1)+2,item) }
+    poke(list+1,item)
+    poke(list+2,mem(list+2)+1)
+    poke(list+3,mem(list+3)+(stop-first)*8-16)
+}
 fn inc_snapshot(start,mode) {
     let header = (mem(21)-512)*8
-    let body = mem(1)*8-start
-    // Avoid materialising a large sparse token reservation on disk. This
-    // process already holds the checked graph and can finish it directly.
-    if header+body > 67108864 {
+    let stop = mem(1)*8
+    let list = mem(130)
+    poke(130,0)
+    // Keep both the on-disk transfer and the restored workspace bounded.
+    if header+stop-start-mem(list+3) > 67108864 or stop-start > 1073741824 {
         report("Large checked program. Built in one process.\n")
     } else {
         poke(109,mode)
         if mode < 97 { report("Parsed and checked once for all workers.\n") }
+        poke(130,mem(list+2))
         send(0,header)
-        send(start,body)
+        var item = mem(list)
+        var cursor = start
+        while item != 0 {
+            send(item*8,16)
+            send(cursor,mem(item)-cursor)
+            cursor = mem(item+1)
+            item = mem(item+2)
+        }
+        send(cursor,stop-cursor)
         quit(0)
     }
     0
@@ -477,14 +499,34 @@ fn inc_resume(start) {
     if jobs < 2 or jobs > 16 or worker > jobs or bytes > 67108864 or body < 8 or band(body,7) != 0 or
         body > workspace_words()*8-start-16 { inc_bad() }
     // Verify the snapshot's boundaries before interpreting the graph.
-    if inc_read(0,header) != header or mem(0) != 0 or mem(1)*8 != start+body or
-        mem(21)*8 != header+4096 or mem(20) != 0 or mem(8) <= 0 or mem(17) <= 0 or
-        mem(116) != 0 or mem(12) >= start+body or mem(12) <= start {
+    if inc_read(0,header) != header or mem(0) != 0 or mem(1) <= start/8 or mem(1) > start/8+134217728 or
+        mem(21) != header/8+512 or mem(20) != 0 or mem(8) <= 0 or mem(17) <= 0 or
+        mem(116) != 0 or mem(12) >= start+body or mem(12) <= start or mem(130) < 0 or mem(130) > body/16 {
         poke(3,0)
         inc_bad()
     }
-    if inc_read(start,body) != body { poke(3,0); inc_bad() }
-    let suffix = inc_remaining(start+body)
+    let stop = mem(1)*8
+    var cursor = start
+    var remaining = body
+    // The workspace starts zeroed. Read only the live runs into their
+    // original positions. Check every skip before doing address arithmetic.
+    for i in 0 until mem(130) {
+        if remaining < 16 or inc_read(1280,16) != 16 { poke(3,0); inc_bad() }
+        remaining = remaining-16
+        let first = mem(160)
+        let next = mem(161)
+        if first < cursor or first <= mem(12) or next <= first or next > stop or
+            band(bor(first,next),7) != 0 or first-cursor > remaining {
+            poke(3,0)
+            inc_bad()
+        }
+        if inc_read(cursor,first-cursor) != first-cursor { poke(3,0); inc_bad() }
+        remaining = remaining-(first-cursor)
+        cursor = next
+    }
+    if stop-cursor != remaining or inc_read(cursor,remaining) != remaining { poke(3,0); inc_bad() }
+    poke(130,0)
+    let suffix = inc_remaining(stop)
     if band(suffix,7) != 0 { inc_bad() }
     poke(116,jobs)
     poke(117,worker)
