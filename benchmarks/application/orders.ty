@@ -1,0 +1,65 @@
+// Replay four-byte orders in arrival order. Each side is a 32-level
+// ladder, starting at the best price. Quantities are in lots.
+fn receive(limit: Int) -> Int {
+    var size = 0
+    while size <= limit {
+        let n = readin(size,limit+1-size)
+        if n < 0 { quit(2) }
+        if n == 0 { return size }
+        size = size+n
+    }
+    quit(2)
+    0
+}
+
+fn replay(bytes: Int, book: Int) -> Int {
+    var traded = 0
+    var cancelled = 0
+    for offset in 0 until bytes step 4 {
+        let symbol = octet(offset)
+        let event = octet(offset+1)
+        let level = octet(offset+2)
+        let lots = octet(offset+3)+1
+        if level >= 32 or event >= 6 { quit(2) }
+        let side = band(event,1)
+        let start = book + symbol*64 + side*32
+        if event < 2 {
+            let slot = start+level
+            poke(slot,mem(slot)+lots)
+        } else if event < 4 {
+            let slot = start+level
+            let size = mem(slot)
+            let cut = if size < lots { size } else { lots }
+            poke(slot,size-cut)
+            cancelled = cancelled+cut
+        } else {
+            // Aggressive sells cross bids, aggressive buys cross asks.
+            var left = lots
+            for depth in 0 to level {
+                if left == 0 { break }
+                let slot = start+depth
+                let size = mem(slot)
+                if size > 0 {
+                    let fill = if size < left { size } else { left }
+                    let price = if side == 0 { 99999-depth } else { 100000+depth }
+                    traded = traded+price*fill
+                    poke(slot,size-fill)
+                    left = left-fill
+                }
+            }
+        }
+    }
+    var score = traded + cancelled*17
+    for i in 0 until 16384 {
+        score = score+(i+1)*mem(book+i)
+    }
+    score
+}
+
+fn main() {
+    let book = 524289
+    workspace(book+16384)
+    let size = receive(4194304)
+    if size%4 != 0 { quit(2) }
+    replay(size,book)
+}

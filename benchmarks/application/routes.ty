@@ -1,0 +1,54 @@
+// Each 256 by 256 grid has a blocked border. Nonzero cells are
+// traversable. Distances include a one-step offset to mark visits.
+fn receive(limit: Int) -> Int {
+    var size = 0
+    while size <= limit {
+        let n = readin(size,limit+1-size)
+        if n < 0 { quit(2) }
+        if n == 0 { return size }
+        size = size+n
+    }
+    quit(2)
+    0
+}
+
+fn visit(cell: Int, depth: Int, tail: Int) -> Int {
+    if octet(cell) == 0 { return tail }
+    setbyte(cell,0)
+    poke(131073+tail,cell)
+    poke(196609+tail,depth)
+    tail+1
+}
+
+fn route(base: Int) -> Int {
+    // Validate all four exterior edges before looking at neighbours.
+    for i in 0 until 256 {
+        if octet(base+i) != 0 or octet(base+65280+i) != 0 { quit(2) }
+        if octet(base+i*256) != 0 or octet(base+i*256+255) != 0 { quit(2) }
+    }
+    var tail = visit(base+257,1,0)
+    var head = 0
+    var cost = 0
+    while head < tail {
+        let cell = mem(131073+head)
+        let depth = mem(196609+head)
+        cost = cost+(cell-base+1)*depth
+        head = head+1
+        tail = visit(cell-1,depth+1,tail)
+        tail = visit(cell+1,depth+1,tail)
+        tail = visit(cell-256,depth+1,tail)
+        tail = visit(cell+256,depth+1,tail)
+    }
+    cost
+}
+
+fn main() {
+    workspace(262145)
+    let size = receive(1048576)
+    if size%65536 != 0 { quit(2) }
+    var result = 0
+    for start in 0 until size step 65536 {
+        result = result+route(start)
+    }
+    result
+}
