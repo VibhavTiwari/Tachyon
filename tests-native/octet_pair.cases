@@ -107,3 +107,69 @@ fn decode(i) {
     0
 }
 fn main() { workspace(1); decode(0) }
+
+// case byte-guard-repeat pass 0\n5\n
+fn clear(base) {
+    for i in 0 until 2 {
+        if octet(base+1) != 0 {
+            setbyte(base+1,0)
+            poke(1,base+1)
+        }
+    }
+    print(octet(base+1))
+    mem(1)
+}
+fn main() { workspace(2); setbyte(5,2); clear(4) }
+
+// case byte-guard-value pass 257\n1\n
+fn change(i) {
+    var result = 0
+    for k in 0 until 1 {
+        result = if octet(i) == 0 { 7 } else { setbyte(i,257) }
+    }
+    print(result)
+    octet(i)
+}
+fn main() { workspace(1); setbyte(7,99); change(7) }
+
+// case byte-guard-skip pass 0\n
+fn clear(i) {
+    for k in 0 until 1 {
+        if octet(i) != 0 {
+            setbyte(i,9)
+            poke(1,i)
+        }
+    }
+    octet(i)
+}
+fn main() { workspace(1); clear(0) }
+
+// case byte-guard-word-index bounds
+fn clear(i) {
+    for k in 0 until 1 {
+        if octet(i) != 0 {
+            setbyte(i,9)
+            poke(1,i)
+        }
+    }
+    octet(i)
+}
+fn main() { workspace(1); setbyte(0,7); clear(0) }
+
+// case byte-guard-different-index bounds
+fn clear(i) {
+    for k in 0 until 1 {
+        if octet(i+1) != 0 { setbyte(i+2,0) }
+    }
+    0
+}
+fn main() { workspace(1); setbyte(7,99); clear(6) }
+
+// case byte-guard-overflow overflow
+fn clear(i) {
+    for k in 0 until 1 {
+        if octet(i+1) != 0 { setbyte(i+1,0) }
+    }
+    0
+}
+fn main() { workspace(1); clear(9223372036854775807) }

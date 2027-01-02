@@ -90,3 +90,77 @@ fn cg_byte_run(first) {
         }
     }
 }
+
+// A repeated slot, literal, or checked sum of two such operands cannot
+// change between a byte test and the first statement of its taken arm.
+fn cg_byte_address(n) -> Bool {
+    typ(n) == 1 and (cg_simple(n) or (mem(n) == 9 and (mem(n+1) == 43 or mem(n+1) == 45) and
+        cg_simple(mem(n+2)) and cg_simple(mem(n+3))))
+}
+
+fn cg_same_address(a,b) -> Bool {
+    same_int(a,b) or (mem(a) == 9 and mem(b) == 9 and mem(a+1) == mem(b+1) and
+        same_int(mem(a+2),mem(b+2)) and same_int(mem(a+3),mem(b+3)))
+}
+
+fn cg_byte_action(n,id) -> Bool {
+    mem(n) == 13 and cg_intrinsic(native_target(mem(n+1))) == id
+}
+
+// Keep the checked address live only across the conditional branch.
+// Store exactly once, only on the nonzero path, and preserve the full
+// return value of setbyte. A following word write can reuse the Int index
+// when its destination uses only x0 and x9. Its own guard is mandatory.
+fn cg_byte_store(index,arm,other,unit: Bool,free,tail) {
+    let first = mem(arm+1)
+    let value = mem(mem(first+2)+5)
+    var next = mem(first+5)
+    let reuse = next != 0 and cg_byte_action(next,7) and cg_byte_address(mem(next+2)) and
+        cg_same_address(index,mem(mem(next+2)+5))
+    cg_expr(index,free,0)
+    r_cmp(0,23)
+    cg_test(2,rt("err_bounds"))
+    r_add(9,26,0)
+    r_ldrb(10,9,0)
+    cg_compare(10,31)
+    let empty = emit(0)
+    if reuse { cg_move(1,0) }
+    cg_direct(value,0)
+    r_strb(0,9,0)
+    if reuse {
+        cg_expr(mem(next+2),free,0)
+        cg_inline(7)
+        next = mem(next+5)
+    }
+    if next != 0 { cg_block_from(arm,next,free,if unit { 0 } else { tail }) }
+    if other == 0 { cg_when(empty,pos(),0) }
+    else {
+        let done = emit(0)
+        cg_when(empty,pos(),0)
+        if unit { cg_discard(other,free) } else { cg_expr(other,free,tail) }
+        cg_end(done)
+    }
+    0
+}
+
+fn cg_guarded_byte(n,free,tail) -> Bool {
+    let test = mem(n+1)
+    let op = mem(test+1)
+    let load = mem(test+2)
+    let zero = mem(test+3)
+    if mem(test) != 9 or (op != 256 and op != 257) or mem(zero) != 1 or mem(zero+1) != 0 or
+        not cg_byte_action(load,8) { false }
+    else {
+        let index = mem(load+2)
+        let arm = if op == 257 { mem(n+2) } else { mem(n+3) }
+        let other = if op == 257 { mem(n+3) } else { mem(n+2) }
+        let first = mem(arm+1)
+        if arm == 0 or mem(arm) != 4 or (typ(arm) != 0 and typ(arm) != 1) or
+            not cg_byte_action(first,9) or not cg_byte_address(index) or
+            not cg_same_address(index,mem(first+2)) or not cg_simple(mem(mem(first+2)+5)) { false }
+        else {
+            cg_byte_store(index,arm,other,typ(n) == 0,free,tail)
+            true
+        }
+    }
+}
