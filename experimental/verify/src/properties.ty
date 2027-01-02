@@ -47,3 +47,15 @@ pub fn replay_sample(report: Report) -> Bool {
     for i in 0 until 6 { if path.at(i) != again.witness.at(i) { return false } }
     true
 }
+
+// Recheck successful samples against the original generator arguments.
+// A matching sample never upgrades its classification to Proved.
+pub fn validate_sample(seed: Int, trials: Int, domain: Int, report: Report) -> Bool {
+    match report.verdict { Sampled => 0, _ => { return false } }
+    if report.witness.len() != 0 { return false }
+    let again = sample(seed,trials,domain)
+    match again.verdict {
+        Sampled => report.checked == again.checked and report.reason == again.reason
+        _ => false
+    }
+}

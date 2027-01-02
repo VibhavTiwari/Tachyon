@@ -30,3 +30,9 @@ The [sampler](../experimental/verify/src/properties.ty) calls a deterministic `t
 `sample(1, 32, 128)` uses seed 1 to try up to 32 integers from 0 through 127. Seeds range from 1 to 2,147,483,646. Both sample count and domain size range from 1 to 65,536. Samples can repeat. A passing run only establishes `Sampled`.
 
 The example rounds down when estimating the number of pages. It first fails at input 15. Scanning all smaller inputs finds the minimum counterexample, 9 entries on a page that holds 8. The witness stores the seed, count, domain size, zero-based trial index, failing input and minimum input. `replay_sample(report)` reruns the trial and checks every field. Keep the property and generator unchanged for replay.
+
+## Verify the verdict before relying on it
+
+Call `validate_proof(graph, report)` for a `Proved` result. It traverses the reachable states again using a depth-first stack instead of the original queue. It checks every safety flag and terminal, the number of reachable states, and the report fields. A failed check is never promoted to success. Use `replay` for a reported counterexample.
+
+Call `validate_sample(seed, trials, domain, report)` to reproduce a successful sample. Keep the original inputs and property. Two different trials can have identical summaries. This establishes that the supplied inputs produce the same classification and counts. It does not authenticate a report or prove unsampled cases. Use `replay_sample` for failures.
