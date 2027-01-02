@@ -32,6 +32,10 @@ fn main() {
     let cmd = ["./bin/tachyon", "run", "tests-native/process.ty", "--", "probe", "spaces * $HOME ; & ' 東京", ""]
     require(run_process(cmd) == 73, "Argument or status changed")
     require(time_process(cmd) == -1, "Reported timing for a failed process")
+    require(time_files(cmd,"-","-","-") == -1, "Timed an unsuccessful redirected command")
+    require(time_files(["/bin/cat"],"tests-native/process.ty","-","-") >= 0, "No timing for a redirected command")
+    require(time_files(["/bin/cat"],"tests-native/missing-source","-","-") == -1, "Timed a missing input")
+    require(time_files(["/bin/cat"],"-","tests-native/process.ty","-") == -1, "Accepted an existing destination")
     require(time_process(["./bin/tachyon", "tests-native/process.ty", "--check"]) > 0, "Missing child CPU time")
     var large = "a"
     for i in 0 until 17 { large = concat(large, large) }
