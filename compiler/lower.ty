@@ -1741,7 +1741,9 @@ fn cg_expr(n, free, tail) -> Int {
         cg_expr(a, free, 0)
         cg_immediate(9, 1)
         emit(3405775136) // sub x0, x9, x0
-    } else if op == 13 and b != 0 and mem(b) == 2 and mem(b+4) == 2 and inline_edit(n) and
+    } else if op == 13 and mem(104) != 0 and mem(11) == 112 and mem(157) <= 15 and
+        b != 0 and cg_wide_ops() and cg_local_store(n) { 0 }
+    else if op == 13 and b != 0 and mem(b) == 2 and mem(b+4) == 2 and inline_edit(n) and
             edit_args(b) and cg_take(mem(159),b) {
         // The receiver is dead in this scope. Transfer its owner to the
         // result on identity, otherwise release it after the copy succeeds.

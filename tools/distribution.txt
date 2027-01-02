@@ -56,6 +56,7 @@ compiler/lex.ty
 compiler/linear.ty
 compiler/link.ty
 compiler/literals.ty
+compiler/local_store.ty
 compiler/loop_registers.ty
 compiler/lower.ty
 compiler/machine.ty
@@ -418,6 +419,7 @@ tests-native/laws.ty
 tests-native/limits.ty
 tests-native/linear.cases
 tests-native/loans.ty
+tests-native/local_store.cases
 tests-native/loop_literals.cases
 tests-native/loop_registers.cases
 tests-native/loop_selection.cases
