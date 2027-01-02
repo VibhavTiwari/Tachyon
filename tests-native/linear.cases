@@ -63,3 +63,80 @@ fn main() { for i in 1 to 2 { linear a = 3; break }; 1 }
 // case linear-same-call-twice reject
 fn receive(x,y) { x+y }
 fn main() { linear a = 2; receive(a,a) }
+
+// case linear-break-in-range-bound reject
+fn handoff(ticket) { print(ticket) }
+fn main() {
+    for i in 1 to 2 {
+        linear ticket = i
+        for j in 1 to if i == 1 { break; 1 } else { 1 } { print(j) }
+        handoff(ticket)
+    }
+    100
+}
+
+// case linear-continue-in-while-test reject
+fn handoff(ticket) { print(ticket) }
+fn main() {
+    for i in 1 to 2 {
+        linear ticket = i
+        while if i == 1 { continue; false } else { false } { print(i) }
+        handoff(ticket)
+    }
+    100
+}
+
+// case linear-continue-in-collection reject
+fn handoff(ticket) { print(ticket) }
+fn main() {
+    for i in 1 to 2 {
+        linear ticket = i
+        for n in if i == 1 { continue; [1] } else { [2] } { print(n) }
+        handoff(ticket)
+    }
+    100
+}
+
+// case linear-range-inputs-once pass 9\n
+fn take(n) { n }
+fn main() {
+    linear start = 1
+    linear stop = 5
+    linear stride = 2
+    var count = 0
+    for i in take(start) to take(stop) step take(stride) { count = count+i }
+    count
+}
+
+// case linear-collection-source-once pass 5\n
+fn consume(values: List[Int]) { values }
+fn main() {
+    linear values = [2,3]
+    var count = 0
+    for item in consume(values) { count = count+item }
+    count
+}
+
+// case linear-while-test-repeated reject
+fn check(x) { x > 0 }
+fn main() {
+    linear ticket = 3
+    while check(ticket) { break }
+    0
+}
+
+// case linear-range-input-reused reject
+fn take(n) { n }
+fn main() {
+    linear ticket = 2
+    for i in 1 to take(ticket) { print(i) }
+    take(ticket)
+}
+
+// case linear-input-inside-repeated-loop reject
+fn take(n) { n }
+fn main() {
+    linear ticket = 2
+    for i in 1 to 2 { for j in 1 to take(ticket) { print(j) } }
+    0
+}
