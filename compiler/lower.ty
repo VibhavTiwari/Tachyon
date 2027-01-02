@@ -768,14 +768,16 @@ fn cg_discard(n, free) {
     0
 }
 
-fn cg_block(n, free, tail) {
+fn cg_block(n, free, tail) { cg_block_from(n,mem(n+1),free,tail) }
+
+fn cg_block_from(n, first, free, tail) {
     // The outermost block owns the function inputs as well as its locals.
     let marker = if n == mem(mem(101)+1) { 0 } else { mem(103) }
     // Enforce the active scope independently of the parser's last use.
     let outer = mem(159)
     poke(159,marker)
     let unit = mem(n + 6) == 0
-    var child = mem(n + 1)
+    var child = first
     while child != 0 {
         if mem(child) == 3 and mem(104) != 0 and mem(11) == 112 and mem(157) <= 15 and
             cg_wide_ops() and mem(mem(child+2)) == 13 {
@@ -806,7 +808,8 @@ fn cg_block(n, free, tail) {
 }
 
 fn cg_if(n, free, tail) {
-    if mem(104) != 0 and mem(11) == 112 and cg_wide_ops() and mem(157) <= 15 and cg_choice(n) { 0 }
+    if mem(104) != 0 and mem(11) == 112 and cg_wide_ops() and mem(157) <= 15 and
+        (cg_choice(n) or cg_guarded_byte(n,free,tail)) { 0 }
     else if mem(11) == 112 and cg_wide_ops() and mem(157) <= 15 and cg_ramp(n) { 0 }
     else { cg_if_branches(n,free,tail) }
 }
