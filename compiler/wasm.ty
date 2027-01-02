@@ -101,16 +101,16 @@ fn wasm_loop_end() {
     wasm_const(0)
 }
 
-fn wasm_range(n,t,depth) {
+fn wasm_range(n,t,depth,stop_at,again_at) {
     // Slot numbers are unique. Reserve private bound and step slots for
     // each counter so inner loops and assignments cannot change them.
     let i = mem(n+1)
     let stop = t+3+i*2
     let step = stop+1
     let inclusive = mem(n) == 17
-    wasm_node(mem(n+2),t,depth); wasm_set(i)
-    wasm_node(mem(n+3),t,depth); wasm_set(stop)
-    wasm_node(mem(n+4),t,depth); wasm_set(step)
+    wasm_node(mem(n+2),t,depth,stop_at,again_at); wasm_set(i)
+    wasm_node(mem(n+3),t,depth,stop_at,again_at); wasm_set(stop)
+    wasm_node(mem(n+4),t,depth,stop_at,again_at); wasm_set(step)
     wasm_get(step); wasm_byte(80); wasm_trap_if()
     wasm_loop_start()
     wasm_get(i); wasm_get(stop); wasm_byte(if inclusive {85} else {89})
@@ -118,7 +118,11 @@ fn wasm_range(n,t,depth) {
     wasm_get(step); wasm_const(0); wasm_byte(85)
     wasm_byte(27) // select the end test for the direction
     wasm_byte(13); wasm_byte(1)
-    wasm_node(mem(n+7),t,depth); wasm_byte(26)
+    // A continue branches to this block's end, before the increment.
+    // A break skips both the increment and the loop back-edge.
+    wasm_byte(2); wasm_byte(64)
+    wasm_node(mem(n+7),t,depth,2,0); wasm_byte(26)
+    wasm_byte(11)
     // Passing MAX or MIN ends a range without a spurious overflow trap.
     wasm_get(i); wasm_get(step); wasm_byte(124); wasm_set(t)
     wasm_get(t); wasm_get(i); wasm_byte(83)
@@ -130,7 +134,7 @@ fn wasm_range(n,t,depth) {
 
 // Every expression leaves one i64. Unit statements leave a disposable
 // zero. A condition converts to i32 only at the point of branching.
-fn wasm_node(n,t,depth) -> Int {
+fn wasm_node(n,t,depth,stop_at,again_at) -> Int {
     if depth > 256 { fail("Split this expression into smaller WebAssembly functions.") }
     let op = mem(n)
     let a = mem(n+1)
@@ -140,47 +144,53 @@ fn wasm_node(n,t,depth) -> Int {
     if op == 1 { wasm_const(a) }
     else if op == 2 { wasm_get(a) }
     else if op == 3 {
-        wasm_node(b,t,depth+1)
+        wasm_node(b,t,depth+1,stop_at,again_at)
         wasm_set(a); wasm_const(0)
     } else if op == 4 {
         var item = a
         while item != 0 {
-            wasm_node(item,t,depth+1)
+            wasm_node(item,t,depth+1,stop_at,again_at)
             item = mem(item+5)
             if item != 0 { wasm_byte(26) }
         }
     } else if op == 5 {
-        wasm_node(a,t,depth+1); wasm_byte(167)
+        wasm_node(a,t,depth+1,stop_at,again_at); wasm_byte(167)
         wasm_byte(4); wasm_byte(126)
-        wasm_node(b,t,depth+1)
+        wasm_node(b,t,depth+1,stop_at+1,again_at+1)
         wasm_byte(5)
-        if c == 0 { wasm_const(0) } else { wasm_node(c,t,depth+1) }
+        if c == 0 { wasm_const(0) } else { wasm_node(c,t,depth+1,stop_at+1,again_at+1) }
         wasm_byte(11)
     } else if op == 6 {
         wasm_loop_start()
-        wasm_node(a,t,depth+1); wasm_byte(80)
+        // The condition is enclosed by the two new labels but still
+        // belongs to the outer loop for control transfers.
+        wasm_node(a,t,depth+1,stop_at+2,again_at+2); wasm_byte(80)
         wasm_byte(13); wasm_byte(1)
-        wasm_node(b,t,depth+1); wasm_byte(26)
+        wasm_node(b,t,depth+1,1,0); wasm_byte(26)
         wasm_loop_end()
+    } else if op == 7 or op == 8 {
+        let label = if op == 7 { stop_at } else { again_at }
+        if label < 0 { fail("A loop exit needs an enclosing loop.") }
+        wasm_byte(12); wasm_unsigned(label)
     } else if op == 9 {
-        wasm_node(b,t,depth+1)
+        wasm_node(b,t,depth+1,stop_at,again_at)
         if a == 260 or a == 261 {
             wasm_byte(if a == 260 {167} else {80})
             wasm_byte(4); wasm_byte(126)
-            wasm_node(c,t,depth+1)
+            wasm_node(c,t,depth+1,stop_at+1,again_at+1)
             wasm_byte(5); wasm_const(a-260); wasm_byte(11)
         } else {
-            wasm_node(c,t,depth+1)
+            wasm_node(c,t,depth+1,stop_at,again_at)
             wasm_binary(a,t)
         }
     } else if op == 10 {
-        wasm_const(0); wasm_node(a,t,depth+1); wasm_binary(45,t)
+        wasm_const(0); wasm_node(a,t,depth+1,stop_at,again_at); wasm_binary(45,t)
     } else if op == 11 {
-        wasm_node(a,t,depth+1); wasm_byte(80); wasm_byte(173)
+        wasm_node(a,t,depth+1,stop_at,again_at); wasm_byte(80); wasm_byte(173)
     } else if op == 12 {
         var arg = b
         while arg != 0 {
-            wasm_node(arg,t,depth+1)
+            wasm_node(arg,t,depth+1,stop_at,again_at)
             arg = mem(arg+5)
         }
         wasm_byte(16); wasm_unsigned(mem(a))
@@ -192,16 +202,24 @@ fn wasm_node(n,t,depth) -> Int {
         if mem(low) != 1 or mem(high) != 1 or mem(high+5) != 0 {
             fail("Expected constant Int range endpoints.")
         }
-        wasm_node(b,t,depth+1)
+        wasm_node(b,t,depth+1,stop_at,again_at)
         wasm_byte(34); wasm_unsigned(t) // local.tee
         wasm_const(mem(low+1)); wasm_byte(83) // i64.lt_s
         wasm_get(t); wasm_const(mem(high+1)); wasm_byte(85) // i64.gt_s
         wasm_byte(114) // i32.or
         wasm_trap_if()
         wasm_get(t)
-    } else if op == 17 or op == 18 { wasm_range(n,t,depth+1) }
-    else if op == 23 { wasm_node(a,t,depth+1); wasm_byte(15) }
-    else { fail("This operation needs the native target. Use scalar code without I/O, break or continue.") }
+    } else if op == 13 {
+        let opcode = if isname(a,"rt_band") { 131 } else if isname(a,"rt_bor") { 132 }
+            else if isname(a,"rt_bxor") { 133 } else if isname(a,"rt_shl") { 134 }
+            else if isname(a,"rt_shr") { 136 } else { 0 }
+        if opcode == 0 { fail("This built-in needs the native target.") }
+        wasm_node(b,t,depth+1,stop_at,again_at)
+        wasm_node(mem(b+5),t,depth+1,stop_at,again_at)
+        wasm_byte(opcode)
+    } else if op == 17 or op == 18 { wasm_range(n,t,depth+1,stop_at,again_at) }
+    else if op == 23 { wasm_node(a,t,depth+1,stop_at,again_at); wasm_byte(15) }
+    else { fail("This operation needs the native target. Use scalar code without I/O.") }
     0
 }
 
@@ -219,7 +237,8 @@ fn wasm_function(f) {
             wasm_trap_if()
         }
     }
-    wasm_node(mem(f+1),t,0)
+    // No nested branch can turn these sentinels into valid labels.
+    wasm_node(mem(f+1),t,0,-1024,-1024)
     wasm_byte(11)
     wasm_close(start)
 }
