@@ -353,6 +353,106 @@ fn solve(goal: String, names: List[String], fuel: Int) -> List[String] {
     []
 }
 
+// Search under temporary assumptions when forward chaining stalls. Fuel
+// is shared by siblings, so trying one side of a disjunction consumes the
+// same budget as the other. No proof step is accepted on search alone.
+fn attempt(steps: List[String], left: Int) -> Attempt {
+    if steps.len() > 512 { return Attempt(steps: [], left: left) }
+    Attempt(steps: steps, left: left)
+}
+
+fn introduce(h: String, proof: List[String]) -> List[String] {
+    then_do([concat("assume ",show(h))],proof,"intro")
+}
+
+fn focus(goal: String, names: List[String], active: List[String], fuel: Int) -> Attempt {
+    if fuel <= 0 { return attempt([],0) }
+    var left = fuel-1
+    if active.len() >= 24 { return attempt([],left) }
+    let state = concat(goal,concat(":",names.join(":")))
+    if active.contains(state) { return attempt([],left) }
+    let pending = active.push(state)
+    let tag = textbyte(goal,0)
+    let direct = if tag == 61 { solve(goal,names,8) } else { close(goal,names) }
+    if direct.len() > 0 { return attempt(direct,left) }
+
+    if tag == 62 {
+        let premise = first_part(goal)
+        let result = focus(last_part(goal),names.push(premise),pending,left)
+        return attempt(introduce(premise,result.steps),result.left)
+    }
+    if tag == 38 {
+        let a = focus(first_part(goal),names,pending,left)
+        if a.steps.len() == 0 { return a }
+        let b = focus(last_part(goal),names,pending,a.left)
+        return attempt(then_do(a.steps,b.steps,"pair"),b.left)
+    }
+    if tag == 124 {
+        let a = focus(first_part(goal),names,pending,left)
+        if a.steps.len() > 0 {
+            return attempt(a.steps.push(concat("left ",show(last_part(goal)))),a.left)
+        }
+        let b = focus(last_part(goal),names,pending,a.left)
+        if b.steps.len() > 0 {
+            return attempt(b.steps.push(concat("right ",show(first_part(goal)))),b.left)
+        }
+        left = b.left
+    }
+
+    // Project compound premises while retaining their derivations. An
+    // arbitrary fact can only enter a subproof through assume/intro.
+    var facts = names
+    var paths: List[List[String]] = []
+    for h in names { paths = paths.push([concat("hyp ", show(h))]) }
+    var index = 0
+    while index < facts.len() and facts.len() <= 94 {
+        let h = facts.at(index)
+        if textbyte(h,0) == 38 {
+            facts = facts.push(first_part(h)).push(last_part(h))
+            paths = paths.push(paths.at(index).push("first")).push(paths.at(index).push("second"))
+        }
+        index = index+1
+    }
+    // Prefer an implication yielding the goal or a contradiction. If its
+    // conclusion is intermediate, derive the goal conditionally and apply it.
+    for pass in 0 until 3 {
+        for i in 0 until facts.len() {
+            if left <= 0 { return attempt([],0) }
+            let h = facts.at(i)
+            let kind = textbyte(h,0)
+            if kind == 62 and pass != 1 {
+                let q = last_part(h)
+                let final = q == goal or q == "!"
+                if (pass == 0) != final or facts.contains(q) { continue }
+                let needed = focus(first_part(h),names,pending,left)
+                left = needed.left
+                let fact = then_do(paths.at(i),needed.steps,"apply")
+                if fact.len() == 0 { continue }
+                if q == goal { return attempt(fact,left) }
+                if q == "!" { return attempt(fact.push(concat("absurd ",show(goal))),left) }
+                let result = focus(goal,names.push(q),pending,left)
+                left = result.left
+                let proof = then_do(introduce(q,result.steps),fact,"apply")
+                if proof.len() > 0 { return attempt(proof,left) }
+            }
+            if kind == 124 and pass == 1 {
+                let a = first_part(h)
+                let b = last_part(h)
+                if facts.contains(a) or facts.contains(b) { continue }
+                let first = focus(goal,names.push(a),pending,left)
+                left = first.left
+                if first.steps.len() == 0 { continue }
+                let second = focus(goal,names.push(b),pending,left)
+                left = second.left
+                let branches = then_do(introduce(a,first.steps),introduce(b,second.steps),"cases")
+                let proof = then_do(branches,paths.at(i),"apply")
+                if proof.len() > 0 { return attempt(proof,left) }
+            }
+        }
+    }
+    attempt([],left)
+}
+
 pub fn checked(goal: String, proof: List[String]) -> Bool {
     var lines: List[String] = []
     var size = 0
@@ -371,7 +471,8 @@ pub fn search(goal: String) -> Result[String, String] {
     if not formula(expression) { return Err("Expected a proposition.") }
     if textlen(expression) > 128 { return Err("Unresolved. This goal exceeds the search budget.") }
     let names: List[String] = []
-    let proof = solve(expression, names, 12)
+    var proof = solve(expression, names, 12)
+    if proof.len() == 0 { proof = focus(expression,names,[],384).steps }
     if not checked(goal, proof) { return Err("Unresolved. Supply a proof or simplify the goal.") }
     Ok(proof.join("\n"))
 }
@@ -485,4 +586,46 @@ test "congruence under arithmetic operators replays and respects both operands" 
             Err(_) => { assert true }
         }
     }
+}
+
+test "construct a missing premise and split disjunctions inside the context" {
+    for goal in ["A and (B or C) -> (A and B) or (A and C)",
+        "(A and B) or (A and C) -> A and (B or C)",
+        "(A and B -> C) -> A -> B -> C",
+        "(A or B -> C) -> B -> C",
+        "((A -> B) -> C) -> B -> C",
+        "(A -> B -> C) -> (A -> B) -> A -> C",
+        "(A or B) and (A -> C) and (B -> C) -> C",
+        "((A and B -> C) and (C and D -> E)) -> A -> B -> D -> E",
+        "((A and B) -> false) -> A -> B -> C",
+        "(x = y and y = z -> A) -> x = y -> y = z -> A",
+        "(x = y or x = z) and y = z -> x = z",
+        "((A -> B) -> (C or D)) -> B -> (D -> C) -> C",
+        "(A or B or C) -> (B or C or A)",
+        "((P -> Q) -> R) -> (P -> Q) -> R"] {
+        match search(goal) {
+            Ok(script) => {
+                let lines = script.split("\n")
+                assert checked(goal,lines)
+                assert not checked(goal,lines.pop())
+                assert not checked(goal,lines.update(0,"hyp Z"))
+            }
+            Err(reason) => { print(goal); print(reason); assert false }
+        }
+    }
+    for bad in ["A -> B",
+        "((A -> B) -> A) -> A",
+        "A or (A -> false)",
+        "(A and B -> C) -> A -> C",
+        "(A or B) and (A -> C) -> C",
+        "((A and B) -> false) -> A -> C",
+        "(A -> B) -> (B -> A) -> A",
+        "(A -> A) -> A",
+        "x = y or y = z -> x = z",
+        "A -"] {
+        match search(bad) { Ok(_) => { print(bad); assert false }, Err(_) => { assert true } }
+    }
+    let expr = canonical("(A and B -> C) -> A -> B -> C")
+    assert focus(expr,[],[],1).steps.len() == 0
+    assert focus(expr,[],[],48).steps.len() > 0
 }

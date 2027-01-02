@@ -51,7 +51,7 @@ fn encode(s: String, depth: Int) -> String {
     var op = text_slice(s, at, at + 1)
     var right = at + 1
     if op == "-" {
-        if textbyte(s, right) != 62 { return "" }
+        if right >= size or textbyte(s, right) != 62 { return "" }
         right = right + 1
         op = ">"
     }
@@ -103,7 +103,7 @@ test "infix precedence and associativity" {
 }
 
 test "malformed goals cannot be normalized to theorems" {
-    for item in ["(A", "A)", "A - B", "A + ", "*", "", "AA", "0 0", "((A) (B))", "A ->", "succ()", "A\nB", "Aπ", "A + ~n", "(0 + n)) = n"] {
+    for item in ["(A", "A)", "A - B", "A -", "-", "A + ", "*", "", "AA", "0 0", "((A) (B))", "A ->", "succ()", "A\nB", "Aπ", "A + ~n", "(0 + n)) = n"] {
         assert canonical(item) == ""
     }
 }
