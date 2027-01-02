@@ -78,7 +78,7 @@ fn signature(expand: Bool, strict: Bool) {
         var t = 1
         if accept(58) {
             if range_annotation() {
-                if expand or mem(f+44) != 0 { fail("Use an Int range on a regular function input.") }
+                if expand { fail("Use an Int range on a regular function input.") }
                 if bounds == 0 { bounds = alloc(16) }
                 poke(bounds+n,range_bounds())
             } else { t = readtype() }

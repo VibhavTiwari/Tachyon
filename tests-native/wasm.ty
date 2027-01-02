@@ -97,6 +97,16 @@ fn check() -> Result[Int,String] {
     if not has_guard(size,1,1,12) or not has_guard(size,2,125,3) {
         return Err("Missing a parameter or assignment range check.")
     }
+    let capacity = "fn room(n:Int, max:Int) -> Bool budget(8) { n >= 0 and n <= max }\n"
+    let parity = "fn even(n:Int) -> Bool budget(8) { n%2 == 0 }\n"
+    let reserve = "fn reserve(max:Int, n:Int[1 to 32 where room(max) and even]) { n }\n"
+    write_scratch(src,[capacity,parity,reserve,"fn main() { reserve(10,6) }"].join(""))?
+    if run_process(app) != 0 { return Err("Could not compile dependent input checks.") }
+    let end = read_block(open_file(dest)?,0,1024)
+    if not has_guard(end,4,1,32) or not contains_bytes(end,[32,0,16,0,80,4,64,0,11]) or
+       not contains_bytes(end,[16,1,80,4,64,0,11]) {
+        return Err("An input interval or a dependent predicate lost its guard.")
+    }
     if run_files([tool,src,f"{dir}/éabcd"],"-","-","-") != 1 { return Err("Invalid suffix mishandled.") }
     if run_files([tool,src,src],"-","-","-") != 1 { return Err("Accepted a .ty destination.") }
     write_scratch(second,"fn main() { 1 }")?
