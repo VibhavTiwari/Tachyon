@@ -48,14 +48,27 @@ fn worker_graph(root: String) {
     for length in [1, n-1, n+8] {
         let digits = f"{length}"
         let pad = text_slice("0000000000", 0, 10-textlen(digits))
-        put(0, f"\u0000W0104{pad}{digits}")
+        put(0, f"\u0000W9904{pad}{digits}")
         block("request", 0, n+16)
         let err = f"invalid-{length}"
         let out = f"partial-{length}"
-        let status = run_files(compiler, "request", out, err)
+        let status = run_files(extend(compiler, ["1"]), "request", out, err)
         ensure(status != 0 and empty(out), f"Accepted an incorrect graph length of {length}.")
         find_text(err, "Invalid incremental build data")
     }
+    let digits = f"{n}"
+    let pad = text_slice("0000000000", 0, 10-textlen(digits))
+    put(0, f"\u0000W9904{pad}{digits}")
+    block("valid", 0, n+16)
+    for slot in ["0","-1","01","5","x",""] {
+        let args = if slot == "" { compiler } else { extend(compiler,[slot]) }
+        let err = f"bad-slot-{slot}"
+        let out = f"slot-{slot}"
+        ensure(run_files(args,"valid",out,err) != 0 and empty(out), "Accepted an invalid worker slot.")
+        find_text(err,"Invalid incremental build data")
+    }
+    command(extend(compiler,["4"]), "valid", "last-worker", "")
+    ensure(not empty("last-worker"), "The last worker returned no bundle.")
     0
 }
 

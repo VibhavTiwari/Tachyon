@@ -140,7 +140,7 @@ fn input_files(tmp: String) -> Result[Int,String] {
     setbyte(0,native_mode())
     var end = 1
     for id in names { end = copy_source(f"./compiler/{id}.ty",end)? }
-    if target_id() == 0 { end = copy_source("./bootstrap/compat.ty",end)? }
+    end = copy_source("./bootstrap/compat.ty",end)?
     write_block(f"{tmp}/first",0,end)?
     setbyte(1,0)
     end = bytes(2,"S\n")
