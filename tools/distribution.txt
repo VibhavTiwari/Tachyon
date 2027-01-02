@@ -83,6 +83,7 @@ docs/json.md
 docs/l2.md
 docs/language.md
 docs/live.md
+docs/model-checking.md
 docs/numeric.md
 docs/numerics.md
 docs/ownership.md
@@ -288,6 +289,9 @@ experimental/training/batch.ty
 experimental/training/learn/dependencies.txt
 experimental/training/learn/src/learn.ty
 experimental/training/network/src/attention.ty
+experimental/verify/Tachyon.toml
+experimental/verify/src/main.ty
+experimental/verify/src/models.ty
 experimental/web/Tachyon.toml
 experimental/web/src/html.ty
 experimental/web/src/main.ty
