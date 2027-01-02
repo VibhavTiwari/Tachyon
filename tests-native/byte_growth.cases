@@ -1,0 +1,71 @@
+// case growth-bytes-crosses-allocator-cutoff pass 8192\n1044480\n255\n
+fn main() {
+    var data = bytes()
+    for i in 0 until 8192 { data = data.append(i%256) }
+    print(data.len())
+    print(data.sum())
+    data.last()
+}
+
+// case growth-bytes-snapshots-and-views pass 6\n5\n104\n261\n
+fn main() {
+    var data = bytes()
+    for i in 1 to 3 { data = data.push(i) }
+    let saved = data
+    var suffix = data.pop_front()
+    let view = suffix
+    suffix = suffix.push_back(99)
+    data = data.append(255)
+    print(saved.sum())
+    print(view.sum())
+    print(suffix.sum())
+    data.sum()
+}
+
+// case growth-bytes-staged-read pass 3\n13\n
+fn main() {
+    var data = bytes([3,5])
+    data = data.append(data.last())
+    print(data.len())
+    data.sum()
+}
+
+// case growth-bytes-staged-rebinding pass 23\n
+fn main() {
+    var data = bytes([5,11])
+    data = data.append(if true { data = bytes([200]); 7 } else { 2 })
+    data.sum()
+}
+
+// case growth-bytes-reuse-empty-storage pass 32768\n
+fn main() {
+    var sum = 0
+    for j in 0 until 128 {
+        var data = bytes()
+        for i in 0 until 256 { data = data.append(i) }
+        sum = sum+data.len()
+    }
+    sum
+}
+
+// case growth-bytes-invalid-in-spare-capacity byte
+fn main() {
+    var data = bytes()
+    for i in 0 until 3 { data = data.append(i*128) }
+    data.len()
+}
+
+// case growth-bytes-invalid-in-shared-buffer byte
+fn main() {
+    var data = bytes([1])
+    let saved = data
+    data = data.push(-1)
+    saved.len()
+}
+
+// case growth-bytes-overflow-before-validation overflow
+fn main() {
+    var data = bytes()
+    for i in 0 until 2 { data = data.push(i+9223372036854775807-9223372036854775807) }
+    data.len()
+}

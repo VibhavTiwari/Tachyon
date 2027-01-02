@@ -2577,7 +2577,8 @@ fn runtime() {
     if band(groups,33554432) != 0 { file_metadata() }
     host_info(groups)
     if band(groups,4194304) != 0 { read_file_block() }
-    if band(groups,8388608) != 0 { runtime_grow_push() }
+    if band(groups,8388608) != 0 { runtime_grow_push(false) }
+    if band(groups,140737488355328) != 0 { runtime_grow_push(true) }
     if band(groups,65536) != 0 { runtime_sort() }
     if band(groups,131072) != 0 { runtime_take() }
     if mem(151) == 1 { index_storage() }
@@ -2594,45 +2595,62 @@ fn runtime() {
 // A replacing or final-use scalar append reaches this routine. A rebound slot,
 // independent alias, view or non-inline representation must copy.
 // The allocator clears header word -16. It holds capacity only on a
-// plain, inline list with no owned children. Length remains public.
-fn runtime_grow_push() {
-    r_label("rt_grow_push")
+// plain, inline list or Bytes with no owned children. Capacity counts
+// elements. Ordinary constructors need no slack and begin at capacity 0.
+// Select the element width at compile time, including both copy paths.
+fn runtime_grow_push(packed: Bool) {
+    let copy = if packed { "rt_byte_push" } else { "rt_push" }
+    let grow = if packed { ".grow.bytes" } else { ".grow.more" }
+    if packed {
+        r_label("rt_grow_bytes")
+        r_mov_imm(9,255)
+        r_cmp(1,9)
+        r_b_cond(8,"err_byte")
+    } else { r_label("rt_grow_push") }
     r_cmp(0,3)
-    r_b_cond(1,"rt_push")
+    r_b_cond(1,copy)
     r_sub_imm(9,0,32)
     r_ldr(10,9,0)
     r_cmp(10,2)
-    r_b_cond(1,"rt_push")
+    r_b_cond(1,copy)
     r_ldr(10,9,8)
     r_cmp(10,31)
-    r_b_cond(1,"rt_push")
+    r_b_cond(1,copy)
     r_ldr(4,0,8)
     r_add_imm(10,0,24)
     r_cmp(4,10)
-    r_b_cond(1,"rt_push")
+    r_b_cond(1,copy)
     r_ldr(6,0,0)
     r_ldr(10,9,16)
     r_cmp(6,10)
-    r_b_cond(2,".grow.more")
-    r_mov_imm(9,8)
-    r_mul(9,6,9)
-    r_add(9,4,9)
-    r_str(1,9,0)
+    r_b_cond(2,grow)
+    if packed {
+        r_add(9,4,6)
+        r_strb(1,9,0)
+    } else {
+        r_mov_imm(9,8)
+        r_mul(9,6,9)
+        r_add(9,4,9)
+        r_str(1,9,0)
+    }
     r_add_imm(6,6,1)
     r_str(6,0,0)
     // Return the borrowed buffer. The caller transfers it on identity
     // or retains it before releasing a staged receiver.
     r_ret()
-    r_label(".grow.more")
+    r_label(grow)
     r_mov_imm(9,576460752303422000)
     r_cmp(6,9)
-    r_b_cond(8,"rt_push")
+    r_b_cond(8,copy)
     r_mov(13,30)
     r_add(2,6,6)
     r_add_imm(2,2,4)
-    r_mov_imm(9,8)
-    r_mul(0,2,9)
-    r_add_imm(0,0,24)
+    if packed { r_add_imm(0,2,24) }
+    else {
+        r_mov_imm(9,8)
+        r_mul(0,2,9)
+        r_add_imm(0,0,24)
+    }
     r_bl("rt_alloc")
     r_sub_imm(9,0,16)
     r_str(2,9,0)
@@ -2641,8 +2659,13 @@ fn runtime_grow_push() {
     r_add_imm(5,0,24)
     r_str(5,0,8)
     r_str(31,0,16)
-    r_bl(".seq.copy")
-    r_str(1,5,0)
+    if packed {
+        r_bl(".byte.copy")
+        r_strb(1,5,0)
+    } else {
+        r_bl(".seq.copy")
+        r_str(1,5,0)
+    }
     r_mov(30,13)
     r_ret()
 }

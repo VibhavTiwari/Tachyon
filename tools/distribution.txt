@@ -367,6 +367,7 @@ tests-native/backend.cases
 tests-native/bootstrap.ty
 tests-native/budgets.ty
 tests-native/buffers.ty
+tests-native/byte_growth.cases
 tests-native/byte_vectors.cases
 tests-native/cache.ty
 tests-native/collections.cases
