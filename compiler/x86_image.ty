@@ -369,6 +369,8 @@ fn x86_instruction(i,w) {
         x86_save(d,0)
     } else if w == 2470460416 {
         x86_4(77,15,191,228) // movsx r12,r12w
+    } else if w >= 2017460512 and w <= 2017460512+30*4096 and band(w,4095) == 288 {
+        x86_4(76,15,183,99); x86_byte(shr(w-2017460512,12)) // movzx r12,word [rbx+offset]
     } else if w == 2019584832 {
         x86_get(0,26)
         x86_4(78,15,183,36) // movzx r12,word ptr [rax+r12]
