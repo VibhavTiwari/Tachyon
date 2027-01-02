@@ -1,0 +1,171 @@
+module raster
+from board import begin
+from board import screen
+from board import apply
+from board import decimal
+
+// The top-down, 32-bit BMP has a 54-byte header. The pixel buffer is
+// tightly packed BGRX, four bytes per pixel. All coordinates are pixels.
+fn put(at: Int, n: Int) {
+    for i in 0 until 4 { setbyte(at+i,band(shr(n,8*i),255)) }
+    0
+}
+
+fn box(x: Int, y: Int, width: Int, height: Int, colour: Int) {
+    let a = band(colour,255)
+    let b = band(shr(colour,8),255)
+    let c = band(shr(colour,16),255)
+    for row in y until y+height {
+        var p = 54+3200*row+4*x
+        for col in 0 until width {
+            setbyte(p,a)
+            setbyte(p+1,b)
+            setbyte(p+2,c)
+            setbyte(p+3,0)
+            p = p+4
+        }
+    }
+    0
+}
+
+// Five columns, seven rows, most significant row first. The alphabet
+// also determines the fallback glyph for unsupported characters.
+fn label(s: String, x: Int, y: Int, scale: Int, colour: Int, cells: Int) {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 /.-?"
+    let masks = [15621670449,32801506878,16660316687,32801080894,33840644639,33840644624,
+        16660547119,18842895921,33424543903,7585466956,18879369809,17734058527,
+        19182306865,19119394417,15621211694,32801505808,15621215821,32801509969,
+        16660235326,33424543876,18842437166,18842436932,18842572458,18834663985,
+        18834657412,33321787935,15623448110,4701950094,15603929375,32247317566,
+        2359917634,33840628798,15587034670,33321787656,15621113390,15621129262,
+        0,1109533200,396,1015808,15603929092]
+    var pos = 0
+    for i in 0 until textlen(s) {
+        let c = textbyte(s,i)
+        if c >= 128 and c < 192 { continue }
+        if pos == cells { break }
+        let key = if c >= 97 and c <= 122 { c-32 } else { c }
+        var glyph = masks.last()
+        for j in 0 until textlen(letters) {
+            if textbyte(letters,j) == key { glyph = masks.at(j); break }
+        }
+        for k in 0 until 35 {
+            if band(shr(glyph,34-k),1) == 1 {
+                box(x+(6*pos+k%5)*scale,y+(k/5)*scale,scale,scale,colour)
+            }
+        }
+        pos = pos+1
+    }
+    0
+}
+
+fn sky() {
+    for row in -44 to 44 {
+        var half = 44
+        while half*half+row*row > 1936 { half = half-1 }
+        box(648-half,65+row,half*2+1,1,16371575)
+    }
+    let heights = [18,27,65,42,26,33,52,30,68,34,54,89]
+    for i in 0 until 12 {
+        let h = heights.at(i)
+        box(512+24*i,152-h,24,h,4290153)
+        box(521+24*i,158-h,7,3,16371575)
+    }
+    let front = [8,17,19,9,13,28,22,18,9,18,33,26,29,54,22]
+    for i in 0 until 15 {
+        let h = front.at(i)
+        box(470+22*i,152-h,22,h,1061936)
+    }
+    0
+}
+
+fn button(x: Int, s: String, active: Bool) {
+    box(x,169,108,44,if active {1457208} else {16777215})
+    label(s,x+17,184,2,if active {16777215} else {1457208},6)
+    0
+}
+
+fn card(row: Row, top: Int) {
+    let ink = if row.complete {3760213} else {1457208}
+    box(24,top,752,70,16777215)
+    box(44,top+22,26,26,ink)
+    if row.complete {
+        for i in 0 to 5 { box(48+i,top+34+i,3,3,16777215) }
+        for i in 0 to 10 { box(53+i,top+39-i,3,3,16777215) }
+    } else { box(46,top+24,22,22,16777215) }
+    label(row.item.category,90,14+top,2,3760213,45)
+    label(row.item.title,90,38+top,2,ink,45)
+    label(f"{row.item.minutes} MIN",660,28+top,2,ink,8)
+    0
+}
+
+// Paint the same view used by the HTML backend. A host can display the
+// pixel array starting at byte 54, or pass the entire file to a BMP reader.
+pub fn paint(view: View) -> Result[Int,String] {
+    if view.count < 1 or view.count > 16 or view.visible.len() > view.count or
+       view.completed < 0 or view.completed > view.count { return Err("Invalid view.") }
+    let rows = if view.visible.len() == 0 { 1 } else { view.visible.len() }
+    let height = 246+rows*80
+    let size = 54+3200*height
+    if workspace_size() == 0 { workspace(610407) }
+    if workspace_size() < size { return Err("Reserve a larger frame buffer.") }
+    for i in 0 until 54 { setbyte(i,0) }
+    setbyte(0,66); setbyte(1,77)
+    put(2,size); put(10,54); put(14,40); put(18,800); put(22,-height)
+    setbyte(26,1); setbyte(28,32); put(34,3200*height)
+    box(0,0,800,height,16053230)
+    box(0,0,800,152,1457208)
+    sky()
+    label(view.eyebrow,30,20,2,16777215,36)
+    label(view.title,30,53,3,16777215,24)
+    label(f"{view.completed} OF {view.count} DONE / {view.remaining} MIN LEFT",30,94,2,16777215,36)
+    box(30,125,420,7,4548451)
+    box(30,125,420*view.completed/view.count,7,16371575)
+    let mode = match view.state.filter { All => 0, Open => 1, Closed => 2 }
+    button(24,"ALL",mode == 0)
+    button(140,"OPEN",mode == 1)
+    button(256,"DONE",mode == 2)
+    button(668,"RESET",false)
+    for i in 0 until view.visible.len() { card(view.visible.at(i),230+80*i) }
+    if view.visible.len() == 0 { label("NO ITEMS IN THIS VIEW",24,256,2,1457208,40) }
+    Ok(size)
+}
+
+pub fn hit(view: View, x: Int, y: Int) -> Option[Action] {
+    if y >= 169 and y < 213 {
+        if x >= 24 and x < 132 { return Some(Show(All)) }
+        if x >= 140 and x < 248 { return Some(Show(Open)) }
+        if x >= 256 and x < 364 { return Some(Show(Closed)) }
+        if x >= 668 and x < 776 { return Some(Reset) }
+    }
+    if x >= 24 and x < 776 and y >= 230 and y < 1510 {
+        let row = (y-230)/80
+        if row < view.visible.len() and (y-230)%80 < 70 {
+            return Some(Toggle(view.visible.at(row).key))
+        }
+    }
+    None
+}
+
+pub fn snapshot(model: Board) -> Result[Int,String] {
+    var view = screen(model,begin())?
+    var i = 1
+    while true {
+        match arg(i) {
+            Err(reason) => { if reason != "argument" { return Err(reason) }; break }
+            Ok(value) => {
+                if i > 127 { return Err("Use at most 64 pairs of coordinates.") }
+                let x = decimal(value)?
+                let y = decimal(arg(i+1)?)?
+                match hit(view,x,y) {
+                    Some(action) => { view = screen(model,apply(model,view.state,action)?)? }
+                    None => { return Err("Choose a visible control.") }
+                }
+            }
+        }
+        i = i+2
+    }
+    let size = paint(view)?
+    if send(0,size) != 0 { return Err("Cannot write the frame.") }
+    Ok(0)
+}

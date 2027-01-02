@@ -58,7 +58,7 @@ pub fn screen(model: Board, state: State) -> Result[View,String] {
 
 // No coercion or partial parsing. Repeated fields, extra fields and unknown
 // encodings cannot describe one of the form submissions produced here.
-fn decimal(s: String) -> Result[Int,String] {
+pub fn decimal(s: String) -> Result[Int,String] {
     if textlen(s) == 0 or textlen(s) > 5 { return Err("Invalid number.") }
     if textlen(s) > 1 and textbyte(s,0) == 48 { return Err("Use an unpadded number.") }
     var value = 0
