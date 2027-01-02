@@ -107,4 +107,19 @@ fn main() { half(42) }
 
 This prints 21. The compiler checks the predicate signature and its budget. Execution checks the value before entering the body. A false predicate stops the program. This also applies to an initial binding or a later assignment to a variable declared with the same annotation. Each input expression runs once. The check is present in both binary modes and in WebAssembly.
 
-Use a single named function with a plain Int input, explicit Bool result and a finite budget with zero allocations and copies. Arithmetic checks inside the rule still apply. Integer intervals also check direct literals during compilation. Named predicates run at the boundary and do not constitute a symbolic proof. Arithmetic results have the ordinary Int type.
+Each predicate needs a plain Int first input, an explicit Bool result and a finite budget with zero allocations and copies. Arithmetic checks inside the rule still apply. Integer intervals also check direct literals during compilation. Named predicates run at the boundary and do not constitute a symbolic proof. Arithmetic results have the ordinary Int type.
+
+### Relate several values
+
+```tachyon
+fn room(n: Int, max: Int) -> Bool budget(8) { n >= 0 and n <= max }
+fn even(n: Int) -> Bool budget(8) { n % 2 == 0 }
+fn reserve(max: Int, n: Int[1 to 32 where room(max) and even]) { n }
+fn main() { reserve(10, 6) }
+```
+
+This prints 6. The interval checks the number first. Then `room(max)` checks `room(n, max)`, followed by `even(n)`. Calling `reserve(4, 6)` fails the capacity check. Calling `reserve(10, 5)` fails the even-number check. The first failing condition stops evaluation.
+
+- The value being checked is always the first argument. Additional arguments can be Int or Bool literals, immutable locals or parameters of either type. A function input may also depend on a later parameter. The checks run after evaluating all arguments and before entering the function body.
+- Keep calculations outside the annotation. For example, use `let limit = available - reserved` before `var count: Int[where room(limit)] = 2`. A mutable limit could change after the check, so the compiler rejects it.
+- Combine up to sixteen predicates, with at most fifteen additional arguments per predicate. Use the same syntax on concrete Int parameters in generic functions. All predicates contribute to a budgeted caller's declared cost.

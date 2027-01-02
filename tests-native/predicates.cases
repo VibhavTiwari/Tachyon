@@ -49,3 +49,111 @@ fn main() { let n: Int[where allowed] = 1; n }
 fn small(n: Int) -> Bool budget(4) { n < 100 }
 strict fn from_small(n: Int[where small]) budget(30) { n * 2 }
 fn main() { from_small(10) }
+
+// case predicate-relational pass 6\n
+fn room(n:Int, max:Int) -> Bool budget(8) { n >= 0 and n <= max }
+fn even(n:Int) -> Bool budget(8) { n%2 == 0 }
+fn reserve(max:Int, n:Int[1 to 32 where room(max) and even]) { n }
+fn main() { reserve(10,6) }
+
+// case predicate-relational-later-input predicate
+fn room(n:Int, max:Int) -> Bool budget(8) { n >= 0 and n <= max }
+fn reserve(n:Int[where room(max)], max:Int) { n }
+fn main() { reserve(7,4) }
+
+// case predicate-relational-write predicate
+fn room(n:Int, max:Int) -> Bool budget(8) { n >= 0 and n <= max }
+fn main() {
+    let limit = 9
+    var count: Int[where room(limit)] = 3
+    count = 10
+    count
+}
+
+// case predicate-relational-arguments pass 42\n
+fn proof(n:Int, lo:Int, hi:Int, active:Bool) -> Bool budget(12) {
+    active and n >= lo and n <= hi
+}
+fn main() {
+    let limit = 90
+    let x: Int[where proof(-2,limit,true)] = 42
+    x
+}
+
+// case predicate-relational-step pass 8\n10\n
+fn checked(n:Int,enabled:Bool) -> Bool budget(8) { enabled and n != 0 }
+fn add(n:Int, count:Int[where checked(true)]) { n+count }
+fn main() { print(add(2,6)); add(4,6) }
+
+// case predicate-relational-many pass 7\n
+fn valid(n:Int,a:Int,b:Int,c:Int,d:Int,e:Int,f:Int,g:Int,h:Int,i:Int) -> Bool budget(12) { n == h+i }
+fn main() { let n: Int[where valid(1,2,3,4,5,6,7,3,4)] = 7; n }
+
+// case predicate-relational-generic pass 2\ntrue\n
+fn over(n:Int, min:Int) -> Bool budget(5) { n >= min }
+fn keep[T](x:T, min:Int, count:Int[where over(min)]) -> T { x }
+fn main() { print(keep(2,3,4)); keep(true,2,3) }
+
+// case predicate-relational-generic-trap predicate
+fn over(n:Int, min:Int) -> Bool budget(5) { n >= min }
+fn keep[T](x:T, min:Int, count:Int[where over(min)]) -> T { x }
+fn main() { let x = keep(2,3,4); keep(true,2,1) }
+
+// case predicate-relational-once pass 101\n8\n
+fn sample() { print(101); 8 }
+fn up(n:Int,a:Int) -> Bool budget(6) { n >= a }
+fn down(n:Int,b:Int) -> Bool budget(6) { n <= b }
+fn main() { let n: Int[0 to 15 where up(2) and down(12)] = sample(); n }
+
+// case predicate-relational-first-trap predicate
+fn nonzero(n:Int) -> Bool budget(5) { n != 0 }
+fn reciprocal(n:Int) -> Bool budget(8) { 10/n > 0 }
+fn main() { let n: Int[where nonzero and reciprocal] = 0; n }
+
+// case predicate-relational-interval-first refinement
+fn reciprocal(n:Int) -> Bool budget(8) { 10/n > 0 }
+fn valid(n: Int[1 to 10 where reciprocal]) { n }
+fn main() { let x = 0; valid(x) }
+
+// case predicate-relational-literal-outside reject
+fn reciprocal(n:Int) -> Bool budget(8) { 10/n > 0 }
+fn valid(n: Int[1 to 10 where reciprocal]) { n }
+fn main() { valid(0) }
+
+// case predicate-relational-both-count reject
+fn first(n:Int) -> Bool budget(4) { n > 0 }
+fn second(n:Int) -> Bool budget(4) { n < 12 }
+fn valid(n: Int[where first and second]) budget(15) { n }
+fn main() { valid(8) }
+
+// case predicate-relational-mutating reject
+fn valid(n:Int, hi:Int) -> Bool budget(5) { n <= hi }
+fn main() { var limit = 7; let n: Int[where valid(limit)] = 6; limit = 4; n }
+
+// case predicate-relational-missing reject
+fn valid(n:Int, hi:Int) -> Bool budget(5) { n <= hi }
+fn main() { let n: Int[where valid(limit)] = 6; n }
+
+// case predicate-relational-arity reject
+fn valid(n:Int, hi:Int) -> Bool budget(5) { n <= hi }
+fn main() { let n: Int[where valid(8,9)] = 6; n }
+
+// case predicate-relational-wrong-type reject
+fn valid(n:Int, hi:Int) -> Bool budget(5) { n <= hi }
+fn main() { let n: Int[where valid(true)] = 6; n }
+
+// case predicate-relational-effect reject
+fn valid(n:Int, hi:Int) -> Bool needs(output) { print(hi); n <= hi }
+fn main() { let n: Int[where valid(8)] = 6; n }
+
+// case predicate-relational-expression reject
+fn valid(n:Int, hi:Int) -> Bool budget(5) { n <= hi }
+fn main() { let n: Int[where valid(input[Int]())] = 6; n }
+
+// case predicate-relational-array reject
+fn valid(n:Int, xs:List[Int]) -> Bool budget(12) { n != 0 }
+fn main() { let xs = [1,2]; let n: Int[where valid(xs)] = 6; n }
+
+// case predicate-relational-bad-followup reject
+fn valid(n:Int, hi:Int) -> Bool budget(5) { n <= hi }
+fn main() { let n: Int[where valid(8) and missing] = 6; n }
