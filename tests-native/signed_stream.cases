@@ -175,3 +175,32 @@ fn main() {
     }
     prior+flips
 }
+
+// case signed-stream-keeps-both-forms pass 32767\n32767\n32768\n-32768\n65535\n-1\n
+fn decode(i) {
+    let u = octet(i)+256*octet(i+1)
+    let v = if u < 32768 { u } else { u-65536 }
+    print(u)
+    v
+}
+fn main() {
+    workspace(1)
+    setbyte(1,255)
+    setbyte(2,127)
+    setbyte(4,128)
+    setbyte(5,255)
+    setbyte(6,255)
+    print(decode(1))
+    print(decode(3))
+    decode(5)
+}
+
+// case signed-stream-preserves-sign-side-effect pass 7\n-32768\n
+fn main() {
+    workspace(2)
+    setbyte(1,128)
+    let i = 0
+    let u = octet(i)+256*octet(i+1)
+    let v = if u < 32768 { u } else { print(7); u-65536 }
+    v
+}
