@@ -1,0 +1,55 @@
+// Coalesce a run of fresh scalar bindings read from a common workspace
+// row. A bound on its largest displacement covers all intervening words.
+// No other operations, calls or assignments may separate these loads.
+fn region_offset(stmt,base) {
+    if stmt == 0 or mem(stmt) != 3 or mem(stmt+3) != 0 or
+        not cg_byte_action(mem(stmt+2),6) { -1 }
+    else {
+        let index = mem(mem(stmt+2)+2)
+        let displacement = mem(index+3)
+        if mem(index) != 9 or mem(index+1) != 43 or not same_int(mem(index+2),base) or
+            mem(displacement) != 1 or mem(displacement+1) < 0 or mem(displacement+1) > 4095 { -1 }
+        else { mem(displacement+1) }
+    }
+}
+
+fn region_words(first) {
+    let read = mem(first+2)
+    let base = mem(read+2)
+    if mem(first+3) != 0 or mem(base) != 2 or not cg_byte_action(read,6) { 0 }
+    else {
+        var count = 1
+        var largest = 0
+        var stmt = mem(first+5)
+        while count < 16 {
+            let offset = region_offset(stmt,base)
+            if offset < 0 { break }
+            if offset > largest { largest = offset }
+            count = count+1
+            stmt = mem(stmt+5)
+        }
+        if count < 3 { 0 }
+        else {
+            cg_direct(base,0)
+            emit(3544448746) // x10 = workspace byte capacity / 8
+            r_cmp(0,10)
+            cg_test(2,rt("err_bounds"))
+            // After the first successful check, adding at most 4095
+            // to this nonnegative word index is representable.
+            r_add_imm(11,0,largest)
+            r_cmp(11,10)
+            cg_test(2,rt("err_bounds"))
+            cg_immediate(10,8)
+            r_mul(9,0,10)
+            r_add(9,26,9)
+            stmt = first
+            for i in 0 until count {
+                let offset = if i == 0 { 0 } else { region_offset(stmt,base) }
+                r_ldr(0,9,offset*8)
+                cg_save(0,mem(stmt+1))
+                stmt = mem(stmt+5)
+            }
+            count
+        }
+    }
+}

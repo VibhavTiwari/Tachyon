@@ -1,0 +1,53 @@
+// case region-gaps pass 57\n
+fn total(row) {
+    var s = 0
+    for n in 0 until 3 {
+        let a = mem(row)
+        var b = mem(row+4)
+        let c = mem(row+2)
+        b = b+n
+        s = s+a+b+c
+    }
+    s
+}
+fn main() { workspace(6); poke(1,1); poke(3,5); poke(5,12); total(1) }
+
+// case region-stops-on-write pass 68\n
+fn total(row) {
+    var s = 0
+    for n in 0 until 2 {
+        let a = mem(row)
+        let b = mem(row+1)
+        poke(row+2,34)
+        let c = mem(row+2)
+        s = s+a+b+c
+    }
+    s
+}
+fn main() { workspace(3); total(0) }
+
+// case region-bad-intermediate bounds
+fn total(row) {
+    var s = 0
+    for n in 0 until 2 {
+        let a = mem(row)
+        let b = mem(row+4)
+        let c = mem(row+2)
+        s = s+a+b+c
+    }
+    s
+}
+fn main() { workspace(4); total(0) }
+
+// case region-base-before-arithmetic bounds
+fn total(row) {
+    var s = 0
+    for n in 0 until 2 {
+        let a = mem(row)
+        let b = mem(row+1)
+        let c = mem(row+4095)
+        s = s+a+b+c
+    }
+    s
+}
+fn main() { workspace(5); total(9223372036854775807) }
