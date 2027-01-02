@@ -86,6 +86,31 @@ fn damage(compiler: List[String], path: String) {
     edited(compiler, "recover", false, "identical compiler input")
 }
 
+// Changing only an imported contract must force rechecking the caller
+// even when the pre-existing machine code is still reusable.
+fn contracts(driver: String,dir: String) {
+    ensure(make_directory("checked") and make_directory("checked/src"), "Cannot create the module test.")
+    save("checked/Tachyon.toml", "entry = \"main\"\n")
+    let path = "checked/src/mathx.ty"
+    for mode in ["dev","production"] {
+        let args = ["/usr/bin/env", f"HOME={dir}/home", driver, f"{dir}/checked", f"--{mode}"]
+        let cached = extend(args, ["--jobs", "2", "--incremental", "-o", "result"])
+        save(path, "module mathx\npub fn square(x) { x*x }\n")
+        save("checked/src/main.ty", "module main\nfrom mathx import square as sq\nfn main() { sq(4) }\n")
+        invoke(extend(args, ["-o", "clean"]))
+        save("checked/src/main.ty", "module main\nfrom mathx import square as sq\nstrict fn main() budget(7) { sq(4) }\n")
+        save(path, "module mathx\npub strict fn square(x) budget(4) { x*x }\n")
+        invoke(cached)
+        invoke(cached)
+        compare("result", "clean")
+        save(path, "module mathx\npub strict fn square(x) budget(5) { x*x }\n")
+        ensure(run_files(cached, "-", "", f"{mode}.err") == 1, "A changed budget bypassed caller checking.")
+        find_text(f"{mode}.err", "exceeds its step budget")
+        compare("result", "clean")
+    }
+    0
+}
+
 pub fn incremental(root: String, dir: String) {
     let driver = if argument(3) == "" { f"{root}/bin/tachyon" } else { argument(3) }
     let compiler = ["/usr/bin/env", f"HOME={dir}/home", driver, f"{dir}/test program.ty"]
@@ -106,6 +131,7 @@ pub fn incremental(root: String, dir: String) {
         command(["./result"], "-", f"answer-{delta}", "")
         exact(f"answer-{delta}", f"{21+delta}\n")
     }
+    contracts(driver,dir)
     invoke(["/bin/mv", cache, "private"])
     ensure(make_directory("shared"), "Cannot make a private symlink target.")
     invoke(["/bin/ln", "-s", f"{dir}/shared", cache])

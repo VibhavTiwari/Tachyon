@@ -11,15 +11,24 @@ fn contract_effect() {
     bit
 }
 
+fn contract_limit() {
+    if token() != 271 or value() < 0 { fail("Give each limit a non-negative whole number.") }
+    let limit = value()
+    advance()
+    limit
+}
+
+// A declaration holds a service mask and mode (services, strict, budget).
+// Budgeted declarations add step, heap allocation and buffer copy limits.
 fn function_contract(f,strict: Bool,expand: Bool) {
     if expand { fail("Declare effects on a function. Macros are checked at each use.") }
-    if strict or word("needs") {
-        let rule = alloc(2)
+    if strict or word("needs") or word("budget") {
+        let rule = alloc(5)
         poke(f+52,rule)
         if strict {
             poke(rule+1,1)
             if word("needs") { fail("A strict function cannot use services. Remove needs or strict.") }
-        } else {
+        } else if word("needs") {
             advance()
             expect(40)
             if token() != 41 {
@@ -29,6 +38,20 @@ fn function_contract(f,strict: Bool,expand: Bool) {
                     poke(rule,bor(mem(rule),bit))
                     if not accept(44) { break }
                 }
+            }
+            expect(41)
+        }
+        if word("budget") {
+            if mem(rule) != 0 { fail("Budgeted functions cannot call host services.") }
+            advance()
+            expect(40)
+            poke(rule+1,2)
+            poke(rule+2,contract_limit())
+            if accept(44) {
+                if strict { fail("A strict function allows zero allocations and copies. Give only its step limit.") }
+                poke(rule+3,contract_limit())
+                expect(44)
+                poke(rule+4,contract_limit())
             }
             expect(41)
         }
@@ -83,6 +106,39 @@ fn contract_allow(rule,mask) {
     0
 }
 
+// Subtract before descending. Checking each dimension separately avoids
+// wraparound even when limits or multiple callee costs approach Int.max.
+fn contract_cost(rule,steps,allocations,copies) {
+    if mem(rule+1) == 1 and (allocations != 0 or copies != 0) {
+        fail("This operation may allocate or copy a buffer. Keep it outside a strict function.")
+    }
+    if mem(rule+1) == 2 {
+        if mem(rule+2) < steps { fail("This function exceeds its step budget. Include all branches and called functions.") }
+        if mem(rule+3) < allocations { fail("This function exceeds its heap allocation budget.") }
+        if mem(rule+4) < copies { fail("This function exceeds its buffer copy budget.") }
+        poke(rule+2,mem(rule+2)-steps)
+        poke(rule+3,mem(rule+3)-allocations)
+        poke(rule+4,mem(rule+4)-copies)
+    }
+    0
+}
+
+// A budgeted call costs one step plus the callee's full declared bound.
+// Every edge must decrease the step limit, ruling out recursive cycles.
+fn contract_call(rule,f) {
+    let child = mem(f+52)
+    if child == 0 { namederror(mem(f+8),"has no service declaration. Add needs(...) or strict to that function.") }
+    contract_allow(rule,mem(child))
+    if mem(rule+1) == 2 and mem(child+1) != 2 {
+        fail("Give the called function a budget too.")
+    }
+    if mem(rule+1) == 1 and mem(child+1) == 0 {
+        fail("A strict function needs a callee with zero allocations and copies.")
+    }
+    if mem(child+1) == 2 { contract_cost(rule,mem(child+2),mem(child+3),mem(child+4)) }
+    0
+}
+
 // Check every branch before any optimisation, even when its condition
 // folds to false. Never infer a guarantee from a function's name.
 fn contract_node(n,rule,depth) -> Int {
@@ -91,14 +147,18 @@ fn contract_node(n,rule,depth) -> Int {
 
 fn contract_operation(n,rule,depth) -> Int {
     if depth > 192 { fail("Break this expression into smaller checked functions.") }
+    contract_cost(rule,1,0,0)
     let op = mem(n)
+    if mem(rule+1) == 2 and (op == 6 or op == 17 or op == 18) {
+        fail("A loop can repeat the work. Move it outside the budgeted function.")
+    }
     let a = mem(n+1)
     let b = mem(n+2)
     let c = mem(n+3)
     if op == 1 or op == 2 or op == 7 or op == 8 { 0 }
     else if op == 3 { contract_node(b,rule,depth+1) }
     else if op == 4 or op == 15 {
-        if op == 15 and mem(rule+1) != 0 { fail("This value needs heap storage. A strict function cannot allocate.") }
+        if op == 15 { contract_cost(rule,0,1,0) }
         contract_nodes(a,rule,depth+1)
     } else if op == 5 {
         contract_node(a,rule,depth+1)
@@ -113,16 +173,16 @@ fn contract_operation(n,rule,depth) -> Int {
     } else if op == 10 or op == 11 or op == 16 or op == 23 or op == 24 { contract_node(a,rule,depth+1) }
     else if op == 12 or op == 13 {
         if op == 12 {
-            let child = mem(a+52)
-            if child == 0 { namederror(mem(a+8),"has no service declaration. Add needs(...) or strict to that function.") }
-            contract_allow(rule,mem(child))
-            if mem(rule+1) != 0 and mem(child+1) == 0 { fail("A strict function can call only other strict functions.") }
+            contract_call(rule,a)
+        } else if (isname(a,"rt_update") or isname(a,"rt_byte_update")) and layout(typ(n)) == 0 {
+            // Charge for the shared-owner path even if Vulcan reuses storage.
+            contract_cost(rule,0,1,1)
         } else if isname(a,"rt_text_literal") {
             if mem(rule+1) != 0 { fail("Text may require storage. Pass existing text as an input instead.") }
         } else { contract_allow(rule,contract_builtin(a,b)) }
         contract_nodes(b,rule,depth+1)
     } else if op == 14 {
-        if mem(rule+1) != 0 { fail("Keep literal text outside a strict function.") }
+        if mem(rule+1) != 0 { fail("Pass text as an input instead of creating it here.") }
     } else if op == 17 or op == 18 {
         contract_node(b,rule,depth+1)
         contract_node(c,rule,depth+1)
@@ -144,7 +204,13 @@ fn contract_nodes(first,rule,depth) -> Int {
 fn verify_contract(f,body) {
     let after = mem(3)
     poke(3,mem(f+5))
-    contract_node(body,mem(f+52),0)
+    let rule = mem(f+52)
+    if mem(rule+1) == 2 {
+        // A declaration can be shared by several specialisations.
+        let counter = alloc(5)
+        for i in 0 until 5 { poke(counter+i,mem(rule+i)) }
+        contract_node(body,counter,0)
+    } else { contract_node(body,rule,0) }
     poke(3,after)
     0
 }
