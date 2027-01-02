@@ -100,6 +100,50 @@ In production, supported processors can sum several samples or their squares per
 
 Vulcan also accounts for which registers called functions can overwrite, shares temporary space across separate scalar calls and skips arithmetic checks only when it can prove the result fits. For eligible integer matrix products, it packs small column groups together. ARM64 can reuse one group for four output rows. On Linux x86-64, a processor and operating system that support AVX-512 VNNI can process eight terms at once. Ordinary `matmul` syntax stays the same.
 
+### Skip empty entries in a table
+
+```tachyon
+fn total(base: Int, count: Int) {
+    var sum = 0
+    for i in 0 until count {
+        let slot = base+i
+        let amount = mem(slot)
+        if amount > 0 { sum = sum+amount }
+    }
+    sum
+}
+
+fn main() {
+    workspace(20)
+    poke(2,7)
+    poke(18,11)
+    total(0,20)
+}
+```
+
+```text
+18
+```
+
+Only two entries contribute to the total. In production on x86-64, Vulcan can skip groups of zeroes when the loop has no work to do for those entries. The scan stays inside the table and workspace. After a nonzero entry it checks again, so a write to the next entry takes effect immediately.
+
+For a table that changes frequently, you can also keep one bit for each occupied level. The [indexed order book](../benchmarks/application/orders_bitmap.ty) shows how to maintain those bits as orders arrive. The [linear version](../benchmarks/application/orders.ty) uses less storage. They accept the same input.
+
+### Write pricing and signal calculations
+
+Use ordinary integer expressions. The compiler recognises these patterns in eligible production builds.
+
+| Pattern | What Vulcan can do |
+| --- | --- |
+| `total = total + (if x < 500 { 2 } else { 2 + (x-500)*3/100 })` | Group a sequence of at least 16 compatible rules into a table. The constants may vary. The input, accumulator and divisor must stay the same. |
+| `let word = octet(i)+256*octet(i+1)` | Read a pair of little-endian bytes after checking both positions. |
+| `let sample = if word < 32768 { word } else { word-65536 }` | Interpret the bits as a signed 16-bit sample. The unsigned value of `word` remains available. |
+| `if a < b { a } else { b }` | Select the smaller of two existing integer values without a branch. |
+
+The [speech example](../benchmarks/application/speech.ty) reads samples, measures changes in energy and counts sign changes. ARM64 and Linux x86-64 can process eight samples together for supported loops. Any remaining samples run through the original checked loop.
+
+Vulcan can reuse registers when two scalar values are never needed at the same time. It can also read adjacent record fields together and fill spare space in privately owned lists. A record that needs to live beyond the function keeps its ordinary storage. The [optimisation guide](vulcan.md#checked-data-processing) explains the limits.
+
 ### Try algebra, trigonometry and calculus
 
 Run `./bin/tachyon run experimental/analysis --production` for a [complete example](../experimental/analysis/src/main.ty). These functions belong to that experimental project. Inside the project, import `crosswise` and `evaluate` from `polynomial`, and `sincos` and `compose` from `angles`. Handle the returned errors with `match` or `?`.
