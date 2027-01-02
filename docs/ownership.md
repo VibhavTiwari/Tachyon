@@ -33,7 +33,7 @@ fn main() {
 
 This prints 3 and then 9. After the read, the writer can take over. After the edit, the original name works again. A later use of either old view after a conflicting access is a compile error.
 
-The compiler tracks statements in the block that declared the view. A read completed before an `if` or a loop can end before a write inside it. A view with no completed use keeps its lock. A view borrowed outside a loop stays subject to the same checks across the loop condition and every iteration. A fresh view created inside the loop has its own lifetime on each pass.
+The compiler tracks uses down to individual statements inside a branch. A read completed before an `if` or a loop can end before a write inside it. A view with no completed use keeps its lock. A view borrowed outside a loop stays subject to the same checks across the loop condition and every iteration. A fresh view created inside the loop has its own lifetime on each pass.
 
 ### What happens when the program branches?
 
@@ -59,6 +59,24 @@ The first call prints 12. Replacing `values` ends the view on that path. The fun
 
 The compiler checks `if`, `else if` and `match` arms from the same state after evaluating the condition or subject. A view that ended on **any** path reaching the next statement stays ended there. An arm that returns or calls `cancel()` cannot reach that statement. The compiler treats a conditional inside a loop conservatively for outer views. Different arms could run on successive iterations.
 
+A read inside one arm can now finish before a write in that arm.
+
+```tachyon
+fn update(change: Bool) {
+    var values = [3]
+    let before = borrow(values)
+    if change {
+        print(before.sum())
+        values = [11]
+        return values.sum()
+    }
+    before.sum()
+}
+fn main() { print(update(true)); update(false) }
+```
+
+This prints 3, 11 and 3. The first call finishes using the view in the branch, replaces its owner and returns. The arm with the replacement cannot reach the final read. A loan needed in a surrounding expression stays active while its arguments run. The [branch checks](../tests-native/loans.ty) cover 2,048 combinations of reads, replacements and returns.
+
 A view cannot escape into a collection, a return value or a closure. Reading a managed field creates a separate owner that can outlive the parent. An explicit `move` makes any later use of the original name a compile error.
 
 ## Calculate later inputs during a read
@@ -76,7 +94,7 @@ fn main() {
 
 This prints 17. The compiler checks later arguments before allowing the first read to stay active. Nested calls, field reads and conditional expressions can use the same data. A later argument may change an unrelated variable. It cannot replace any pending read's storage, even via an exclusive view with a different name.
 
-A later argument can use `?`, as in `combine(view, read_input[Int]()?)` inside a function returning `Result[Int, String]`. The compiler checks the expression before `?` for writes to the borrowed storage. If it returns an error, the function releases the arguments it already owns and returns the error without calling `combine`. A borrowed argument adds no owner to release. For later arguments containing loops, explicit early returns or expressions beyond the checker's depth limit, calculate the value in a separate statement first.
+A later argument can use `?`, as in `combine(view, read_input[Int]()?)` inside a function returning `Result[Int, String]`. The compiler checks the expression before `?` for writes to the borrowed storage. If it returns an error, the function releases the arguments it already owns and returns the error without calling `combine`. A borrowed argument adds no owner to release. A later argument may run a loop over another value. The compiler checks the condition, range bounds, step, source and body for writes to any pending reader's storage. For explicit control transfers or expressions beyond the checker's depth limit, calculate the value in a separate statement first.
 
 ## Edit a buffer on its last use
 

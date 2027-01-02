@@ -391,3 +391,152 @@ fn main() {
     let result = xs.update(2, 9223372036854775807 + 1)
     result.sum()
 }
+
+// case loan-last-read-in-arm pass 7\n11\n3\n
+fn held(change: Bool) {
+    var values = [3]
+    let old = borrow(values)
+    if change {
+        print(old.sum() + 4)
+        values = [11]
+        return values.sum()
+    }
+    old.sum()
+}
+fn main() { print(held(true)); held(false) }
+
+// case loan-last-use-in-match pass 3\n14\n14\n
+fn main() {
+    var values = [3]
+    let writer = exclusive(values)
+    match 1 {
+        1 => {
+            print(writer.sum())
+            writer = writer.update(0,14)
+            print(values.sum())
+        },
+        _ => { print(writer.sum()) }
+    }
+    values.sum()
+}
+
+// case loan-nested-return-arms pass 2\n5\n2\n8\n
+fn main() {
+    for n in 0 to 1 {
+        var data = [2]
+        let view = borrow(data)
+        if true {
+            if n == 1 { print(view.sum()) } else { print(view.first()) }
+            data = [5+n*3]
+            print(data.sum())
+        }
+    }
+}
+
+// case loan-finished-loop-in-arm pass 2\n2\n9\n
+fn main() {
+    var data = [2]
+    let view = borrow(data)
+    if true {
+        for n in 0 until 2 { print(view.sum()) }
+        data = [9]
+    }
+    data.sum()
+}
+
+// case loan-while-in-branch-sibling reject
+fn main() {
+    var data = [2]
+    let view = borrow(data)
+    if true {
+        while view.sum() < 10 {
+            if true { data = [10] }
+        }
+    }
+    data.sum()
+}
+
+// case loan-inner-loop-outer-backedge reject
+fn main() {
+    var data = [5]
+    let view = borrow(data)
+    for i in 1 to 2 {
+        for j in 1 to i { print(view.sum()) }
+        data = [8]
+    }
+    data.sum()
+}
+
+// case loan-later-view-after-arm reject
+fn main() {
+    var values = [3]
+    let old = borrow(values)
+    if true {
+        print(old.sum())
+        values = [11]
+    }
+    old.sum()
+}
+
+// case loan-mid-argument-replacement reject
+fn main() {
+    var values = [3]
+    let old = borrow(values)
+    old.at(if true { print(old.len()); values = [11]; 0 } else { 0 })
+}
+
+// case loan-nested-while-argument pass 18\n
+fn read_add(read x: List[Int], offset: Int) { x.sum()+offset }
+fn main() {
+    let data = [8,7]
+    read_add(data, if true {
+        var i = 0
+        while i < 3 { i = i+1 }
+        i
+    } else { 0 })
+}
+
+// case loan-nested-ranges-in-later-input pass 33\n
+fn read_add(read x: List[Int], offset: Int) { x.sum()+offset }
+fn main() {
+    let data = [8,7]
+    read_add(data, if true {
+        var t = 0
+        for i in 1 to 3 {
+            for j in [1,2] { t = t+i*j }
+        }
+        t
+    } else { 0 })
+}
+
+// case loan-rebind-in-later-loop-body reject
+fn read_add(read x: List[Int], offset: Int) { x.sum()+offset }
+fn main() {
+    var data = [8,7]
+    read_add(data, if true {
+        for i in 1 to 3 {
+            for j in [1,2] { data = [i+j] }
+        }
+        9
+    } else { 0 })
+}
+
+// case loan-rebind-in-later-loop-bound reject
+fn read_add(read x: List[Int], offset: Int) { x.sum()+offset }
+fn main() {
+    var data = [8,7]
+    read_add(data, if true {
+        for i in 0 until if true { data = [9]; 3 } else { 0 } { print(i) }
+        1
+    } else { 0 })
+}
+
+// case loan-rebind-in-later-condition reject
+fn read_add(read x: List[Int], offset: Int) { x.sum()+offset }
+fn main() {
+    var data = [8,7]
+    read_add(data, if true {
+        while if true { data = [9]; false } else { true } { print(3) }
+        1
+    } else { 0 })
+}

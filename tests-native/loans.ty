@@ -32,6 +32,8 @@ fn run() -> Result[Int,String] {
     let arms = [
         Arm(code: "print(r.sum())", writes: false, exits: false),
         Arm(code: "xs = [8]", writes: true, exits: false),
+        Arm(code: "print(r.sum()); xs = [8]", writes: true, exits: false),
+        Arm(code: "if true { print(r.sum()) }; xs = [8]; return 8", writes: true, exits: true),
         Arm(code: "print(1)", writes: false, exits: false),
         Arm(code: "xs = [8]; return 8", writes: true, exits: true),
         Arm(code: "return r.sum()", writes: false, exits: true),
@@ -54,7 +56,7 @@ fn run() -> Result[Int,String] {
             }
         }
     }
-    if count != 864 { return Err("Incomplete branch coverage.") }
+    if count != 2048 { return Err("Incomplete branch coverage.") }
     print(f"Checked {count} branch combinations for loan validity.")
     Ok(0)
 }
