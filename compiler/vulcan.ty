@@ -103,6 +103,7 @@ fn v_branch(n, ctx) {
     } else {
         v_visit(yes, ctx)
         if no != 0 { v_visit(no, ctx) }
+        if mem(112) != 0 { pgo_mark(n,yes,no) }
     }
     0
 }

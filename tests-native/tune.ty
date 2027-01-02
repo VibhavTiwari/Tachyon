@@ -1,0 +1,46 @@
+fn exercise() -> Result[Int,String] {
+    let dir = arg(0)?
+    if not make_directory(dir) { return Err("Choose a fresh test directory.") }
+    let app = f"{dir}/source.ty"
+    let sample = f"{dir}/input"
+    let hot = f"{dir}/hot"
+    let cold = f"{dir}/cold"
+    let first = f"{hot}/program"
+    let second = f"{cold}/program"
+    write_file(app,"fn choose(x: Int) { if x < 5 { 120 / x } else { (x+1)*2 } }\nfn main() {\n let x = input[Int]()\n var s = 0\n for i in 0 until 100 { s = s+choose(x+i%2) }\n s\n}\n")?
+    let command = ["./bin/tachyon","tune",app,sample]
+    write_file(sample,"12\n")?
+    if run_process(command.push(hot)) != 0 { return Err("Training on the second path failed.") }
+    if run_files(command.push(hot),"-","-","-") == 0 { return Err("Replaced an existing output.") }
+    write_file(sample,"2\n")?
+    if run_process(command.push(cold)) != 0 { return Err("Training on the first path failed.") }
+    if run_process(["/usr/bin/cmp","-s",first,second]) != 1 { return Err("Opposite samples should change the layout.") }
+    for exe in [first,second] {
+        for x in [3,4,5,20] {
+            write_file(sample,f"{x}\n")?
+            let expected = if x == 3 { 3500 } else if x == 4 { 2100 } else { 100*(2*x+3) }
+            write_file(f"{dir}/expected",f"{expected}\n")?
+            let answer = f"{exe}-{x}"
+            if run_files([exe],sample,answer,f"{answer}.errors") != 0 or lane_size(f"{answer}.errors") != 0 or
+                run_process(["/usr/bin/cmp",answer,f"{dir}/expected"]) != 0 { return Err("A held-out answer changed.") }
+        }
+        for bad in ["0","9223372036854775807"] {
+            write_file(sample,f"{bad}\n")?
+            if run_files([exe],sample,"-","-") != 1 { return Err("A cold path lost a safety check.") }
+        }
+    }
+    let failed = f"{dir}/failed"
+    if run_files(command.push(failed),"-","-","-") == 0 or path_kind(f"{failed}/program") == 1 {
+        return Err("A failed sample must never publish a binary.")
+    }
+    write_file(app,"fn main() { run_process([\"/bin/true\"]) }")?
+    if run_files(command.push(f"{dir}/unsafe"),"-","-","-") == 0 { return Err("Training must enforce standard streams only.") }
+    Ok(0)
+}
+
+fn main() {
+    match exercise() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

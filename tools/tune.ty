@@ -1,0 +1,95 @@
+// Train from one immutable snapshot. Neither the counters nor the training
+// executable are part of the resulting program. Only run trusted workloads.
+fn snapshot(path: String, start: Int, limit: Int) -> Result[Int,String] {
+    if path_kind(path) != 1 { return Err(f"Expected a regular file at {path}.") }
+    let file = open_file(path)?
+    var cursor = start
+    while cursor < limit {
+        let n = read_block(file,cursor,limit-cursor)
+        if n < 0 { return Err("Could not read the training data.") }
+        if n == 0 { return Ok(cursor) }
+        cursor = cursor+n
+    }
+    Err("The source, sample or profile exceeds its size limit.")
+}
+
+fn build(root: String, dir: String, name: String, end: Int, training: Bool) -> Result[Int,String] {
+    let start = if training { 4093 } else { 3965 }
+    setbyte(start,126)
+    setbyte(start+1,if training { 84 } else { 85 })
+    setbyte(start+2,if target_id() == 0 { 112 } else { 121 })
+    let input = f"{dir}/{name}.request"
+    let exe = f"{dir}/{name}"
+    write_scratch_block(input,start,end-start)?
+    if run_files([f"{root}/build/tachyon"],input,exe,"") != 0 { return Err("Could not compile the training source.") }
+    if lane_size(exe) <= 0 or run_process(["/bin/chmod","700",exe]) != 0 { return Err("Could not prepare the program.") }
+    Ok(0)
+}
+
+fn tune(root: String, source: String, sample: String, dir: String) -> Result[Int,String] {
+    workspace(8388608)
+    let end = snapshot(source,4096,workspace_size())?
+    let last = snapshot(sample,end,workspace_size())?
+    let data = f"{dir}/sample"
+    write_scratch_block(data,end,last-end)?
+    build(root,dir,"train",end,true)?
+    let profile = f"{dir}/counts"
+    let first = f"{dir}/first"
+    if run_files([f"{dir}/train"],data,first,profile) != 0 { return Err("Training failed. Check this sample in a normal run.") }
+    if snapshot(profile,0,2049)? != 2048 { return Err("Expected exactly one branch profile on standard error.") }
+    var used = 0
+    var moved = 0
+    for i in 0 until 128 {
+        let yes = mem(2*i)
+        let no = mem(2*i+1)
+        if yes < 0 or no < 0 { return Err("Invalid branch counts.") }
+        if yes > 0 or no > 0 { used = used+1 }
+        let reverse = no >= 8 and no/2 > yes
+        if reverse { moved = moved+1 }
+        setbyte(3968+i,if reverse { 1 } else { 0 })
+    }
+    build(root,dir,"candidate",end,false)?
+    let second = f"{dir}/second"
+    let exe = f"{dir}/candidate"
+    if run_files([exe],data,second,f"{dir}/diagnostics") != 0 or lane_size(f"{dir}/diagnostics") != 0 or
+        run_process(["/usr/bin/cmp","-s",first,second]) != 0 { return Err("The tuned run failed or changed the output.") }
+    print(f"Observed branches = {used}. Reordered = {moved}.")
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let root = arg(0)?
+    let source = arg(1)?
+    let sample = arg(2)?
+    let out = arg(3)?
+    match arg(4) { Ok(_) => { return Err("Unexpected extra argument.") }, Err(_) => 0 }
+    if out == "" { return Err("Choose a fresh output directory.") }
+    let here = cwd()?
+    let dest = if textbyte(out,0) == 47 { out } else { f"{here}/{out}" }
+    if not make_directory(dest) { return Err("Choose a fresh output directory.") }
+    let temp = f"{dest}/training"
+    if not make_directory(temp) { return Err("Could not create the training directory.") }
+    let result = tune(root,source,sample,temp)
+    if run_process(["/bin/rm","-f",f"{temp}/train",f"{temp}/train.request",f"{temp}/candidate.request",
+        f"{temp}/sample",f"{temp}/counts",f"{temp}/first",f"{temp}/second",f"{temp}/diagnostics"]) != 0 {
+        return Err("Could not clear the training files.")
+    }
+    match result {
+        Ok(_) => 0
+        Err(problem) => {
+            run_process(["/bin/rm","-f",f"{temp}/candidate"])
+            run_process(["/bin/rmdir",temp])
+            return Err(problem)
+        }
+    }
+    if run_process(["/bin/mv",f"{temp}/candidate",f"{dest}/program"]) != 0 { return Err("Could not publish the program.") }
+    if run_process(["/bin/rmdir",temp]) != 0 { return Err("Could not remove the empty training directory.") }
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

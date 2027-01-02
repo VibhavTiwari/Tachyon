@@ -1,0 +1,69 @@
+// Private stream-only profile requests. Slot 112 selects training (1) or
+// layout (2), 113 counts sites and 114 points at the optional hint bytes.
+// A hint can only change which successor comes first in the output.
+fn pgo_mode() {
+    let start = mem(2)
+    if mem(12)-start < 3 { fail("Incomplete branch profile request.") }
+    let action = octet(start)
+    let target = octet(start+1)
+    if target != 121 and target != 112 and target != 109 { fail("Choose a supported native production target.") }
+    poke(158,1)
+    poke(113,0)
+    if action == 84 {
+        poke(112,1)
+        poke(2,start+2)
+    } else {
+        if action != 85 or mem(12)-start <= 130 { fail("Incomplete branch layout.") }
+        for i in 0 until 128 {
+            if octet(start+2+i) > 1 { fail("Invalid branch preference.") }
+        }
+        poke(112,2)
+        poke(114,start+2)
+        poke(2,start+130)
+    }
+    target
+}
+
+fn pgo_arm(n) -> Bool {
+    if mem(n) == 4 {
+        let head = mem(n+1)
+        head != 0 and mem(head+5) == 0 and cg_tree_fits(head,4,12)
+    } else { cg_tree_fits(n,4,12) }
+}
+
+fn pgo_mark(n,yes,no) {
+    if mem(113) < 128 and no != 0 and typ(n) == 1 and pgo_arm(yes) and pgo_arm(no) {
+        poke(113,mem(113)+1)
+        poke(n+4,mem(113))
+    }
+    0
+}
+
+// Training alone reserves space above the largest normal runtime frame.
+// At the branch boundary x10 is scratch and the condition has been read.
+fn pgo_probe(site,arm) {
+    let offset = 1280+(site-1)*16+arm
+    r_ldr(10,27,offset)
+    r_add_imm(10,10,1)
+    r_str(10,27,offset)
+}
+
+// A failed run keeps its diagnostic and never supplies usable counters.
+fn pgo_finish() {
+    r_cmp(0,31)
+    r_b_cond(1,".pgo.end")
+    r_mov_imm(0,2)
+    r_add_imm(1,27,1280)
+    r_mov_imm(2,2048)
+    host_syscall(4)
+    r_b_cond(2,".pgo.error")
+    r_mov_imm(9,2048)
+    r_cmp(0,9)
+    r_b_cond(1,".pgo.error")
+    r_mov_imm(0,0)
+    r_b(".pgo.end")
+    r_label(".pgo.error")
+    r_mov_imm(0,1)
+    r_label(".pgo.end")
+    0
+}

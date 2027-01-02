@@ -90,7 +90,7 @@ fn main() {
     let temp = f"{root}/build/.tests-{pid}-{tick}"
     if pid <= 0 or textbyte(root,0) != 47 or not make_directory(temp) { quit(1) }
     additions(temp)
-    for tool in ["wasm","derive","migrate","retest"] {
+    for tool in ["wasm","derive","migrate","retest","tune"] {
         check(["./bin/tachyon","run",f"tests-native/{tool}.ty","--production","--",f"{temp}/{tool}"])
     }
     check(["./bin/tachyon","run","tests-native/requests.ty","--production","--",f"{temp}/requests"])
