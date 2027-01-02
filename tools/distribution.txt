@@ -39,6 +39,7 @@ compiler/literals.ty
 compiler/lower.ty
 compiler/machine.ty
 compiler/main.ty
+compiler/metal.ty
 compiler/modules.ty
 compiler/numbers.ty
 compiler/ownership.ty
