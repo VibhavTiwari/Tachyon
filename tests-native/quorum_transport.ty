@@ -1,0 +1,27 @@
+// Fault-injecting process adapter used only by tests-native/quorum.ty.
+// A route contains the trusted voter executable, directory and fault.
+fn handle() -> Result[Int,String] {
+    let route = arg(1)?.split("\t")
+    let frame = arg(2)?
+    if arg(0)? != "acceptor" or route.len() != 3 { return Err("Invalid route.") }
+    let command = [route.first(),"acceptor",route.at(1),frame]
+    if route.last() == "stall" {
+        lane_sleep(15000)
+        return Ok(1)
+    }
+    if route.last() == "drop-acceptance" and frame.split(" ").at(1) == "2" {
+        // The voter must persist its decision before we discard its reply.
+        run_files(command,"-","-","-")
+        return Ok(1)
+    }
+    let rc = run_process(command)
+    if route.last() == "trailing" { print("trailing bytes") }
+    Ok(rc)
+}
+
+fn main() {
+    match handle() {
+        Ok(rc) => quit(rc)
+        Err(_) => quit(1)
+    }
+}

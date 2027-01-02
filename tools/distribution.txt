@@ -417,6 +417,8 @@ tests-native/process.ty
 tests-native/profile.ty
 tests-native/projects.ty
 tests-native/publishers.ty
+tests-native/quorum.ty
+tests-native/quorum_transport.ty
 tests-native/receipts.ty
 tests-native/refinements.cases
 tests-native/requests.ty
