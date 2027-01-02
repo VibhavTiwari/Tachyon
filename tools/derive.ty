@@ -1,0 +1,218 @@
+// Parse one declaration as data. No source fragment passes through to
+// the output except an ASCII identifier or one of three known type names.
+type Column { name: String, kind: String }
+type Schema { name: String, columns: List[Column] }
+
+fn letter(c: Int) { (c >= 65 and c <= 90) or (c >= 97 and c <= 122) }
+
+fn tokens(file: File) -> Result[List[String],String] {
+    var out: List[String] = []
+    var bytes = 0
+    while true {
+        let line = match read_line(file) {
+            Ok(s) => s
+            Err(problem) => { if problem == "eof" { return Ok(out) }; return Err(problem) }
+        }
+        bytes = bytes+textlen(line)+1
+        if bytes > 8192 { return Err("Limit the declaration to 8 KiB.") }
+        var i = 0
+        while i < textlen(line) {
+            let start = i
+            let c = textbyte(line,i)
+            i = i+1
+            if c == 32 or c == 9 or c == 13 { continue }
+            if letter(c) {
+                while i < textlen(line) {
+                    let d = textbyte(line,i)
+                    if not letter(d) and d != 95 and (d < 48 or d > 57) { break }
+                    i = i+1
+                }
+            } else if c != 123 and c != 125 and c != 44 and c != 58 {
+                return Err("Use ASCII names, braces, colons and commas.")
+            }
+            if i-start > 64 or out.len() >= 132 { return Err("Use up to 32 fields and 64-byte names.") }
+            out = out.push(text_slice(line,start,i))
+        }
+    }
+    Ok(out)
+}
+
+fn schema(parts: List[String]) -> Result[Schema,String] {
+    let n = parts.len()
+    if n < 7 or (n-3)%4 != 0 or parts.first() != "type" or parts.at(2) != "{" or parts.last() != "}" {
+        return Err("Use one record such as type Note { id: Int, text: String }.")
+    }
+    let name = parts.at(1)
+    if textbyte(name,0) < 65 or textbyte(name,0) > 90 {
+        return Err("Start the record name with an uppercase letter.")
+    }
+    var fields: List[Column] = []
+    for i in 3 until n-1 step 4 {
+        let key = parts.at(i)
+        let kind = parts.at(i+2)
+        if textbyte(key,0) < 97 or textbyte(key,0) > 122 or parts.at(i+1) != ":" or
+            (i+3 < n-1 and parts.at(i+3) != ",") {
+            return Err("Use comma-separated fields starting with a lowercase letter.")
+        }
+        if kind != "String" and kind != "Int" and kind != "Bool" {
+            return Err("Supported fields are String, Int and Bool.")
+        }
+        for field in fields {
+            if field.name == key { return Err(f"The field {key} appears twice.") }
+        }
+        fields = fields.push(Column(name:key,kind:kind))
+    }
+    Ok(Schema(name:name,columns:fields))
+}
+
+fn json_string_source() -> String {
+    [
+        "fn json_string(text: String) -> String {",
+        "    let hex = \"0123456789abcdef\"",
+        "    var pieces = [\"\\\"\"]",
+        "    var start = 0",
+        "    for i in 0 until textlen(text) {",
+        "        let c = textbyte(text,i)",
+        "        if c >= 32 and c != 34 and c != 92 { continue }",
+        "        if start < i { pieces = pieces.push(text_slice(text,start,i)) }",
+        "        if c == 34 { pieces = pieces.push(\"\\\\\\\"\") }",
+        "        else if c == 92 { pieces = pieces.push(\"\\\\\\\\\") }",
+        "        else {",
+        "            let hi = text_slice(hex,c/16,c/16+1)",
+        "            let lo = text_slice(hex,c%16,c%16+1)",
+        "            pieces = pieces.push(f\"\\\\u00{hi}{lo}\")",
+        "        }",
+        "        start = i+1",
+        "    }",
+        "    join_text(pieces.push(text_slice(text,start,textlen(text))).push(\"\\\"\"))",
+        "}"
+    ].join("\n")
+}
+
+fn cli_int_source() -> String {
+    [
+        "fn cli_int(value: String) -> Result[Int,String] {",
+        "    let negative = textlen(value) > 0 and textbyte(value,0) == 45",
+        "    let start = if negative {1} else {0}",
+        "    if textlen(value) == start { return Err(\"Expected a signed integer.\") }",
+        "    var n = 0",
+        "    for i in start until textlen(value) {",
+        "        let d = textbyte(value,i)-48",
+        "        if d < 0 or d > 9 { return Err(\"Expected a signed integer.\") }",
+        "        if n < -922337203685477580 or (n == -922337203685477580 and d > (if negative {8} else {7})) {",
+        "            return Err(\"Integer out of range.\")",
+        "        }",
+        "        n = n*10-d",
+        "    }",
+        "    Ok(if negative { n } else { -n })",
+        "}"
+    ].join("\n")
+}
+
+fn cli_bool_source() -> String {
+    [
+        "fn cli_bool(value: String) -> Result[Bool,String] {",
+        "    if value == \"true\" { return Ok(true) }",
+        "    if value == \"false\" { return Ok(false) }",
+        "    Err(\"Expected true or false.\")",
+        "}"
+    ].join("\n")
+}
+
+fn generate(model: Schema) -> String {
+    let name = model.name
+    let fields = model.columns
+    var declarations: List[String] = []
+    var values: List[String] = []
+    var pieces = ["\"{\""]
+    var strings = false
+    var numbers = false
+    var flags = false
+    for i in 0 until fields.len() {
+        let field = fields.at(i)
+        let key = field.name
+        let kind = field.kind
+        declarations = declarations.push(f"{key}: {kind}")
+        let comma = if i == 0 { "" } else { "," }
+        pieces = pieces.push(f"\"{comma}\\\"{key}\\\":\"")
+        if kind == "String" {
+            strings = true
+            values = values.push(f"{key}: arg({i})?")
+            pieces = pieces.push(f"json_string(row.{key})")
+        } else if kind == "Int" {
+            numbers = true
+            values = values.push(f"{key}: cli_int(arg({i})?)?")
+            pieces = pieces.push(f"text_int(row.{key})")
+        } else {
+            flags = true
+            values = values.push(f"{key}: cli_bool(arg({i})?)?")
+            pieces = pieces.push(f"if row.{key} {{ \"true\" }} else {{ \"false\" }}")
+        }
+    }
+    let body = declarations.join(", ")
+    var output = ["// Generated by tools/derive.ty",f"type {name} {{ {body} }}"]
+    if strings { output = output.push(json_string_source()) }
+    if numbers { output = output.push(cli_int_source()) }
+    if flags { output = output.push(cli_bool_source()) }
+    let json = pieces.push("\"}\"").join(",\n        ")
+    let args = values.join(",\n        ")
+    let count = fields.len()
+    output.push(f"fn to_json(row: {name}) -> String {{\n    join_text([\n        {json}\n    ])\n}}")
+        .push([
+            f"fn from_args() -> Result[{name},String] {{",
+            f"    match arg({count}) {{",
+            "        Ok(_) => { return Err(\"Too many arguments.\") }",
+            "        Err(problem) => { if problem != \"argument\" { return Err(problem) } }",
+            "    }",
+            f"    Ok({name}(\n        {args}\n    ))",
+            "}"
+        ].join("\n"))
+        .push([
+            "fn main() {",
+            "    match from_args() {",
+            "        Ok(row) => { print(to_json(row)); quit(0) }",
+            "        Err(problem) => { print(problem); quit(1) }",
+            "    }",
+            "}\n"
+        ].join("\n")).join("\n\n")
+}
+
+fn verify(dir: String, source: String) -> Result[Int,String] {
+    let path = f"{dir}/generated.ty"
+    write_scratch(path,source)?
+    if run_process(["./bin/tachyon",path,"--check"]) != 0 {
+        return Err("The generated program did not type-check. Try different names.")
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let path = arg(0)?
+    let dest = arg(1)?
+    match arg(2) {
+        Ok(_) => { return Err("Give a declaration and an output file.") }
+        Err(problem) => { if problem != "argument" { return Err(problem) } }
+    }
+    let n = textlen(dest)
+    if n < 4 or textbyte(dest,n-3) != 46 or textbyte(dest,n-2) != 116 or textbyte(dest,n-1) != 121 or path_kind(dest) != 0 {
+        return Err("Choose a new .ty output file.")
+    }
+    if path_kind(path) != 1 { return Err("Choose a regular declaration file.") }
+    let file = open_file(path)?
+    let model = schema(tokens(file)?)?
+    let source = generate(model)
+    let pid = process_id()
+    let dir = f"./build/.derive-{pid}-{monotonic_us()}"
+    if pid <= 0 or not make_directory(dir) { return Err("Cannot stage generated code.") }
+    let checked = verify(dir,source)
+    if run_process(["/bin/rm","-rf",dir]) != 0 { return Err("Could not clean the build directory.") }
+    let status = checked?
+    write_file(dest,source,file)
+}
+
+fn main() {
+    match run() {
+        Ok(_) => quit(0)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}
