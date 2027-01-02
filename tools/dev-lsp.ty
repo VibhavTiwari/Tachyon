@@ -419,10 +419,12 @@ type Place { unit: String, row: Int, column: Int, size: Int }
 type Token { text: String, offset: Int, column: Int }
 type Definition { signature: String, place: Place, exported: Bool }
 type Reference { id: String, place: Place, editable: Bool }
-type Use { key: String, local: String, place: Place, field: Bool }
+type Use { key: String, local: String, place: Place, field: Bool, qualified: Bool }
 type Index {
     names: Map[String, Definition],
     visible: Map[String, String],
+    modules: Map[String, String],
+    methods: Set[String],
     refs: List[Reference],
     sources: Map[String, String]
 }
@@ -494,6 +496,8 @@ fn scan(sources: Map[String, String]) -> Index {
     var names: Map[String, Definition] = {}
     var visible: Map[String, String] = {}
     var aliases: Set[String] = set()
+    var modules: Map[String,String] = {}
+    var methods: Set[String] = set()
     var locals: Map[String, String] = {}
     var refs: List[Reference] = []
     var uses: List[Use] = []
@@ -501,33 +505,60 @@ fn scan(sources: Map[String, String]) -> Index {
         let lines = sources.at(unit).split("\n")
         var scope = ""
         var depth = 0
+        var in_trait = false
         for row in 0 until lines.len() {
             let line = lines.at(row)
             let items = tokens(line)
             if items.len() == 0 { continue }
-            if token(items, 0) == "from" and token(items, 2) == "import" and items.len() >= 4 {
-                let name = token(items, 3)
-                let id = f"{token(items, 1)}.{name}"
-                let aliased = token(items, 4) == "as" and items.len() >= 6
-                let label = if aliased { token(items, 5) } else { name }
-                let key = f"{unit}.{label}"
-                visible = visible.put(key, id)
-                refs = refs.push(Reference(id: id, place: place(unit, row, items.at(3)), editable: true))
-                if aliased {
-                    aliases = aliases.insert(key)
-                    refs = refs.push(Reference(id: id, place: place(unit, row, items.at(5)), editable: false))
+            if depth == 0 and token(items,0) == "import" and identifier(token(items,1)) {
+                let remote = token(items,1)
+                let alias = if token(items,2) == "as" { token(items,3) } else { remote }
+                if identifier(alias) { modules = modules.put(f"{unit}.{alias}",remote) }
+                continue
+            }
+            if depth == 0 and token(items, 0) == "from" and token(items, 2) == "import" {
+                var i = 3
+                while i < items.len() and identifier(token(items,i)) {
+                    let name = token(items,i)
+                    let id = f"{token(items, 1)}.{name}"
+                    let aliased = token(items,i+1) == "as" and identifier(token(items,i+2))
+                    let label = if aliased { token(items,i+2) } else { name }
+                    let key = f"{unit}.{label}"
+                    visible = visible.put(key,id)
+                    refs = refs.push(Reference(id:id,place:place(unit,row,items.at(i)),editable:true))
+                    if aliased {
+                        aliases = aliases.insert(key)
+                        i = i+2
+                        refs = refs.push(Reference(id:id,place:place(unit,row,items.at(i)),editable:false))
+                    }
+                    if token(items,i+1) != "," { break }
+                    i = i+2
                 }
                 continue
             }
             let pub = token(items, 0) == "pub"
-            let first = if pub { 1 } else { 0 }
-            if depth == 0 and token(items, first) == "fn" and token(items, first + 2) == "(" {
-                let label = token(items, first + 1)
-                let id = f"{unit}.{label}"
+            var first = if pub { 1 } else { 0 }
+            if token(items,first) == "strict" or token(items,first) == "macro" { first = first+1 }
+            let category = token(items,first)
+            let label = token(items,first+1)
+            let id = f"{unit}.{label}"
+            if depth == 0 and ["type","enum","trait","const"].contains(category) and identifier(label) {
+                let pos = place(unit,row,items.at(first+1))
+                names = names.put(id,Definition(signature:f"{category} {label}",place:pos,exported:pub))
+                visible = visible.put(id,id)
+                in_trait = category == "trait"
+            }
+            var open = first+2
+            if depth == 0 and category == "fn" and token(items,open) == "[" {
+                while open < items.len() and token(items,open) != "]" { open = open+1 }
+                open = open+1
+            }
+            if depth == 0 and category == "fn" and identifier(label) and token(items,open) == "(" {
                 let pos = place(unit, row, items.at(first + 1))
-                var i = first + 3
+                var i = open+1
                 var params: List[String] = []
                 while i < items.len() and token(items, i) != ")" {
+                    if token(items,i) == "read" and identifier(token(items,i+1)) { i = i+1 }
                     let input = items.at(i)
                     if not identifier(input.text) { break }
                     let local = f"{id}:{input.text}"
@@ -556,7 +587,8 @@ fn scan(sources: Map[String, String]) -> Index {
                     scope = id
                     visible = visible.put(id, id)
                     let joined = params.join(", ")
-                    var signature = f"fn {label}({joined})"
+                    let display = annotation(line,items,first+1,open)
+                    var signature = f"fn {display}({joined})"
                     if token(items, i + 1) == "->" {
                         let start = i + 2
                         i = start
@@ -572,6 +604,10 @@ fn scan(sources: Map[String, String]) -> Index {
                 if name == "{" { depth = depth + 1 }
                 if name == "}" { depth = depth - 1 }
                 if not identifier(name) { continue }
+                if in_trait and token(items,i-1) == "fn" {
+                    methods = methods.insert(name)
+                    continue
+                }
                 if scope != "" and (name == "let" or name == "var") and identifier(token(items, i + 1)) {
                     let input = items.at(i + 1)
                     let local = f"{scope}:{input.text}"
@@ -597,20 +633,27 @@ fn scan(sources: Map[String, String]) -> Index {
                 // A dot followed by a call still denotes a function.
                 let field = token(items,i+1) == ":" or
                     (token(items,i-1) == "." and token(items,i+1) != "(" and token(items,i+1) != "[")
-                uses = uses.push(Use(key: f"{unit}.{name}", local: local, place: place(unit, row, item), field: field))
+                // A qualified member belongs to the named module, even if
+                // there is a local or an imported function of the same name.
+                let prefix = token(items,i-2)
+                let remote = if token(items,i-1) == "." and token(items,i-3) != "." {
+                    modules.get_or(f"{unit}.{prefix}","")
+                } else { "" }
+                let key = if remote == "" { f"{unit}.{name}" } else { f"{remote}.{name}" }
+                uses = uses.push(Use(key:key,local:local,place:place(unit,row,item),field:field,qualified:remote != ""))
             }
-            if depth <= 0 { scope = ""; depth = 0 }
+            if depth <= 0 { scope = ""; depth = 0; in_trait = false }
         }
     }
     for item in uses {
-        let id = locals.get_or(item.local, visible.get_or(item.key, ""))
+        let id = if item.qualified { item.key } else { locals.get_or(item.local, visible.get_or(item.key, "")) }
         if not names.contains(id) { continue }
-        if item.field and not locals.contains(item.local) { continue }
+        if item.field and not item.qualified and not locals.contains(item.local) { continue }
         let def = names.at(id)
         if def.place.unit != item.place.unit and not def.exported { continue }
         refs = refs.push(Reference(id: id, place: item.place, editable: not aliases.contains(item.key) or def.place.unit == item.place.unit))
     }
-    Index(names: names, visible: visible, refs: refs, sources: sources)
+    Index(names:names,visible:visible,modules:modules,methods:methods,refs:refs,sources:sources)
 }
 
 fn earlier(a: String, b: String) -> Bool {
@@ -644,11 +687,20 @@ fn contains_name(text: String, name: String) -> Bool {
 }
 
 fn rename(index: Index, hit: Reference, src: String, name: String) -> Result[String, String] {
-    let reserved = "main fn pub module from import as var let if else return for in test while true false match and or not break continue enum type const read move borrow to until step permissions scoped assert"
+    let reserved = "main fn pub module from import as var let if else return for in test while true false match and or not break continue enum type const trait private strict macro read move borrow to until step permissions scoped assert"
     if not identifier(name) or contains_name(reserved, name) { return Err("Choose a fresh identifier.") }
-    if not hit.editable { return Err("Rename the imported function at its definition.") }
+    if not hit.editable {
+        if starts(index.names.at(hit.id).signature,0,"fn ") {
+            return Err("Rename the imported function at its definition.")
+        }
+        return Err("Rename the imported declaration at its definition.")
+    }
     if starts(hit.id, textlen(hit.id) - 5, ".main") { return Err("Keep the project entry named main.") }
+    if index.methods.contains(hit.id.split(".").last()) {
+        return Err("Review trait implementations together before renaming this method.")
+    }
     let original = index.names.at(hit.id).place
+    let spelling = tokens(index.sources.at(original.unit).split("\n").at(original.row))
     var changes: List[String] = []
     for unit in ordered(index.sources.keys()) {
         var edits: List[String] = []
@@ -657,14 +709,11 @@ fn rename(index: Index, hit: Reference, src: String, name: String) -> Result[Str
             let where = position(ref.place)
             edits = edits.push(f"{{\"range\":{where},\"newText\":{quote(name)}}}")
         }
-        if edits.len() == 0 { continue }
-        if index.visible.contains(f"{unit}.{name}") or contains_name(index.sources.at(unit), name) {
+        if edits.len() > 0 and (index.visible.contains(f"{unit}.{name}") or contains_name(index.sources.at(unit), name)) {
             return Err("This name is already in use.")
         }
         // The index deliberately skips string literals. A formatted
         // expression may hide a call, so refuse a partial edit.
-        let lines = index.sources.at(original.unit).split("\n")
-        let spelling = tokens(lines.at(original.row))
         for item in spelling {
             if item.column == original.column {
                 for line in index.sources.at(unit).split("\n") {
@@ -674,6 +723,7 @@ fn rename(index: Index, hit: Reference, src: String, name: String) -> Result[Str
                 }
             }
         }
+        if edits.len() == 0 { continue }
         let path = quote(uri(src, unit))
         let items = edits.join(",")
         changes = changes.push(f"{path}:[{items}]")
@@ -682,19 +732,46 @@ fn rename(index: Index, hit: Reference, src: String, name: String) -> Result[Str
     Ok(f"{{\"changes\":{{{result}}}}}")
 }
 
+fn completion_owner(index: Index, unit: String, params: String) -> String {
+    let pos = field(params,"position")
+    let row = decimal(field(pos,"line"))
+    let col = decimal(field(pos,"character"))
+    if row < 0 or col < 0 or not index.sources.contains(unit) { return "" }
+    let lines = index.sources.at(unit).split("\n")
+    if row >= lines.len() { return "" }
+    let items = tokens(lines.at(row))
+    for i in 1 until items.len() {
+        if token(items,i) == "." and items.at(i).column+1 == col and token(items,i-2) != "." {
+            let label = token(items,i-1)
+            return index.modules.get_or(f"{unit}.{label}","")
+        }
+    }
+    ""
+}
+
+fn completion_kind(signature: String) -> Int {
+    if starts(signature,0,"type ") { return 22 }
+    if starts(signature,0,"enum ") { return 13 }
+    if starts(signature,0,"trait ") { return 8 }
+    if starts(signature,0,"const ") { return 21 }
+    3
+}
+
 fn query(index: Index, src: String, unit: String, method: String, params: String) -> Result[String, String] {
     if method == "textDocument/completion" {
         var entries: List[String] = []
-        let prefix = concat(unit, ".")
+        let owner = completion_owner(index,unit,params)
+        let prefix = concat(if owner == "" { unit } else { owner }, ".")
         for key in ordered(index.visible.keys()) {
             if not starts(key, 0, prefix) { continue }
             let label = quote(text_slice(key, textlen(prefix), textlen(key)))
             let id = index.visible.at(key)
+            if owner != "" and id != key { continue }
             if not index.names.contains(id) { continue }
             let def = index.names.at(id)
             if def.place.unit != unit and not def.exported { continue }
             let detail = quote(def.signature)
-            entries = entries.push(f"{{\"label\":{label},\"detail\":{detail},\"kind\":3}}")
+            entries = entries.push(f"{{\"label\":{label},\"detail\":{detail},\"kind\":{completion_kind(def.signature)}}}")
         }
         let items = entries.join(",")
         return Ok(f"[{items}]")
@@ -716,7 +793,10 @@ fn query(index: Index, src: String, unit: String, method: String, params: String
             let path = quote(uri(src, def.place.unit))
             return Ok(f"{{\"uri\":{path},\"range\":{position(def.place)}}}")
         }
-        if method == "textDocument/prepareRename" { return Ok(if ref.editable { position(p) } else { "null" }) }
+        if method == "textDocument/prepareRename" {
+            let can_edit = ref.editable and not index.methods.contains(ref.id.split(".").last())
+            return Ok(if can_edit { position(p) } else { "null" })
+        }
         if method == "textDocument/rename" { return rename(index, ref, src, decode(field(params, "newName"))) }
         return Err("Unknown method.")
     }
@@ -872,6 +952,64 @@ test "project rename keeps field names, aliases and independent functions" {
     }
     let changed = sources.put("cart","from prices import cost\nfn due() { f\"{cost(3)}\" }")
     match rename(scan(changed),hit,"/src","amount") {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+}
+
+test "namespace imports resolve to the declaration and keep the client names separate" {
+    let sources: Map[String,String] = {
+        "prices": join_text([
+            "module prices\nfrom helpers import elsewhere\npub fn cost(n) { n }\n",
+            "pub type Ticket { n: Int }\npub enum Rank { Small, Large }\n",
+            "pub const FEE = 2\npub trait Worth { fn value(self) -> Int }\n",
+            "fn secret() { 8 }\npub fn value(x:Ticket) -> Int { x.n }\n"
+        ]),
+        "cart": join_text([
+            "module cart\nimport prices as p\nfrom prices import Ticket as Pass, cost as fee\n",
+            "fn cost(n) { 2*n }\nfn due() { p.cost(2)+cost(3)+fee(4) }\n",
+            "fn ticket() { p.Ticket(n:p.FEE) }\nfn alias() { Pass(n:2) }\n"
+        ]),
+        "other": "module other\nimport prices\nfn check() { prices.cost(1) }",
+        "helpers": "module helpers\npub fn elsewhere() { 0 }"
+    }
+    let index = scan(sources)
+    let request = "{\"position\":{\"line\":4,\"character\":13}}"
+    match query(index,"/src","cart","textDocument/completion",request) {
+        Ok(list) => {
+            for label in ["cost","Ticket","FEE","Rank","Worth"] {
+                assert contains_name(list,label)
+            }
+            for hidden in ["secret","elsewhere","due","fee"] {
+                assert not contains_name(list,hidden)
+            }
+        }
+        Err(_) => { assert false }
+    }
+    match query(index,"/src","cart","textDocument/definition",request) {
+        Ok(def) => { assert def.split("/prices.ty").len() == 2 }
+        Err(_) => { assert false }
+    }
+    for id in ["prices.cost","cart.cost","prices.Ticket"] {
+        let hit = Reference(id:id,place:index.names.at(id).place,editable:true)
+        match rename(index,hit,"/src","replacement") {
+            Ok(edits) => {
+                let count = if id == "cart.cost" { 2 } else { 4 }
+                assert edits.split("newText").len() == count+1
+            }
+            Err(_) => { assert false }
+        }
+    }
+    // The source index cannot infer all implementations of a trait.
+    let method = Reference(id:"prices.value",place:index.names.at("prices.value").place,editable:true)
+    match rename(index,method,"/src","points") {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+    // A call in formatted text is skipped during tokenisation.
+    let edit = "module other\nimport prices\nfn check() { f\"{prices.cost(1)}\" }"
+    let cost = Reference(id:"prices.cost",place:index.names.at("prices.cost").place,editable:true)
+    match rename(scan(sources.put("other",edit)),cost,"/src","newcost") {
         Ok(_) => { assert false }
         Err(_) => { assert true }
     }
