@@ -1,5 +1,6 @@
 // Constants are private to the source file. Replace each use with one
-// typed literal. The expression evaluator cannot call user code.
+// typed literal. The evaluator accepts only checked integer expressions
+// and previously declared constant functions in this file.
 fn const_find(table,id) {
     var row = table
     while row != 0 and mem(row+1) != id { row = mem(row) }
@@ -40,32 +41,127 @@ fn int_evaluate(a,b,op) {
     else { a%b }
 }
 
-fn const_number(table,min_prec,depth) -> Int {
+// Reuse temporary parameter rows after each call. The second word of the
+// per-file budget heads a free list bounded by peak call depth and arity.
+fn const_parameter(table,id,number,pool) {
+    var slot = mem(pool+1)
+    if slot == 0 { slot = alloc(4) } else { poke(pool+1,mem(slot)) }
+    poke(slot,table)
+    poke(slot+1,id)
+    poke(slot+2,271)
+    poke(slot+3,number)
+    slot
+}
+
+fn const_release(env,outer,pool) {
+    var slot = env
+    while slot != outer {
+        let next = mem(slot)
+        poke(slot,mem(pool+1))
+        poke(pool+1,slot)
+        slot = next
+    }
+    0
+}
+
+// Parse even unused bodies. Dry validation checks names and arity
+// without trying to divide by a placeholder parameter.
+fn const_function(table,remaining) {
+    let plan = alloc(11)
+    poke(plan+2,remaining)
+    var env = table
+    expect(40)
+    if token() != 41 {
+        while true {
+            let i = mem(plan+1)
+            if i >= 8 { fail("A constant function takes at most eight integers.") }
+            let id = name()
+            for j in 0 until i {
+                if mem(plan+3+j) == id { namederror(id,"is already an input to this constant function.") }
+            }
+            poke(plan+3+i,id)
+            poke(plan+1,i+1)
+            env = const_parameter(env,id,0,remaining)
+            if not accept(44) { break }
+        }
+    }
+    expect(41)
+    expect(123)
+    let start = mem(3)
+    const_number(env,4,0,-1)
+    const_release(env,table,remaining)
+    expect(125)
+    // The lexer compacts tokens in place after each declaration.
+    // Retain the expression and closing delimiter with their source spans.
+    let size = mem(3)-start
+    let body = alloc(size)
+    for i in 0 until size { poke(body+i,mem(start+i)) }
+    poke(plan,body)
+    plan
+}
+
+fn const_invoke(row,table,depth,fuel) -> Int {
+    let plan = mem(row+3)
+    // Arguments see the caller. The function sees its own parameters
+    // and only earlier declarations, so no recursion or dynamic capture.
+    var env = mem(row)
+    expect(40)
+    for i in 0 until mem(plan+1) {
+        if i != 0 { expect(44) }
+        let arg = const_number(table,4,depth+1,fuel)
+        if fuel >= 0 { env = const_parameter(env,mem(plan+3+i),arg,mem(plan+2)) }
+    }
+    expect(41)
+    if fuel < 0 { 0 } else {
+        let saved = mem(3)
+        poke(3,mem(plan))
+        let result = const_number(env,4,depth+1,mem(plan+2))
+        expect(125)
+        const_release(env,mem(row),mem(plan+2))
+        poke(3,saved)
+        result
+    }
+}
+
+// Negative fuel checks syntax, zero evaluates an ordinary constant,
+// positive points at the shared per-file budget for function expansion.
+fn const_number(table,min_prec,depth,fuel) -> Int {
+    if fuel > 0 {
+        if mem(fuel) == 0 { fail("Constant functions expanded too much work. Reuse an earlier constant.") }
+        poke(fuel,mem(fuel)-1)
+    }
     if depth > 128 { fail("Simplify this constant. It has too many nested operations.") }
     var a = 0
     if accept(40) {
-        a = const_number(table,4,depth+1)
+        a = const_number(table,4,depth+1,fuel)
         expect(41)
     } else if accept(45) {
         if token() == 274 { a = advance() }
-        else { a = const_math(0,const_number(table,6,depth+1),45) }
+        else {
+            let b = const_number(table,6,depth+1,fuel)
+            if fuel >= 0 { a = const_math(0,b,45) }
+        }
     } else if token() == 271 { a = advance() }
     else if token() == 270 {
         let row = const_find(table,value())
-        if row == 0 or mem(row+2) != 271 { fail("Use a number or an earlier Int constant here.") }
-        a = mem(row+3)
+        if row == 0 { fail("Use an integer or a constant declared earlier in this file.") }
         advance()
+        if mem(row+2) == 300 { a = const_invoke(row,table,depth,fuel) }
+        else if mem(row+2) == 271 { a = mem(row+3) }
+        else { fail("Use an integer in this calculation.") }
     } else { fail("Use an integer, text or a boolean for this constant.") }
     while precedence(token()) >= min_prec and not newline() {
         let op = token()
         advance()
-        let b = const_number(table,precedence(op)+1,depth+1)
-        a = const_math(a,b,op)
+        let b = const_number(table,precedence(op)+1,depth+1,fuel)
+        if fuel >= 0 { a = const_math(a,b,op) }
     }
     a
 }
 
 fn constant_tokens(first) {
+    let remaining = alloc(2)
+    poke(remaining,65536)
     var out = first
     var table = 0
     var depth = 0
@@ -73,19 +169,25 @@ fn constant_tokens(first) {
         let p = mem(3)
         if depth == 0 and token() == 270 and word("const") {
             advance()
+            let function = accept(300)
             let id = name()
             if const_find(table,id) != 0 { namederror(id,"already has a constant value in this file.") }
             let row = alloc(4)
             poke(row,table)
             poke(row+1,id)
-            expect(61)
-            let k = token()
-            if k == 273 or k == 310 or k == 311 {
-                poke(row+2,k)
-                poke(row+3,advance())
+            if function {
+                poke(row+2,300)
+                poke(row+3,const_function(table,remaining))
             } else {
-                poke(row+2,271)
-                poke(row+3,const_number(table,4,0))
+                expect(61)
+                let k = token()
+                if k == 273 or k == 310 or k == 311 {
+                    poke(row+2,k)
+                    poke(row+3,advance())
+                } else {
+                    poke(row+2,271)
+                    poke(row+3,const_number(table,4,0,0))
+                }
             }
             if not accept(59) and token() != 0 and not newline() {
                 fail("End the constant here. Put the next declaration on a new line.")
@@ -108,6 +210,10 @@ fn constant_tokens(first) {
         if mem(p) == 270 {
             let row = const_find(table,mem(p+1))
             if row != 0 {
+                if mem(row+2) == 300 {
+                    poke(3,p)
+                    fail("Call this constant function in a const declaration. Use its result here.")
+                }
                 if (p > first and mem(p-4) == 46) or mem(p+4) == 58 {
                     poke(3,p)
                     fail("A field and a constant share a name. Rename the constant.")

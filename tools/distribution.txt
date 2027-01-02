@@ -74,6 +74,7 @@ docs/buffers.md
 docs/catalog.md
 docs/compatibility.md
 docs/compiler.md
+docs/const-functions.md
 docs/data.md
 docs/derive.md
 docs/development.md
@@ -318,6 +319,7 @@ tests-native/buffers.ty
 tests-native/cache.ty
 tests-native/collections.cases
 tests-native/collections.ty
+tests-native/const_functions.cases
 tests-native/control.cases
 tests-native/core-language.cases
 tests-native/derive.ty

@@ -1,0 +1,92 @@
+// case const-call-fold pass 49\n
+const fn square(x) { x * x }
+const AREA = square(7)
+fn main() { AREA }
+
+// case const-nested-arithmetic pass 52\n
+const WIDTH = 3
+const fn square(x) { x*x }
+const fn area(w, h) { w*h }
+const fn total(width) { area(2+width, 5) + square(WIDTH) }
+const N = total(4) + area(4,3) + 1
+fn main() { N }
+
+// case const-lexical-scope pass 8\n
+const SCALE = 2
+const fn double(n) { n * SCALE }
+const fn apply(SCALE) { double(SCALE - 1) }
+const N = apply(5)
+fn main() { N }
+
+// case const-body-preserved pass 42\n
+const fn calculate(x, y) { (x - 2) / y }
+fn before(n) { let answer = 42; answer + n - 42 }
+const N = calculate(86, 2)
+fn main() { before(N) }
+
+// case const-zero-args pass 42\n
+const fn answer() { 42 }
+const N = answer()
+fn main() { N }
+
+// case const-negative-bounds pass 0\n
+const fn remainder(x, y) { x % y }
+const N = remainder(-9223372036854775808, -1)
+fn main() { N }
+
+// case const-checked-overflow reject
+const fn square(x) { x*x }
+const N = square(3037000500)
+fn main() { N }
+
+// case const-divide-zero reject
+const fn ratio(a, b) { a/b }
+const N = ratio(1, 0)
+fn main() { N }
+
+// case const-bad-input-count reject
+const fn ratio(a, b) { a/b }
+const N = ratio(1)
+fn main() { N }
+
+// case const-duplicate-parameter reject
+const fn ratio(a, a) { a/a }
+fn main() { 0 }
+
+// case const-missing-name reject
+const fn missing(x) { x * mystery }
+fn main() { 0 }
+
+// case const-io-denied reject
+const fn unsafe_value() { input[Int]() }
+fn main() { 0 }
+
+// case const-runtime-denied reject
+fn value() { 1 }
+const fn unsafe_value() { value() }
+fn main() { 0 }
+
+// case const-recursive-denied reject
+const fn again(x) { again(x) }
+fn main() { 0 }
+
+// case const-wrong-type reject
+const fn square(x) { x*x }
+const N = square(true)
+fn main() { N }
+
+// case const-no-runtime-symbol reject
+const fn square(x) { x*x }
+fn main() { square(7) }
+
+// case const-fuel-exhaustion reject
+const fn a() { 1 }
+const fn b() { a()+a()+a()+a()+a() }
+const fn c() { b()+b()+b()+b()+b() }
+const fn d() { c()+c()+c()+c()+c() }
+const fn e() { d()+d()+d()+d()+d() }
+const fn f() { e()+e()+e()+e()+e() }
+const fn g() { f()+f()+f()+f()+f() }
+const fn h() { g()+g()+g()+g()+g() }
+const N = h()
+fn main() { N }
