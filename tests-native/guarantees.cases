@@ -18,11 +18,11 @@ fn main() { total(4) }
 
 // case strict-heap reject
 strict fn pair(n) { [n, n] }
-fn main() { pair(1)[0] }
+fn main() { pair(1).at(0) }
 
 // case strict-indirect-heap reject
 fn pair(n) needs() { [n, n] }
-strict fn head(n) { pair(n)[0] }
+strict fn head(n) { pair(n).at(0) }
 fn main() { head(1) }
 
 // case strict-unused-branch reject
@@ -142,4 +142,92 @@ strict fn main() {
 
 // case strict-generic-heap reject
 strict fn pair[T](x: T) { [x, x] }
-fn main() { pair(1)[0] }
+fn main() { pair(1).at(0) }
+
+// case budget-exact-step-limit pass 25\n
+strict fn square(x) budget(4) { x * x }
+fn main() { square(5) }
+
+// case budget-too-few-steps reject
+strict fn square(x) budget(3) { x * x }
+fn main() { square(5) }
+
+// case budget-exact-call-bound pass 25\n
+fn square(x) budget(4) { x * x }
+fn run(n) budget(7) { square(n) }
+fn main() { run(5) }
+
+// case budget-sum-calls reject
+fn square(x) budget(4) { x * x }
+fn run(n) budget(13) { square(n) + square(n) }
+fn main() { run(5) }
+
+// case budget-full-branches reject
+fn square(x) budget(4) { x * x }
+fn run(n) budget(12) { if true { square(n) } else { square(n) } }
+fn main() { run(5) }
+
+// case budget-callee-too-large reject
+fn square(x) budget(9223372036854775807) { x * x }
+fn run(n) budget(9223372036854775807) { square(n) }
+fn main() { run(5) }
+
+// case budget-no-recursion reject
+fn run(n) -> Int budget(100) { if n == 0 { n } else { run(n-1) } }
+fn main() { run(5) }
+
+// case budget-no-cycle reject
+fn once(n) -> Int budget(100) { twice(n) }
+fn twice(n) -> Int budget(50) { once(n) }
+fn main() { 5 }
+
+// case budget-no-unknown-cost reject
+strict fn square(x) { x * x }
+fn run(n) budget(7) { square(n) }
+fn main() { run(5) }
+
+// case budget-no-loops reject
+fn run(n) budget(100) {
+    var x = 0
+    while x < n { x = x + 1 }
+    x
+}
+fn main() { run(5) }
+
+// case budget-aggregate pass 5\n
+fn pair(n) budget(4, 1, 0) { [n, n] }
+fn main() { pair(5).at(1) }
+
+// case budget-zero-heap reject
+fn pair(n) budget(100) { [n, n] }
+fn main() { pair(5).at(1) }
+
+// case budget-edit pass 9\n1\n
+fn replace(xs: List[Int]) budget(5, 1, 1) { xs.update(0, 9) }
+fn main() {
+    let xs = [1, 2]
+    print(replace(xs).at(0))
+    xs.at(0)
+}
+
+// case budget-edit-no-copies reject
+fn replace(xs: List[Int]) budget(5, 1, 0) { xs.update(0, 9) }
+fn main() { replace([1, 2]).at(0) }
+
+// case budget-edit-indirect reject
+fn replace(xs: List[Int]) budget(5, 1, 1) { xs.update(0, 9) }
+fn edit(xs: List[Int]) budget(20, 1, 0) { replace(xs) }
+fn main() { edit([1, 2]).at(0) }
+
+// case budget-fresh-counters pass true\n
+fn keep[T](x: T) budget(2) { x }
+fn main() { keep(keep(5) == 5) }
+
+// case budget-no-service reject
+fn main() budget(10) { print(1) }
+
+// case budget-strict-limits reject
+strict fn main() budget(5, 1, 1) { 1 }
+
+// case budget-invalid-number reject
+fn main() budget(-1) { 1 }
