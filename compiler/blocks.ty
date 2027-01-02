@@ -59,15 +59,19 @@ fn blk_declare(mut) {
         blk_unpack()
     } else {
         let id = name()
-        let hint = if accept(58) { readtype() } else { -1 }
+        var bounds = 0
+        let hint = if accept(58) {
+            if range_annotation() { bounds = range_bounds(); 1 } else { readtype() }
+        } else { -1 }
         if token() == 61 and mem(mem(3)+4) == 300 {
             closure_bind(id,mut,hint)
         } else if is_loan() {
             loan(id,hint,mut)
         } else {
-            let rhs = blk_value(id, hint)
+            let rhs = range_check(bounds,blk_value(id,hint))
             if typ(rhs) == 0 { fail("This step has no result to store. Use it on its own line.") }
             let slot = bindname(id, typ(rhs), mut)
+            if bounds != 0 { poke(mem(4)+6,bounds) }
             let node = ir(3, slot, rhs, 0, mut, 0)
             node
         }
@@ -81,7 +85,8 @@ fn blk_assignment() {
     if entry == 0 { namederror(id, "has no value yet. Use 'var' to give it one.") }
     access(entry,true)
     if mem(entry + 3) == 0 { namederror(id, "is fixed. Use 'var' for a value you want to change.") }
-    let rhs = blk_value(id, mem(entry + 2))
+    let value = blk_value(id, mem(entry + 2))
+    let rhs = if mem(entry+5) == 0 { range_check(mem(entry+6),value) } else { value }
     ir(3, mem(entry + 4), rhs, 1, 0, 0)
 }
 

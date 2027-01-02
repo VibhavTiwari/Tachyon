@@ -284,6 +284,7 @@ fn checked_call(f,head) -> Int {
             arg = mem(arg+5)
         }
     }
+    if mem(182) != 0 { range_literals(f,head) }
     ir(12,f,head,0,0,resolve(f))
 }
 

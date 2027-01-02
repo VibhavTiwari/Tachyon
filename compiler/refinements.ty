@@ -1,0 +1,102 @@
+// Closed Int intervals are checked at the binding boundary. Arithmetic
+// on a checked value returns an ordinary Int, with normal overflow checks.
+fn range_annotation() -> Bool {
+    word("Int") and mem(mem(3)+4) == 91
+}
+
+fn range_endpoint() {
+    let negative = accept(45)
+    if negative and token() == 274 { advance() }
+    else {
+        if token() != 271 { fail("Use a whole number for each end of the range.") }
+        let n = advance()
+        if negative { 0 - n } else { n }
+    }
+}
+
+fn range_bounds() {
+    advance()
+    expect(91)
+    let limits = alloc(2)
+    poke(limits,range_endpoint())
+    if not word("to") { fail("Include both ends with 'to', like Int[1 to 12].") }
+    advance()
+    poke(limits+1,range_endpoint())
+    expect(93)
+    if mem(limits) > mem(limits+1) { fail("Put the smaller number first in an Int range.") }
+    limits
+}
+
+// Only constrained signatures need a table. Specialisations share the
+// original body token, including calls through imports and callbacks.
+fn range_register(body, inputs) {
+    if mem(182) == 0 { poke(182,alloc(1024)) }
+    let bucket = mem(182)+band(shr(body,2),1023)
+    let item = alloc(3)
+    poke(item,mem(bucket))
+    poke(item+1,body)
+    poke(item+2,inputs)
+    poke(bucket,item)
+}
+
+fn range_inputs(f) {
+    var inputs = 0
+    if mem(182) != 0 {
+        let body = mem(f+5)
+        var item = mem(mem(182)+band(shr(body,2),1023))
+        while item != 0 and mem(item+1) != body { item = mem(item) }
+        if item != 0 { inputs = mem(item+2) }
+    }
+    inputs
+}
+
+fn range_check(limits, n) {
+    if limits == 0 { n }
+    else if mem(n) == 1 or (mem(n) == 10 and mem(mem(n+1)) == 1 and mem(mem(n+1)+1) != -9223372036854775808) {
+        let x = if mem(n) == 1 { mem(n+1) } else { 0-mem(mem(n+1)+1) }
+        if x < mem(limits) or x > mem(limits+1) { fail("This number is outside the declared Int range. Both endpoints are allowed.") }
+        n
+    } else {
+        require_runtime(71)
+        native("rt_refine",linknodes(n,linknodes(num(mem(limits)),num(mem(limits+1)))),1,0)
+    }
+}
+
+fn range_literals(f,head) {
+    let inputs = range_inputs(f)
+    if inputs != 0 {
+        var n = head
+        for i in 0 until mem(f+3) {
+            if mem(inputs+i) != 0 and (mem(n) == 1 or (mem(n) == 10 and mem(mem(n+1)) == 1 and mem(mem(n+1)+1) != -9223372036854775808)) {
+                range_check(mem(inputs+i),n)
+            }
+            n = mem(n+5)
+        }
+    }
+    0
+}
+
+// Do not rely on a particular call site. The check in the callee also
+// runs on tail calls and callbacks. Each input expression runs once.
+fn range_guards(f,body) {
+    let inputs = range_inputs(f)
+    if inputs != 0 {
+        for i in mem(f+3)-1 to 0 step -1 {
+            if mem(inputs+i) != 0 {
+                let guard = range_check(mem(inputs+i),local(i,1))
+                poke(body+1,linknodes(guard,mem(body+1)))
+            }
+        }
+    }
+    0
+}
+
+fn runtime_refine() {
+    r_label("rt_refine")
+    r_cmp(0,1)
+    r_b_cond(11,".refine.err")
+    r_cmp(0,2)
+    r_b_cond(12,".refine.err")
+    r_ret()
+    input_error(".refine.err",".refine.text","This number is outside the declared Int range. Both endpoints are allowed.\n")
+}

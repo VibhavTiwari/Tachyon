@@ -65,6 +65,7 @@ fn signature(expand: Bool) {
     poke(f+44,generic_formals())
     poke(147,mem(f+44))
     expect(40)
+    var bounds = 0
     var n = 0
     while token() != 41 {
         if n == 16 { fail("A function takes up to sixteen inputs. Group related data into a record.") }
@@ -75,7 +76,13 @@ fn signature(expand: Bool) {
         let position = paramposition(f,n)
         poke(position,name())
         var t = 1
-        if accept(58) { t = readtype() }
+        if accept(58) {
+            if range_annotation() {
+                if expand or mem(f+44) != 0 { fail("Use an Int range on a regular function input.") }
+                if bounds == 0 { bounds = alloc(16) }
+                poke(bounds+n,range_bounds())
+            } else { t = readtype() }
+        }
         else { poke(f+48,bor(mem(f+48),shl(1,n))) }
         if t == 0 { fail("An input needs a value. Choose a type other than Unit.") }
         poke(position+1, t)
@@ -98,6 +105,7 @@ fn signature(expand: Bool) {
     }
     if prior != 0 { register_alternative(prior,f) }
     poke(f+5, mem(3))
+    if bounds != 0 { range_register(mem(3),bounds) }
     expect(123)
     var depth = 1
     while depth > 0 {
@@ -219,6 +227,7 @@ fn resolve(f) -> Int {
             }
         }
         let body = parseblock(mem(f+4))
+        if mem(182) != 0 { range_guards(f,body) }
         let answer = typ(body)
         if mem(f+49) == -1 and mem(f+4) == 1 and forwarding_cycle(f,body) {
             poke(3,mem(body+7))
