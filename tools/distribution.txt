@@ -1,6 +1,7 @@
 README.md
 benchmarks/application/frontier.ty
 benchmarks/application/orders.ty
+benchmarks/application/orders_bitmap.ty
 benchmarks/application/pricing.ty
 benchmarks/application/routes.ty
 benchmarks/application/speech.ty

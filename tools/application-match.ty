@@ -74,6 +74,36 @@ fn measure(program: String, job: Fixture, output: String) -> Result[Int,String] 
     Ok(cpu)
 }
 
+// The bitmap version must produce the same independently computed
+// score as the linear scan. Keep timed clients on the original source.
+fn order_controls(dir: String, reference: String, short: Fixture) -> Result[Int,String] {
+    let bitmap = f"{dir}/orders_bitmap"
+    if run_process(["./bin/tachyon","benchmarks/application/orders_bitmap.ty","--production","-o",bitmap]) != 0 {
+        return Err("Cannot build the indexed order book.")
+    }
+    measure(bitmap,short,f"{bitmap}.short")?
+    for i in 1 to 3 {
+        let job = fixture(dir,"orders",i)?
+        measure(reference,job,f"{reference}-{i}.check")?
+        measure(bitmap,job,f"{bitmap}-{i}.check")?
+    }
+    // A partial message, an invalid event and a level past the end.
+    for i in 0 until 3 {
+        setbyte(0,255)
+        setbyte(1,if i == 1 { 6 } else { 0 })
+        setbyte(2,if i == 2 { 32 } else { 0 })
+        setbyte(3,255)
+        let path = f"{dir}/invalid-order-{i}"
+        write_scratch_block(path,0,if i == 0 { 3 } else { 4 })?
+        for program in [reference,bitmap] {
+            if run_files([program],path,f"{program}-{i}.reject","") != 2 {
+                return Err(f"Invalid order accepted by {program}.")
+            }
+        }
+    }
+    Ok(0)
+}
+
 fn compare(dir: String, name: String, clients: List[Client]) -> Result[Int,String] {
     let program = f"{dir}/{name}"
     let code = f"benchmarks/application/{name}.ty"
@@ -83,7 +113,10 @@ fn compare(dir: String, name: String, clients: List[Client]) -> Result[Int,Strin
         let exe = f"{client.root}/{name}"
         measure(exe,control,f"{program}-{client.tag}.check")?
     }
-    if clients.len() == 1 { return Ok(0) }
+    if clients.len() == 1 {
+        if name == "orders" { order_controls(dir,program,control)? }
+        return Ok(0)
+    }
     let data = [fixture(dir,name,1)?,fixture(dir,name,2)?,fixture(dir,name,3)?]
     let empty = Fixture(seed:0,path:f"{dir}/empty",bytes:0,expected:0)
     for round in 0 until 18 {
