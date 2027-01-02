@@ -3,10 +3,12 @@ from storage import apply
 from storage import parse_frame
 from storage import encode
 from storage import number
+from coordinator import decide
 
 // 1 prepare, 2 accept, 3 promise, 4 accepted, 5 refusal.
 // 6 and 7 are local snapshots and never valid on the wire.
 type Frame { op: Int, cluster: Int, node: Int, ballot: Int, prior: Int, value: Int }
+type Round { above: Int, value: Int }
 enum Action { Initialize(Frame), Vote(Frame), Reserve(Int) }
 
 fn command(args: List[String]) -> Result[Int,String] {
@@ -24,7 +26,16 @@ fn command(args: List[String]) -> Result[Int,String] {
         print(encode(apply(args.at(1),Vote(request))?))
         return Ok(0)
     }
-    Err("Use init DIR ROLE CLUSTER ID or acceptor DIR FRAME.")
+    if args.len() == 7 and args.first() == "propose" {
+        let candidate = number(args.at(2))?
+        print(decide(args.at(1),args.at(3),[args.at(4),args.at(5),args.at(6)],Some(candidate))?)
+        return Ok(0)
+    }
+    if args.len() == 6 and args.first() == "recover" {
+        print(decide(args.at(1),args.at(2),[args.at(3),args.at(4),args.at(5)],None)?)
+        return Ok(0)
+    }
+    Err("Use init DIR ROLE CLUSTER ID, acceptor DIR FRAME, propose DIR VALUE ADAPTER A B C or recover DIR ADAPTER A B C.")
 }
 
 fn run() -> Result[Int,String] {

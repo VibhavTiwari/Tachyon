@@ -282,6 +282,7 @@ experimental/queries/Tachyon.toml
 experimental/queries/src/main.ty
 experimental/queries/src/store.ty
 experimental/quorum/Tachyon.toml
+experimental/quorum/src/coordinator.ty
 experimental/quorum/src/main.ty
 experimental/quorum/src/storage.ty
 experimental/services/Tachyon.toml
