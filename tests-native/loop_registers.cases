@@ -169,3 +169,51 @@ fn run(n) {
     y
 }
 fn main() { run(5) }
+
+// case wider-residue-0 pass 105264954\n
+fn series(n,seed) {
+    var x = seed
+    for i in 0 until n { x = (x*x+i)%1000000007 }
+    x
+}
+fn main() { series(345,27) }
+
+// case wider-residue-1 pass 2\n
+fn series(n,seed) {
+    var x = seed
+    for i in 0 until n { x = (x*x+x)%5 }
+    x
+}
+fn main() { series(5,-9) }
+
+// case wider-residue-2 pass 14\n
+fn series(n,seed) {
+    var x = seed
+    for i in 0 until n { x = (i+x*x)%7 }
+    x
+}
+fn main() { series(0,14) }
+
+// case wider-residue-3 pass 2\n
+fn series(n,seed) {
+    var x = seed
+    for i in 0 until n { x = (x+2*i)%3 }
+    x
+}
+fn main() { series(8,0) }
+
+// case wider-residue-4 pass 1188\n
+fn series(n,seed) {
+    var x = seed
+    for i in 0 until n { x = ((x+1)*(x+2))%1208 }
+    x
+}
+fn main() { series(780,97) }
+
+// case wider-residue-5 overflow
+fn series(n,seed) {
+    var x = seed
+    for i in 0 until n { x = (x*x+i)%1000000007 }
+    x
+}
+fn main() { series(1,9223372036854775807) }

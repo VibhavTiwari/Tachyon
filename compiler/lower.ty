@@ -1170,7 +1170,7 @@ fn cg_update_range(n, free, slot, rhs, step) -> Bool {
     let start = mem(n + 2)
     let zero_based = step == 1 and mem(n) == 18 and mem(start) == 1 and mem(start + 1) == 0
     let one_based = step == 1 and mem(n) == 17 and mem(start) == 1 and mem(start + 1) == 1
-    if op == 37 and zero_based { cg_residue_range(n, free, slot, rhs) }
+    if op == 37 and zero_based { cg_residue_range(n, free, slot, rhs) or residue_polynomial(n,free,slot,rhs) }
     else if op != 43 and op != 45 and op != 42 { false }
     else if not cg_range_slot(mem(rhs + 2), slot) { false }
     else if product and (not cg_simple(mem(term + 2)) or not cg_simple(mem(term + 3))) { false }

@@ -63,6 +63,7 @@ compiler/patterns.ty
 compiler/policy.ty
 compiler/process.ty
 compiler/refinements.ty
+compiler/residue.ty
 compiler/runtime.ty
 compiler/rv.ty
 compiler/sha.ty
