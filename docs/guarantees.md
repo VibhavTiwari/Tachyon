@@ -95,3 +95,16 @@ fn main() { half(42) }
 This prints 21. The compiler checks the predicate signature and its budget. Execution checks the value before entering the body. A false predicate stops the program. This also applies to an initial binding or a later assignment to a variable declared with the same annotation. Each input expression runs once. The check is present in both binary modes and in WebAssembly.
 
 Use a single named function with a plain Int input, explicit Bool result and a finite budget with zero allocations and copies. Arithmetic checks inside the rule still apply. Integer intervals also check direct literals during compilation. Named predicates run at the boundary and do not constitute a symbolic proof. Arithmetic results have the ordinary Int type.
+
+You can inspect a linear value through a function's `read` parameter before handing it over. The loan ends when the reading call returns. Passing the same value to another argument that takes ownership while a loan is live is an error. A reader on its own does not discharge the handoff.
+
+```tachyon
+fn inspect(read xs: List[Int]) { xs.len() }
+fn finish(xs: List[Int]) { xs.sum() }
+
+fn main() {
+    linear items = [4, 8]
+    print(inspect(items))
+    finish(items)
+}
+```

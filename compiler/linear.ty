@@ -13,14 +13,20 @@ fn linear_call(b, node, paths, repeated: Bool, inner: Bool) -> Int {
     var arg = mem(node+2)
     var index = 0
     var take = false
+    var reading = false
     while arg != 0 {
         if mem(arg) == 2 and mem(arg+1) == mem(b+4) {
-            if mem(node) != 12 or readparam(mem(node+1),index) {
-                namederror(mem(b+1),"needs a function that takes ownership of this argument.")
+            if mem(node) != 12 {
+                namederror(mem(b+1),"needs a named function with an owning or read parameter.")
             }
-            if repeated { namederror(mem(b+1),"could be consumed repeatedly. Create it inside the loop.") }
-            if take { namederror(mem(b+1),"is used twice in this call.") }
-            take = true
+            if readparam(mem(node+1),index) {
+                if state != 1 { namederror(mem(b+1),"cannot be borrowed after it has been handed over.") }
+                reading = true
+            } else {
+                if repeated { namederror(mem(b+1),"could be consumed repeatedly. Create it inside the loop.") }
+                if take { namederror(mem(b+1),"is used twice in this call.") }
+                take = true
+            }
         } else {
             state = linear_visit(b,arg,state,repeated,inner)
         }
@@ -28,6 +34,11 @@ fn linear_call(b, node, paths, repeated: Bool, inner: Bool) -> Int {
         index = index+1
     }
     // Arguments may propagate an error or return before the call starts.
+    // A direct reader keeps its loan through the rest of the arguments.
+    // A nested read finishes on return and does not extend the outer loan.
+    if reading and ((take and state != 0) or band(state,2) != 0) {
+        namederror(mem(b+1),"cannot be handed over while this call is borrowing it.")
+    }
     if take and state != 0 {
         if state != 1 { namederror(mem(b+1),"has already been consumed on at least one path.") }
         state = 2

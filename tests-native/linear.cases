@@ -140,3 +140,45 @@ fn main() {
     for i in 1 to 2 { for j in 1 to take(ticket) { print(j) } }
     0
 }
+
+// case linear-reads pass 2\n2\n12\n
+fn inspect(read items: List[Int]) { items.len() }
+fn finish(items: List[Int]) { items.sum() }
+fn main() {
+    linear ticket = [4,8]
+    for i in 1 to 2 { print(inspect(ticket)) }
+    finish(ticket)
+}
+
+// case linear-nested-reader pass 5\n
+fn inspect(read x: List[Int]) { x.len() }
+fn accept(n: Int, xs: List[Int]) { n+xs.sum() }
+fn main() { linear ticket = [4]; accept(inspect(ticket),ticket) }
+
+// case linear-stale-reader reject
+fn read_size(read xs: List[Int]) { xs.len() }
+fn close(xs: List[Int]) { xs.sum() }
+fn main() { linear xs = [9]; close(xs); read_size(xs) }
+
+// case linear-borrow-alongside-move reject
+fn accept(read view: List[Int], xs: List[Int]) { view.len()+xs.sum() }
+fn main() { linear xs = [9]; accept(xs,xs) }
+
+// case linear-live-reader-across-nested-move reject
+fn accept(read view: List[Int], total: Int) { view.len()+total }
+fn close(xs: List[Int]) { xs.sum() }
+fn main() { linear xs = [9]; accept(xs,close(xs)) }
+
+// case linear-read-without-handoff reject
+fn inspect(read xs: List[Int]) { xs.len() }
+fn main() { linear xs = [9]; inspect(xs) }
+
+// case linear-access-after-branch reject
+fn read_size(read xs: List[Int]) { xs.len() }
+fn finish(xs: List[Int]) { xs.sum() }
+fn main() {
+    linear xs = [9]
+    if input[Bool]() { print(finish(xs)) }
+    print(read_size(xs))
+    finish(xs)
+}
