@@ -233,17 +233,17 @@ fn predeclare() {
         let op = mem(p)
         if op == 123 { depth = depth + 1 }
         if op == 125 { depth = depth - 1 }
-        if depth == 0 and (op == 314 or op == 315) {
+        if depth == 0 and (op == 314 or op == 315 or trait_header(p)) {
             poke(3, p + 4)
             let id = name()
             if mem(id + 4) != 0 { namederror(id, "already names a type. Pick another name.") }
-            let k = if op == 314 { 31 } else { 32 }
+            let k = if op == 314 { 31 } else if op == 315 { 32 } else { 34 }
             let definition = type_descriptor(k, 0, 0, id)
             poke(id + 4, definition)
-            poke(definition+10,p+4)
+            if k != 34 { poke(definition+10,p+4) }
             if token() == 91 {
                 if k != 31 { fail("Use type parameters on a record or a function.") }
-                poke(definition+5,generic_formals())
+                poke(definition+5,generic_formals(false))
             }
         }
         p = p + 4
@@ -293,6 +293,7 @@ fn readtype() -> Int {
     let parameter = generic_parameter(mem(147),id)
     let k = if parameter == 0 { mem(id+4) } else { typ(parameter) }
     if k == 0 { namederror(id, "is not a type. Check the spelling or define it first.") }
+    if kind(k) == 34 { fail("Use a trait on a function type parameter, like fn total[T: Priced](x: T).") }
     if kind(k) == 31 and mem(k+5) != 0 {
         generic_record(k,generic_arguments(mem(k+5),true))
     } else if k < 20 or k >= 256 {

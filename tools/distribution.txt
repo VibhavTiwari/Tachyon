@@ -59,6 +59,7 @@ compiler/strings.ty
 compiler/targets.ty
 compiler/tensors.ty
 compiler/text_ops.ty
+compiler/traits.ty
 compiler/translate.ty
 compiler/types.ty
 compiler/vector.ty
@@ -391,6 +392,7 @@ tests-native/system.cases
 tests-native/targets.ty
 tests-native/tensors.cases
 tests-native/text.cases
+tests-native/traits.cases
 tests-native/traps.tsv
 tests-native/vulcan.cases
 tests-native/vulcan_p4.cases

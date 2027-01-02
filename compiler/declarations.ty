@@ -62,7 +62,7 @@ fn signature(expand: Bool, strict: Bool) {
     let f = newfn()
     if prior == 0 { poke(id+3, f) }
     poke(f+8, id)
-    poke(f+44,generic_formals())
+    poke(f+44,generic_formals(true))
     poke(147,mem(f+44))
     expect(40)
     var bounds = 0
@@ -167,6 +167,8 @@ fn declarations() {
     while token() != 0 {
         if token() == 314 or token() == 315 {
             datatype()
+        } else if trait_header(mem(3)) {
+            trait_declare()
         } else {
             let expand = word("macro")
             let strict = word("strict")

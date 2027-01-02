@@ -268,13 +268,16 @@ fn overloaded_call(root,receiver,at,hint) -> Int {
 // Both f(x,y) and x.f(y) pass through this argument checker.
 fn callvalue(id, receiver, hint) -> Int {
     let at = mem(3)-4
+    let method = if receiver != 0 and mem(147) != 0 { trait_method(typ(receiver),field_spelling(id)) } else { 0 }
     let f = mem(id+3)
     let t = mem(id+4)
     let entry = binding(id)
     if entry != 0 and mem(entry+5) != 4 and f != 0 and (mem(f+50) != 0 or mem(f+51) != 0) {
         namederror(id,"names a local value here. Rename it before calling the function.")
     }
-    if entry != 0 and mem(entry+5) == 4 {
+    if method != 0 {
+        trait_call(method,receiver)
+    } else if entry != 0 and mem(entry+5) == 4 {
         closure_call(entry,receiver)
     } else if f != 0 and mem(f+50) != 0 {
         overloaded_call(f,receiver,at,hint)
