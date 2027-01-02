@@ -173,3 +173,63 @@ fn clear(i) {
     0
 }
 fn main() { workspace(1); clear(9223372036854775807) }
+
+// case byte-fields-mixed-named-order pass 68385\n
+type Packet { length: Int, tag: Int, number: Int, state: Int }
+fn main() {
+    workspace(2)
+    for i in 0 until 16 { setbyte(i,i) }
+    setbyte(12,255)
+    setbyte(13,255)
+    var total = 0
+    for index in 9 until 10 {
+        let p = Packet(
+            tag: octet(index),
+            number: octet(index+1)+octet(index+2)*256,
+            length: octet(index+3)+256*octet(index+4),
+            state: octet(index+5)+1
+        )
+        total = p.length+p.tag+p.number+p.state
+    }
+    total
+}
+
+// case byte-fields-unread-last-checked bounds
+type Counts { small: Int, large: Int }
+fn read(i) {
+    var x = 0
+    for repeat in 0 until 1 {
+        let p = Counts(small: octet(i),large: octet(i+1)+256*octet(i+2))
+        x = p.small
+    }
+    x
+}
+fn main() { workspace(1); read(6) }
+
+// case byte-fields-first-read-before-address-overflow bounds
+fn decode(i) {
+    var x = 0
+    for repeat in 0 until 1 {
+        let lo = octet(i)+256*octet(i+1)
+        let hi = octet(i+2)+256*octet(i+3)
+        x = lo+hi
+    }
+    x
+}
+fn main() { workspace(1); decode(9223372036854775807) }
+
+// case byte-fields-interrupted-fallback pass 524\n
+fn main() {
+    workspace(1)
+    setbyte(0,1)
+    setbyte(1,2)
+    setbyte(4,3)
+    var total = 0
+    for i in 0 until 1 {
+        let a = octet(i)+256*octet(i+1)
+        setbyte(i+2,8)
+        let b = octet(i+2)+octet(i+4)
+        total = a+b
+    }
+    total
+}

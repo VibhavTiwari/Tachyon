@@ -785,7 +785,7 @@ fn cg_block_from(n, first, free, tail) {
             if stop != child { child = stop; continue }
         }
         if mem(child) == 3 and mem(104) != 0 and mem(11) == 112 and mem(157) <= 15 and
-            cg_wide_ops() and mem(mem(child+2)) == 13 {
+            cg_wide_ops() and (mem(mem(child+2)) == 13 or mem(mem(child+2)) == 9) {
             let run = if cg_byte_action(mem(child+2),6) { region_words(child) } else { cg_byte_run(child) }
             if run != 0 {
                 for i in 0 until run { child = mem(child+5) }
