@@ -167,7 +167,9 @@ fn constant_tokens(first) {
     var depth = 0
     while token() != 0 {
         let p = mem(3)
-        if depth == 0 and token() == 270 and word("const") {
+        let exported = depth == 0 and word("pub") and mem(p+4) == 270 and isname(mem(p+5),"const")
+        if exported { advance() }
+        if depth == 0 and word("const") {
             advance()
             let function = accept(300)
             let id = name()
@@ -191,6 +193,13 @@ fn constant_tokens(first) {
             }
             if not accept(59) and token() != 0 and not newline() {
                 fail("End the constant here. Put the next declaration on a new line.")
+            }
+            if exported {
+                let m = module_at(mem(p+2))
+                if m == 0 or mem(137) == 83 or function {
+                    fail("Export a constant value from a project module. Keep constant functions file-local.")
+                }
+                module_bind(m,id,row,1,5)
             }
             table = row
         } else {

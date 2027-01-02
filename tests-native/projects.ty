@@ -178,6 +178,54 @@ fn exercise(tool: List[String], mode: String) -> Result[Int, String] {
     write_file("src/common.ty", common())
 }
 
+fn import_objects(tool: List[String]) -> Result[Int,String] {
+    let library = join_text([
+        "module items\npub type Item { cents: Int }\npub type Bag[T] { first: T }\n",
+        "pub enum Choice { Missing, Found(Item) }\nenum Secret { Internal }\n",
+        "type Local { id: Int }\nfn tax(a) { a + 1 }\npub fn amount(x: Item) { tax(x.cents) }\n",
+        "pub fn get(x: Item) { Found(x) }\npub const EXTRA = 5 + 5\n",
+        "pub const NAME = \"Ticket\"\npub const READY = true\n"
+    ])
+    let entry = join_text([
+        "module app\nimport items as inv\n",
+        "from items import Item as Ticket, amount as price, Choice as ResultKind, EXTRA as fee\n",
+        "type Item { name: String }\nenum Other { Missing, Found(Bool) }\n",
+        "fn main() {\n    if inv.READY { print(inv.NAME) }\n",
+        "    let bag = inv.Bag(first: Ticket(cents: 40))\n",
+        "    let c: ResultKind = inv.get(bag.first)\n",
+        "    match c {\n        inv.Choice.Missing => 0\n",
+        "        ResultKind.Found(x) => inv.amount(x) + x.price() + fee\n    }\n}\n"
+    ])
+    write_file("src/items.ty",library)?
+    write_file("src/app.ty",entry)?
+    for mode in ["--dev","--production"] {
+        check_output(tool,["run",".",mode],f"shop{mode}",0,"Ticket\n92\n")?
+        let cli = [".",mode,"--incremental","-o","shop"]
+        command(invoke(tool,cli))?
+        write_file("src/items.ty",library.split("5 + 5").join("5 + 6"))?
+        command(invoke(tool,cli))?
+        check_output(["./shop"],[],f"shop-edit{mode}",0,"Ticket\n93\n")?
+        write_file("src/items.ty",library)?
+    }
+    let check = [".","--check"]
+    write_file("src/app.ty","module app\nimport items\nfrom items import Found as Got\nfn main() { match Got(items.Item(cents: 5)) { items.Missing => 0, Got(x) => x.cents } }\n")?
+    check_output(tool,["run","."],"shop-tag",0,"5\n")?
+    for key in ["Local","Secret","Internal","tax","unknown"] {
+        write_file("src/app.ty",concat("module app\nimport items\nfn main() { items.",concat(key," }\n")))?
+        reject(tool,check,f"shop-{key}",["is not exported"])?
+    }
+    write_file("src/app.ty",entry.split("ResultKind.Found").join("ResultKind.Internal"))?
+    reject(tool,check,"wrong-case",["isn't a case"])?
+    write_file("src/app.ty","module app\nimport left\nfn main() { left.twice(7) }\n")?
+    reject(tool,check,"transitive-object",["is not exported"])?
+    write_file("src/app.ty","module app\nimport items as x\nimport left as x\nfn main() { 1 }\n")?
+    reject(tool,check,"namespaces",["already in scope"])?
+    write_file("src/items.ty","module items\nimport app\npub fn f() { 1 }\n")?
+    reject(tool,check,"namespace-cycle",["app -> items -> app"])?
+    write_file("src/app.ty",app())?
+    command(["/bin/rm","src/items.ty"])
+}
+
 fn diagnostics(tool: List[String]) -> Result[Int, String] {
     let check = [".", "--check"]
     write_file("src/common.ty", concat(common(), "fn unused() { missing_name }\n"))?
@@ -263,6 +311,7 @@ fn run() -> Result[Int, String] {
     check_output(tool, ["run", "."], "run-project", 0, "17\n")?
     reject(tool, ["."], "default-output", ["filename"])?
     for mode in ["--dev", "--production"] { exercise(tool, mode)? }
+    import_objects(tool)?
     diagnostics(tool)?
     print("Project and user test checks passed.")
     Ok(0)
