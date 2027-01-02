@@ -159,3 +159,11 @@ fn main() { run_process([1, 2]) }
 
 // case private-workspace-capacity-arity reject
 fn main() { workspace_size(1) }
+
+// case workspace-case-name-wins pass 17\n
+enum Mode { mem(Int), none }
+fn main() { match mem(17) { mem(x) => x, none => 0 } }
+
+// case workspace-function-name-wins pass 16\n
+fn mem(x) { x+5 }
+fn main() { mem(11) }

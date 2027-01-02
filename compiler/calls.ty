@@ -30,7 +30,13 @@ fn systemcall(id, args, at) {
 
 fn builtin(id, args, hint, at) {
     if mem(16) != 0 { policy_call(id,args,at) }
-    if mem(id+9) <= -20 or isname(id,"same_file") or isname(id,"newer_than") {
+    // Workspace access is common in parsers and encoders. Dispatch it
+    // before the longer library search, but only after policy checks
+    // and without shadowing an enum constructor of the same name.
+    if mem(id+5) == 0 and (isname(id,"mem") or isname(id,"poke") or
+        isname(id,"octet") or isname(id,"setbyte")) {
+        systemcall(id,args,at)
+    } else if mem(id+9) <= -20 or isname(id,"same_file") or isname(id,"newer_than") {
         host_info_call(id,args)
     } else if isname(id,"target_id") {
         seq_check(args,0)
