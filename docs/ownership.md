@@ -109,3 +109,11 @@ Transfer decisions stay local to a block. The branch checks cover lexical views.
 The [branch cases](../tests-native/ownership_branches.cases) check calls, aliases, early exits and loops. The [generated checks](../tests-native/loans.ty) compare 864 conditional and match combinations against the rule that a write matters to a later read only when its path reaches that read. Private allocation counters also check 10,000 iterations alternating early return, cancellation and successful completion. Each iteration must free its temporary storage. The nested reads must add no retains or allocations.
 
 [Borrow cases](../tests-native/ownership_p4.cases) and [transfer cases](../tests-native/ownership_transfers.cases) cover the boundaries. The [instrumented suite](../tests-native/gates/src/ownership.ty) runs [private checks](../tests-native/owners.ty) to verify that 10,000 direct replacement calls add zero allocations and zero retains, then checks that sharing the list forces exactly one copy. Counters exist only in a private test build.
+
+## Keep scalar fields in the current function
+
+When a production build can account for every use of a small, immutable tuple or record, it can store numeric and Boolean fields in local slots. A slot can become a register. Each initializer still runs once, in source order. Even an unused field can print, fail or return early.
+
+For example, `let pair = (x, x + 1)` followed by `pair[0] + pair[1]` needs the two values. There is no reason to allocate a tuple for them. Passing the whole pair to another function, capturing it or returning it as a pair keeps its usual representation. Managed fields and mutable bindings keep their owners.
+
+The pass considers up to eight fields and reserves at most 32 extra slots per function. The [allocation probe](../tests-native/owners.ty) creates a pair and a record on each of 10,000 iterations. It checks 20,000 allocations in development and zero in production, with the same result in both.

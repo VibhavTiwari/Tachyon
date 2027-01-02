@@ -139,3 +139,151 @@ fn cg_take_inputs(first,stop) {
     }
     taken
 }
+
+// Collect small immutable aggregates after their initialisers have been
+// optimised. Do not make a decision until all later uses are known.
+// Record fields already have dedicated slots in source evaluation order.
+fn scalar_candidate(n, rhs, head) {
+    let k = kind(typ(rhs))
+    var pack = 0
+    if k == 30 and mem(rhs) == 15 { pack = rhs }
+    else if k == 31 and mem(rhs) == 4 {
+        var step = mem(rhs+1)
+        while step != 0 and mem(step+5) != 0 { step = mem(step+5) }
+        if step != 0 and mem(step) == 15 { pack = step }
+    }
+    if pack != 0 {
+        var value = mem(pack+1)
+        var count = 0
+        while value != 0 and count < 8 {
+            if not numeric(typ(value)) and typ(value) != 2 { break }
+            if k == 31 and mem(value) != 1 {
+                // A spread or a value from outside the constructor might
+                // change between construction and use.
+                if mem(value) != 2 { break }
+                var step = mem(rhs+1)
+                while step != pack and not (mem(step) == 3 and mem(step+3) == 0 and mem(step+1) == mem(value+1)) {
+                    step = mem(step+5)
+                }
+                if step == pack { break }
+            }
+            count = count+1
+            value = mem(value+5)
+        }
+        if value == 0 and count > 0 {
+            let entry = alloc(4)
+            poke(entry,mem(head))
+            poke(entry+1,n)
+            poke(entry+2,pack)
+            poke(head,entry)
+        }
+    }
+    0
+}
+
+// Negative entries are candidate descriptors in the now-unused constant
+// table. Record only direct projections. A whole-value use, reassignment
+// or closure capture keeps the aggregate and its ordinary owner.
+fn scalar_uses(n, ctx) -> Bool {
+    if n == 0 { true }
+    else {
+        let op = mem(n)
+        let a = mem(n+1)
+        let b = mem(n+2)
+        let c = mem(n+3)
+        if op == 1 or op == 7 or op == 8 or op == 14 { true }
+        else if op == 2 { poke(ctx+1+a,0); true }
+        else if op == 3 {
+            if c != 0 { poke(ctx+1+a,0) }
+            scalar_uses(b,ctx)
+        } else if op == 4 or op == 15 { scalar_list(a,ctx) }
+        else if op == 5 { scalar_uses(a,ctx) and scalar_uses(b,ctx) and scalar_uses(c,ctx) }
+        else if op == 6 { scalar_uses(a,ctx) and scalar_uses(b,ctx) }
+        else if op == 9 or op == 19 { scalar_uses(b,ctx) and scalar_uses(c,ctx) }
+        else if op == 12 or op == 13 { scalar_list(b,ctx) }
+        else if op == 16 and mem(a) == 2 and mem(ctx+1+mem(a+1)) < 0 {
+            let entry = -mem(ctx+1+mem(a+1))
+            let projection = alloc(2)
+            poke(projection,mem(entry+3))
+            poke(projection+1,n)
+            poke(entry+3,projection)
+            true
+        } else if op == 10 or op == 11 or op == 16 or op == 23 or op == 24 { scalar_uses(a,ctx) }
+        else if op == 17 or op == 18 {
+            scalar_uses(b,ctx) and scalar_uses(c,ctx) and scalar_uses(mem(n+4),ctx) and scalar_uses(mem(n+7),ctx)
+        } else if op >= 20 and op <= 22 { scalar_uses(b,ctx) and scalar_list(c,ctx) }
+        else { false }
+    }
+}
+
+fn scalar_list(first, ctx) -> Bool {
+    var n = first
+    while n != 0 and scalar_uses(n,ctx) { n = mem(n+5) }
+    n == 0
+}
+
+// Preserve every initializer, including unused fields, input and traps.
+// Tuple snapshots occupy the old slot plus a bounded number of extra
+// scalar slots. Later code generation may put those slots in registers.
+fn scalar_unpack(entry, locals) {
+    let node = mem(entry+1)
+    let slot = mem(node+1)
+    let pack = mem(entry+2)
+    let tuple = pack == mem(node+2)
+    let fields = mem(pack+1)
+    var use = mem(entry+3)
+    while use != 0 {
+        let field = mem(use+1)
+        let i = mem(field+2)
+        if tuple {
+            v_replace(field,local(if i == 0 { slot } else { locals+i-1 },typ(field)))
+        } else {
+            var part = fields
+            for j in 0 until i { part = mem(part+5) }
+            v_replace(field,part)
+        }
+        use = mem(use)
+    }
+    if tuple {
+        let first = store(slot,fields)
+        var last = first
+        var value = mem(fields+5)
+        var next = locals
+        while value != 0 {
+            let step = store(next,value)
+            linknodes(last,step)
+            last = step
+            next = next+1
+            value = mem(value+5)
+        }
+        v_replace(node,blockof(first,0))
+        next
+    } else {
+        v_unit(pack)
+        v_replace(node,mem(node+2))
+        poke(node+6,0)
+        locals
+    }
+}
+
+fn scalar_locals(f, ctx) {
+    var entry = mem(ctx-1)
+    while entry != 0 {
+        let slot = mem(mem(entry+1)+1)
+        poke(ctx+1+slot,-entry)
+        entry = mem(entry)
+    }
+    if scalar_uses(mem(f+1),ctx) {
+        entry = mem(ctx-1)
+        let limit = mem(f+2)+32
+        while entry != 0 {
+            let slot = mem(mem(entry+1)+1)
+            let locals = mem(f+2)
+            if mem(ctx+1+slot) == -entry and locals+7 <= limit and locals < 2048 {
+                poke(f+2,scalar_unpack(entry,locals))
+            }
+            entry = mem(entry)
+        }
+    }
+    0
+}

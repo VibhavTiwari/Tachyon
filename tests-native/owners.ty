@@ -367,6 +367,7 @@ fn main() {
     for i in 1 to 3000 { check_result(i) }
     host_paths()
     let baseline = live_blocks()
+    scalar_locals_check()
     append_growth()
     if live_blocks() != baseline { quit(1) }
     last_use()
@@ -409,4 +410,18 @@ fn check_generators() {
         }
         if live_blocks() != baseline { quit(1) }
     }
+}
+
+type ScalarPoint { x: Int, y: Int }
+
+fn scalar_locals_check() {
+    let baseline = allocations()
+    var total = 0
+    for i in 0 until 10000 {
+        let pair = (i, i + 1)
+        let point = ScalarPoint(y: pair[1], x: pair[0])
+        total = total + point.x + point.y
+    }
+    if total != 100000000 { quit(1) }
+    print(allocations() - baseline)
 }
