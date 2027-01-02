@@ -114,22 +114,36 @@ fn stream_plan(p,word,value,index) -> Bool {
     }
 }
 
+fn stream_pair(first,second) -> Bool {
+    let rhs = mem(first+2)
+    stream_let(first) and stream_let(second) and stream_op(rhs,43) and
+        octet_pair_shape(mem(rhs+2),mem(rhs+3)) and stream_decode(mem(second+2),mem(first+1))
+}
+
+// Outside a vector region, including any tail, retain both original
+// bounds checks and the unsigned binding. Extend bit 15 without a branch.
+fn stream_scalar(first,second) -> Bool {
+    let rhs = mem(first+2)
+    if not stream_pair(first,second) or not cg_octet_pair(mem(rhs+2),mem(rhs+3)) { false }
+    else {
+        cg_save(0,mem(first+1))
+        emit(2470460416) // sxth x0,w0
+        cg_save(0,mem(second+1))
+        true
+    }
+}
+
 fn signed_stream(n,free) {
     let body = mem(n+7)
-    if mem(body) != 4 { 0 }
+    let first = mem(body+1)
+    if mem(body) != 4 or first == 0 { 0 }
     else {
-        let first = mem(body+1)
-        if not stream_let(first) { 0 }
+        let rhs = mem(first+2)
+        let second = mem(first+5)
+        if not stream_pair(first,second) or not byte_slot(mem(mem(rhs+2)+2),mem(n+1)) { 0 }
         else {
-            let rhs = mem(first+2)
-            let second = mem(first+5)
-            if not stream_op(rhs,43) or not octet_pair_shape(mem(rhs+2),mem(rhs+3)) or
-                not byte_slot(mem(mem(rhs+2)+2),mem(n+1)) or not stream_let(second) or
-                not stream_decode(mem(second+2),mem(first+1)) { 0 }
-            else {
-                let p = alloc(9)
-                if stream_plan(p,first,second,mem(n+1)) { stream_emit(p,free) } else { 0 }
-            }
+            let p = alloc(9)
+            if stream_plan(p,first,second,mem(n+1)) { stream_emit(p,free) } else { 0 }
         }
     }
 }

@@ -793,6 +793,13 @@ fn cg_block_from(n, first, free, tail) {
             }
         }
         let next = mem(child + 5)
+        if mem(child) == 3 and mem(mem(child+2)) == 9 and next != 0 and mem(next) == 3 and
+            mem(mem(next+2)) == 5 and
+            mem(11) == 112 and mem(157) <= 15 and mem(112) == 0 and cg_wide_ops() and
+            stream_scalar(child,next) {
+            child = mem(next+5)
+            continue
+        }
         if next == 0 and not unit {
             if mem(child) == 2 and cg_owned(child) and cg_take(marker,child) {
                 cg_direct(child,0)
