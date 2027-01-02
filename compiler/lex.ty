@@ -192,13 +192,26 @@ fn lexnumber(start, token) {
 fn lex_table() {
     if mem(18) == 0 {
         keywords()
-        let table = alloc(259)
+        // The second region holds precedence by decoded token kind.
+        // Set it up before expanding file-local constant expressions.
+        let table = alloc(580)
         for i in 65 to 90 { poke(table+i,1); poke(table+i+32,1) }
         poke(table+95,1)
         for i in 48 to 57 { poke(table+i,2) }
         poke(table+256,symbol("input"))
         poke(table+257,symbol("read_input"))
         poke(table+258,symbol("const"))
+        let ranks = table+260
+        poke(ranks+261,1)
+        poke(ranks+260,2)
+        poke(ranks+60,3)
+        poke(ranks+62,3)
+        for k in 256 to 259 { poke(ranks+k,3) }
+        poke(ranks+43,4)
+        poke(ranks+45,4)
+        poke(ranks+42,5)
+        poke(ranks+47,5)
+        poke(ranks+37,5)
         poke(18,table)
     }
     mem(18)

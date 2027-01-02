@@ -200,3 +200,12 @@ fn main() {
 fn key01039(a_B2) { a_B2+7 }
 fn key00500(_0) { _0*3 }
 fn main() { key00500(key01039(5)) }
+
+// case precedence-table-operators pass true\n
+fn main() {
+    4 + 2*5 == 14 and 18/3%5 != 0 and 1 < 2 and
+    5-3 >= 2 and 7 <= 8 and 19 > 3 or false
+}
+
+// case integer-and-still-needs-booleans reject
+fn main() { 1 and 2 }
