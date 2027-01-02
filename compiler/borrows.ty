@@ -117,16 +117,17 @@ fn named_local(entry) {
         }
         if mem(mem(3)+8) == 40 or mem(mem(3)+8) == 91 {
             let method = mem(mem(3)+5)
+            var required = 0
             if mem(147) != 0 and mem(mem(3)+8) == 40 {
                 let start = mem(3)
                 poke(3,start+8)
-                let required = trait_method(mem(entry+2),field_spelling(method))
+                required = trait_method(mem(entry+2),field_spelling(method))
                 poke(3,start)
-                if required != 0 { fail("A trait method takes ownership. Pass an owned value here.") }
+                if required != 0 and not readparam(required,0) { fail("This trait method takes ownership. Pass an owned value or declare a read receiver.") }
             }
-            let f = mem(method+3)
+            let f = if required != 0 { required } else { mem(method+3) }
             let bound = binding(method)
-            if bound != 0 and mem(bound+5) == 4 { fail("This closure needs an owner. Read the borrowed value first.") }
+            if required == 0 and bound != 0 and mem(bound+5) == 4 { fail("This closure needs an owner. Read the borrowed value first.") }
             if f != 0 {
                 if not readparam(f,0) { fail("This input needs an owner. Use a read parameter instead.") }
             } else if not isname(method,"len") and not isname(method,"sum") and not isname(method,"at") and not isname(method,"first") and not isname(method,"last") and not isname(method,"contains") and not (mode == 2 and isname(method,"update")) {
@@ -221,6 +222,12 @@ fn check_label(f,index) {
 // Other uses go through the ordinary expression and escape checks.
 fn call_argument(f,index,hint) -> Int {
     if token() == 270 and mem(mem(3)+4) == 58 { check_label(f,index) }
+    call_input(f,index,hint)
+}
+
+// Trait and overload selection may already have consumed a source label.
+// Every overload of one name must agree on the borrowing positions.
+fn call_input(f,index,hint) -> Int {
     var b = 0
     if f != 0 and index < mem(f+3) and readparam(f,index) and token() == 270 {
         let next = mem(mem(3)+4)

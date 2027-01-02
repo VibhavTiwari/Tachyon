@@ -114,3 +114,128 @@ type Item { n:Int }
 fn price(x: Item) -> Int needs(output) { print(x.n); x.n }
 strict fn total[T: Priced](x:T) { x.price() }
 fn main() { total(Item(n:5)) }
+
+// case trait-self-combine pass 42\n
+trait Additive { fn join(self, other: Self) -> Self }
+type Distance { metres: Int }
+fn join(a: Distance, other: Distance) -> Distance { Distance(metres: a.metres + other.metres) }
+fn add_three[T: Additive](a:T,b:T,c:T) -> T { a.join(b).join(other: c) }
+fn main() { add_three(Distance(metres: 20),Distance(metres: 17),Distance(metres: 5)).metres }
+
+// case trait-self-nested-result pass 9\n
+trait Fork { fn pair(self, extra: Int) -> List[Self] }
+type Item { n: Int }
+fn pair(x: Item, extra: Int) -> List[Item] { [x, Item(n: x.n+extra)] }
+fn other[T: Fork](x: T) -> T { x.pair(5).last() }
+fn main() { other(Item(n:4)).n }
+
+// case trait-self-abstract-result pass 8\n
+trait Rounding { fn rounded(self) -> Self }
+fn duplicate[T: Rounding](x:T) -> T { x.rounded().rounded() }
+fn main() { 8 }
+
+// case trait-read-receiver-overloads pass 8\n13\n
+trait Priced { fn price(read self) -> Int }
+type Hat { cents: Int }
+type Book { cents: Int }
+fn price(read x: Hat) -> Int { x.cents }
+fn price(read x: Book) -> Int { x.cents + 5 }
+fn total[T: Priced](read x:T) -> Int { x.price() + 1 }
+fn main() {
+    let hat = Hat(cents: 7)
+    let book = Book(cents: 7)
+    let view = borrow(hat)
+    print(total(view))
+    total(book)
+}
+
+// case trait-read-multiple pass true\ntrue\nfalse\n
+trait Equivalent { fn same(read self, read other: Self) -> Bool }
+type Point { x: Int }
+fn same(read p:Point, read other: Point) -> Bool { p.x == other.x }
+fn equal[T: Equivalent](read a:T,read b:T) { a.same(other: b) }
+fn main() {
+    let a = Point(x:3)
+    let b = Point(x:4)
+    let first = borrow(a)
+    print(equal(first,first))
+    print(equal(b,b))
+    equal(first,b)
+}
+
+// case trait-read-template pass 1\n
+trait Equivalent { fn same(read self, read other: Self) -> Bool }
+fn equal[T: Equivalent](read a:T,read b:T) { a.same(other: b) }
+fn main() { 1 }
+
+// case trait-read-alias-overload pass 4\n5\n
+type A { amount: Int }
+type B { number: Int }
+fn count(read x:A) -> Int { x.amount }
+fn count(read x:B) -> Int { x.number }
+fn main() {
+    let x = A(amount: 4)
+    let y = B(number: 5)
+    let a = borrow(x)
+    let b = borrow(y)
+    print(count(a))
+    count(x: b)
+}
+
+// case trait-read-pending-write reject
+trait Add { fn plus(read self, value: Int) -> Int }
+type Row { n:Int }
+fn plus(read x:Row, value: Int) -> Int { x.n + value }
+fn bad[T: Add](a:T,b:T) {
+    var t = a
+    t.plus(if true { t = b; 1 } else { 2 })
+}
+fn main() { bad(Row(n:3),Row(n:7)) }
+
+// case trait-read-receiver-mismatch reject
+trait Priced { fn price(read self) -> Int }
+type Item { n:Int }
+fn price(x:Item) -> Int { x.n }
+fn total[T: Priced](read x:T) { x.price() }
+fn main() { let a = Item(n:5); total(a) }
+
+// case trait-read-self-wrong-borrow reject
+trait Same { fn equal(read self, read rhs: Self) -> Bool }
+type Item { n:Int }
+fn equal(read x:Item, rhs: Item) -> Bool { x.n == rhs.n }
+fn same_item[T: Same](read x:T, read y:T) { x.equal(y) }
+fn main() { let a = Item(n:1); same_item(a,a) }
+
+// case trait-read-escape reject
+trait Copy { fn clone(read self) -> Self }
+type Item { n:Int }
+fn clone(read x:Item) -> Item { x }
+fn copy_item[T: Copy](read x:T) -> T { x.clone() }
+fn main() { let a = Item(n:5); copy_item(a).n }
+
+// case trait-read-overload-inconsistent reject
+type A { x:Int }
+type B { y:Int }
+fn value(read x:A) -> Int { x.x }
+fn value(x:B) -> Int { x.y }
+fn main() { 0 }
+
+// case trait-self-wrong-result reject
+trait Fork { fn pair(self) -> List[Self] }
+type Item { n:Int }
+fn pair(x:Item) -> List[Int] { [x.n] }
+fn consume[T: Fork](x:T) { x.pair().len() }
+fn main() { consume(Item(n:1)) }
+
+// case trait-self-distinct reject
+trait Additive { fn join(self, other: Self) -> Self }
+type Distance { metres: Int }
+type Duration { seconds: Int }
+fn join(a: Distance, other: Duration) -> Distance { a }
+fn join_pair[T: Additive](a:T,b:T) -> T { a.join(b) }
+fn main() { join_pair(Distance(metres:1),Distance(metres:2)).metres }
+
+// case trait-self-reject-abstract-match reject
+trait Additive { fn join(self, other: Self) -> Self }
+fn bad[T: Additive](x:T) { x.join(3) }
+fn main() { 1 }

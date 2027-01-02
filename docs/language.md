@@ -114,9 +114,9 @@ A static error must precede all effects and produce the same diagnostic in check
 
 ## Select an overload
 
-Use the same name for functions that accept different concrete, owned inputs. For example, `fn cost(x: Int, tax: Int) { x + tax }` and `fn cost(x: Int, rebate: Int) { x - rebate }` let you write `cost(8, tax: 1)` or `8.cost(rebate: 1)`. Calling `cost(8, 1)` is ambiguous.
+Use the same name for functions that accept different concrete input types or labels. For example, `fn cost(x: Int, tax: Int) { x + tax }` and `fn cost(x: Int, rebate: Int) { x - rebate }` let you write `cost(8, tax: 1)` or `8.cost(rebate: 1)`. Calling `cost(8, 1)` is ambiguous.
 
-Tachyon compares the argument count, exact types and labels in their written positions. It never chooses by result type or declaration order. Give each overload explicit parameter types and the same visibility within one module. A callback without labels must match exactly one signature. No dispatch table is used at runtime.
+Tachyon compares the argument count, exact types and labels in their written positions. It never chooses by result type or declaration order. Give each overload explicit parameter types, the same `read` positions and the same visibility within one module. A callback without labels must match exactly one signature. No dispatch table is used at runtime.
 
 ## Generate one item at a time
 

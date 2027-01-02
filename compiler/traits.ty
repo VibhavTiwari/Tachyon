@@ -49,6 +49,12 @@ fn trait_find(bounds,key) {
 fn trait_declare() {
     advance()
     let t = mem(name()+4)
+    // Self belongs to the trait. The same variable can occur throughout
+    // one signature, including inside an Option, record or collection.
+    let saved = mem(147)
+    let id_self = symbol("Self")
+    let variable = type_descriptor(33,0,0,id_self)
+    poke(147,ir(0,id_self,variable,0,0,variable))
     expect(123)
     var count = 0
     while token() != 125 {
@@ -63,11 +69,17 @@ fn trait_declare() {
         let f = newfn()
         poke(f+8,id)
         expect(40)
+        if word("read") { advance(); poke(f+43,1) }
         if not word("self") { fail("Start a trait method with its receiver, like 'fn price(self) -> Int'.") }
         poke(paramposition(f,0),field_spelling(name()))
+        poke(paramposition(f,0)+1,variable)
         var n = 1
         while accept(44) {
             if n >= 16 { fail("A method takes up to sixteen inputs including self.") }
+            if word("read") and mem(mem(3)+4) == 270 {
+                advance()
+                poke(f+43,bor(mem(f+43),shl(1,n)))
+            }
             let label = field_spelling(name())
             for i in 0 until n {
                 if paramname(f,i) == label { namederror(label,"already names a method input.") }
@@ -90,12 +102,32 @@ fn trait_declare() {
     }
     if count == 0 { fail("Declare at least one method in this trait.") }
     expect(125)
+    poke(147,saved)
     0
+}
+
+// Apply one receiver substitution to the entire interface. These resolved
+// signatures are used only for lookup and checking uninstantiated templates.
+fn trait_signature(t,method) {
+    let substitution = ir(0,symbol("Self"),paramtype(method,0),0,0,t)
+    let f = newfn()
+    poke(f+3,mem(method+3))
+    poke(f+4,generic_substitute(mem(method+4),substitution))
+    poke(f+6,2)
+    poke(f+8,mem(method+8))
+    poke(f+43,mem(method+43))
+    for i in 0 until mem(method+3) {
+        let position = paramposition(f,i)
+        poke(position,paramname(method,i))
+        poke(position+1,generic_substitute(paramtype(method,i),substitution))
+    }
+    f
 }
 
 // The implementation belongs to the receiver's file. A project package
 // cannot silently replace another package's implementation with a helper.
-fn trait_implementation(t,method) {
+fn trait_implementation(t,requirement) {
+    let method = trait_signature(t,requirement)
     let key = mem(method+8)
     var id = key
     if mem(137) != 0 and mem(137) != 83 {
@@ -113,7 +145,7 @@ fn trait_implementation(t,method) {
     while f != 0 {
         if mem(f+3) == mem(method+3) and paramtype(f,0) == t and
            mem(f+49) == mem(method+4) and mem(f+44) == 0 and range_inputs(f) == 0 and
-           mem(f+43) == 0 and mem(f+48) == 0 and mem(f+51) == 0 {
+           mem(f+43) == mem(method+43) and mem(f+48) == 0 and mem(f+51) == 0 {
             var i = 1
             while i < mem(f+3) and paramtype(f,i) == paramtype(method,i) and parameter_label(f,i) == paramname(method,i) {
                 i = i+1
@@ -125,7 +157,7 @@ fn trait_implementation(t,method) {
         }
         f = mem(f+50)
     }
-    if match_count == 0 { namederror(key,"needs an implementation with this receiver, explicit types, labels and result.") }
+    if match_count == 0 { namederror(key,"needs an implementation. Check the receiver, 'read' inputs, explicit types, labels and result.") }
     if match_count > 1 { namederror(key,"matches more than one implementation. Give this receiver a unique method.") }
     target
 }
@@ -171,8 +203,7 @@ fn trait_method(t,key) {
 
 fn trait_call(method,receiver) -> Int {
     let t = typ(receiver)
-    let abstract = kind(t) == 33
-    let target = if abstract { method } else { trait_implementation(t,method) }
+    let target = if kind(t) == 33 { trait_signature(t,method) } else { trait_implementation(t,method) }
     var tail = receiver
     expect(40)
     for i in 1 until mem(method+3) {
@@ -182,15 +213,12 @@ fn trait_call(method,receiver) -> Int {
             if label != paramname(method,i) { namederror(label,"does not match this method input.") }
             expect(58)
         }
-        let expected = paramtype(method,i)
-        let arg = expr(1,1,expected)
+        let expected = paramtype(target,i)
+        let arg = call_input(target,i,expected)
         need(typ(arg),expected)
         linknodes(tail,arg)
         tail = arg
     }
     expect(41)
-    // An uninstantiated template is checked once with formal receivers.
-    // Its calls have signatures only. This tree is never linked.
-    if abstract { ir(12,method,receiver,0,0,mem(method+4)) }
-    else { checked_call(target,receiver) }
+    checked_call(target,receiver)
 }

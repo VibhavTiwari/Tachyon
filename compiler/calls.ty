@@ -257,7 +257,7 @@ fn overloaded_call(root,receiver,at,hint) -> Int {
             poke(labels+count,field_spelling(name()))
             expect(58)
         }
-        let arg = expr(1,1,-1)
+        let arg = call_input(root,count,-1)
         if tail == 0 { head = arg } else { linknodes(tail,arg) }
         tail = arg
         count = count+1

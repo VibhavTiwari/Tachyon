@@ -29,8 +29,8 @@ fn register_alternative(root,other) {
     var f = root
     while f != 0 {
         if mem(f+44) != 0 or mem(other+44) != 0 or mem(f+48) != 0 or mem(other+48) != 0 or
-           mem(f+43) != 0 or mem(other+43) != 0 {
-            namederror(id,"is already in scope. Give each overload explicit, owned input types.")
+           mem(f+43) != mem(other+43) {
+            namederror(id,"is already in scope. Give all overloads explicit types and the same read positions.")
         }
         if mem(f+3) == mem(other+3) {
             var same = true

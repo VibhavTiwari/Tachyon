@@ -206,6 +206,22 @@ fn bounded_methods(tool: List[String]) -> Result[Int,String] {
         check_output(["./ticket"],[],f"prior-client{mode}",0,"120\n")?
         write_file("src/items.ty",library.split("Int { item.cents }").join("Bool { true }"))?
         reject(tool,cli,f"wrong-method{mode}",["needs an implementation"])?
+        let read_contract = "module contracts\npub trait Same { fn same(read self, read other: Self) -> Bool }\n"
+        let read_method = "pub fn same(read item: Ticket, read other: Ticket) -> Bool { item.cents == other.cents }\n"
+        let read_client = join_text([
+            "module app\nimport contracts as c\nfrom items import new\n",
+            "fn matches[T: c.Same](read x:T, read y:T) -> Bool { x.same(other: y) }\n",
+            "fn main() { let x = new(42); let y = new(42); if matches(x,y) { 42 } else { 0 } }\n"
+        ])
+        write_file("src/contracts.ty",read_contract)?
+        write_file("src/items.ty",concat(library,read_method))?
+        write_file("src/app.ty",read_client)?
+        command(invoke(tool,cli))?
+        check_output(["./ticket"],[],f"trait-read-client{mode}",0,"42\n")?
+        write_file("src/items.ty",concat(library,read_method.split("read other").join("other")))?
+        reject(tool,cli,f"trait-read-conflict{mode}",["needs an implementation"])?
+        write_file("src/contracts.ty",contracts)?
+        write_file("src/app.ty",entry)?
     }
     write_file("src/app.ty",app())?
     command(["/bin/rm","src/contracts.ty","src/items.ty"])

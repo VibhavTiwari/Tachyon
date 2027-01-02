@@ -121,7 +121,28 @@ fn main() {
 This prints 25 and 15. The compiler picks the direct call for each type. A trait creates no class, object wrapper or dispatch table.
 
 - Use `self` as the first method input. Additional inputs need names and types, for example `fn price(self, units: Int) -> Int`. Call it with `item.price(2)` or `item.price(units: 2)`. Give each requirement its own name.
-- The implementation is an ordinary function with explicit owned input and result types. Give it the declared labels after the receiver. A method cannot restrict the numeric domain of an input. A receiver's file supplies its methods. Make the functions public if the type is declared in a dependency.
+- The implementation is an ordinary function with explicit input and result types and matching `read` positions. Give it the declared labels after the receiver. A method cannot restrict the numeric domain of an input. A receiver's file supplies its methods. Make the functions public if the type is declared in a dependency.
 - Use `pub trait Priced` to export a trait. A client can use `from contracts import Priced` or `import contracts` with `fn total[T: contracts.Priced](x: T)`. Use dot calls on the bounded argument to select its methods.
 - `T: Priced + Named` combines two independent interfaces. Disjoint method names are required. A function can require up to sixteen traits per type parameter. Any missing method fails the call, including requirements the function never invokes.
 - Keep shared behaviour in bounded functions such as `total`. Bounds apply to generic functions. There are no runtime trait objects, default method bodies, implicit inheritance or dynamic dispatch.
+
+### Use the receiver's type in a trait
+
+```tachyon
+trait Equivalent { fn same(read self, read other: Self) -> Bool }
+type Point { x: Int }
+
+fn same(read a: Point, read other: Point) -> Bool { a.x == other.x }
+fn equal[T: Equivalent](read a: T, read b: T) -> Bool { a.same(b) }
+
+fn main() {
+    let a = Point(x: 3)
+    let b = Point(x: 4)
+    print(equal(a, a))
+    equal(a, b)
+}
+```
+
+This prints `true` and then `false`. Lowercase `self` is the first input. Uppercase `Self` means that input's type, here `Point`. It can also appear in the result or inside another type, as in `fn pair(self) -> List[Self]`.
+
+A `read` receiver borrows an existing value. Bind it to a local variable before calling the method. While an input is borrowed, a later argument cannot replace that value. All overloads of a function must agree on which positions borrow their inputs.
