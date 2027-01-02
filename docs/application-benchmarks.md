@@ -51,3 +51,46 @@ printf '17\n65\n' | ./build/pricing2048
 ```
 
 The last command prints `66115402`. Time only the third command when comparing compilation. Supply two decimal lines to the program, first the quote count from 1 through 8,192 and then a seed from 0 through 999,999. Every quote updates the seed with `(seed * 48271 + 1) % 1000000`. Use the new value as turnover. Each rule charges a different minimum plus an integer fee on positive excess over a threshold. These generated programs measure how a compiler handles dense, repetitive branches. They cannot predict build time for a project with dependencies, external libraries or incremental edits.
+
+## Measurements on Linux x86-64
+
+These are median CPU milliseconds per invocation. Smaller is faster. The test host reported an AMD EPYC 7763. We pinned clients to one logical CPU. The programs ran on a shared system with other builds in progress. Absolute times varied substantially between runs. Each table includes Tachyon measurements collected alongside the corresponding peers. Avoid ratios across tables.
+
+The client programs used GCC and G++ 14.2 with `-O3` and Rust 1.85.1 with `-C opt-level=3 -C overflow-checks=no`. The inputs and bounds keep the calculations in range. Both Tachyon builds used production mode. Earlier means [81bd8a5](https://github.com/VibhavTiwari/Tachyon/commit/81bd8a552acc4c1f2bf27e7984aacff97eba58f7). The candidate compiler's SHA-256 starts with `576e48bb50a71bb8`.
+
+| Program | Earlier | Tachyon | C | C++ | Rust |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Order replay | 55.187 | 49.592 | 28.068 | 30.077 | 27.301 |
+| Speech features | 26.126 | 25.410 | 11.927 | 13.545 | 11.915 |
+| Grid routes | 92.638 | 34.165 | 33.414 | 24.963 | 21.797 |
+| Grid frontiers | 25.816 | 26.072 | 16.441 | 23.858 | 20.232 |
+| 512 rules | 2.387 | 2.396 | 2.164 | 3.897 | 2.473 |
+| 2,048 rules | 65.110 | 55.533 | 6.133 | 10.715 | 8.724 |
+
+We repeated the four file workloads after adding `-march=native` for C and C++ and `-C target-cpu=native` for Rust. Tachyon still used the same production compiler. All clients used the same algorithm for each row.
+
+| Program | Earlier | Tachyon | C | C++ | Rust |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Order replay | 73.624 | 71.728 | 35.598 | 41.569 | 41.979 |
+| Speech features | 22.908 | 24.271 | 6.846 | 11.368 | 9.780 |
+| Grid routes | 41.902 | 23.748 | 18.298 | 16.461 | 18.764 |
+| Grid frontiers | 19.916 | 17.024 | 13.195 | 14.936 | 15.643 |
+
+The candidate was faster than the earlier build for grid routes in both comparisons. The other languages were faster on all four binary workloads in the CPU-specific run. The 2,048-rule program shows an especially large gap between compiler speed and execution speed.
+
+### Clean builds
+
+The table reports median CPU milliseconds to produce and link one executable after one discarded warmup, five measured compilations per cell. Every binary had to return the expected control. File generation and the execution check were outside the timing. The candidate was measured separately from the other compilers.
+
+| Rules | Functions | Tachyon lines | Earlier | Tachyon | C | C++ | Rust |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 521 | 2,610 | 20.704 | 45.991 | 2,246.643 | 3,280.939 | 8,511.356 |
+| 2,048 | 2,081 | 10,410 | 80.710 | 107.466 | 15,514.544 | 12,046.975 | 68,073.231 |
+
+To check how much load affected the apparent difference between the two Tachyon builds, we repeated them in alternating order. After one warmup and ten measured builds the 512-rule program took 23.574 ms with the earlier compiler and 25.406 ms with the candidate. At 2,048 rules it took 75.897 and 75.095 ms respectively. This sample cannot establish that the candidate compiles faster.
+
+### Single 4,096-rule build
+
+For the 20,810-line Tachyon input with 4,161 functions, one clean build took 218.127 ms of CPU time. The earlier compiler took 130.786 ms. GCC and G++ took 17,787.199 and 29,735.306 ms. Each executable returned 132956226 for the 17-quote control with seed 65. The Rust build hit the 300-second elapsed-time limit under load. It has no comparable timing or runtime result.
+
+We then ran the four available binaries for 15 measured rounds each. The median CPU times were 50.210 ms for earlier Tachyon, 53.019 ms for the candidate, 4.432 ms for C and 6.064 ms for C++. The candidate executable matched the separately compiled binary byte for byte. The 2,048 and 4,096 rule runs experienced different host loads. Do not use these numbers to estimate scaling across program sizes.
