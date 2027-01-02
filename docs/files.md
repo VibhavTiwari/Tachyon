@@ -50,6 +50,7 @@ Each call gives you `Ok(value)` or `Err(message)`. The `?` in the example takes 
 | `arg(0)` | The first argument as a String. The next is `arg(1)`. | `argument` for a missing or negative index, `utf8` for invalid text |
 | `open_file(path)` | A File open for reading | `path` for an empty path, an embedded zero or an excessive length, `open` if the system refuses to open it |
 | `read_line(file)` | A String without the final LF or CRLF. A blank line returns `Ok("")`. | `eof` when no lines remain, `utf8` for invalid text, `read` on a system error |
+| `create_file(path, text)` | Save complete text under a new name. The call returns the number of bytes written and refuses any existing destination. | `path`, `create` or `write` |
 | `write_file(path, text)` | The number of bytes written. Add `"\n"` yourself if needed. | `path`, `create`, `write` or `replace` |
 | `write_file(path, text, source)` | The same byte count, with a check against an open input File | The same errors plus `same_file` if the output refers to the input |
 
@@ -57,6 +58,7 @@ Each call gives you `Ok(value)` or `Err(message)`. The `?` in the example takes 
 
 - Assigning a File to another variable shares its position. Open it again for a separate position. The runtime closes it when its last owner goes out of scope, including when `?` returns early.
 - Each File reads ahead in 4,032-byte chunks. The decoder assembles one complete line before checking UTF-8, so characters can span chunks. Memory for reading grows with the longest line. The writer takes the whole output String at once.
+- `create_file` publishes by hard-linking the fully written, synced and closed temporary file to the chosen name. Only one concurrent creator can succeed. Existing files, links and directories remain unchanged. Use a filesystem that supports hard links and a directory you control. A crash or failed cleanup can leave an extra temporary name. For directory-entry durability, separately sync the directory on supported hosts.
 - Writes use a separate file in the destination directory with owner-only permissions. The runtime writes, syncs and closes it before renaming it. An error before replacement leaves an existing report intact. The destination must be missing or a regular file. Symbolic links, directories and devices are rejected.
 - Pass the open input File as the third argument to protect it from accidental replacement through another path or a hard link. Use a directory you control. These checks do not lock a directory against other processes changing paths during the write. Abrupt termination can leave a temporary file behind.
 

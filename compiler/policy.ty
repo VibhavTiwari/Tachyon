@@ -167,7 +167,7 @@ fn policy_call(id,args,at) {
     else if isname(id,"get_env") or isname(id,"cwd") or isname(id,"executable_arg") or isname(id,"same_file") or isname(id,"newer_than") { policy_require(64,0,at) }
     else if isname(id,"open_file") or isname(id,"path_kind") { policy_require(1,args,at) }
     else if isname(id,"read_line") or isname(id,"read_block") { policy_require(1,0,at) }
-    else if isname(id,"write_file") or isname(id,"write_block") or isname(id,"write_scratch") or isname(id,"write_scratch_block") or isname(id,"make_directory") {
+    else if isname(id,"write_file") or isname(id,"create_file") or isname(id,"write_block") or isname(id,"write_scratch") or isname(id,"write_scratch_block") or isname(id,"make_directory") {
         policy_require(2,args,at)
     } else if isname(id,"arg") { policy_require(4,0,at) }
     else if isname(id,"monotonic_us") { policy_require(8,0,at) }

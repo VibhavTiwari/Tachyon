@@ -418,7 +418,7 @@ fn x86_linux(call) {
         else if call == 12 {80} else if call == 136 {83} else if call == 90 {33}
         else if call == 452 {228} else if call == 37 {62} else if call == 46 {13}
         else if call == 1 {60} else if call == 4 {1} else if call == 3 {0}
-        else if call == 5 {2} else if call == 6 {3} else if call == 10 {87}
+        else if call == 5 {2} else if call == 6 {3} else if call == 9 {86} else if call == 10 {87}
         else if call == 20 {39} else if call == 95 {74} else if call == 128 {82}
         else if call == 459 {79} else if call == 339 {5} else if call == 340 {6}
         else if call >= 500 and call < 900 {call-500}

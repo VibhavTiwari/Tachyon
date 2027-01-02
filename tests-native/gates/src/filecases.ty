@@ -54,7 +54,8 @@ fn inputs() {
 
 fn reject_invalid(ty: String) {
     let invalid = ["read_line(0)", "read_line(\"data file\")", "open_file(1)", "arg(true)",
-        "write_file(\"out\", \"text\", 3)", "write_file(\"out\", 2)", "File(3)"]
+        "write_file(\"out\", \"text\", 3)", "write_file(\"out\", 2)", "File(3)",
+        "create_file(\"out\", \"text\", 3)", "create_file(1, \"text\")", "create_file(\"out\", 2)"]
     for i in 0 until invalid.len() {
         let expr = invalid.at(i)
         save("reject.ty", f"fn main() {{ {expr}; 0 }}\n")
@@ -68,6 +69,36 @@ fn reject_invalid(ty: String) {
 fn expect(argv: List[String], input_path: String, name: String, expected: String) {
     command(argv, input_path, name, "")
     exact(name, expected)
+}
+
+fn first_creator(ty: String, mode: String, size: List[String]) {
+    let app = "./create.app"
+    invoke([ty, "create.ty", f"--{mode}", "-o", app])
+    for name in ["destination", "link", "hardlink", "."] {
+        let label = if name == "." { "folder" } else { name }
+        expect([app, name], "hello", f"{mode}-keep-{label}", "create\n")
+    }
+    exact("destination", "first")
+    ensure(path_kind("link") == 3 and same_file("destination","hardlink"), "Changed an existing link.")
+    let failed = f"{mode}-failed"
+    expect(extend(size,[app,failed]), "large", f"{mode}-short", "write\n")
+    ensure(path_kind(failed) == 0, "Published a partial file.")
+    let target = f"{mode}-race"
+    for i in 1 to 8 {
+        ensure(spawn_files([app,target], "hello", f"{mode}-race-{i}", "", i) > 0, "Cannot start concurrent writer.")
+    }
+    var winners = 0
+    for i in 1 to 8 {
+        ensure(worker_join(i) == 0, "A concurrent writer failed.")
+        let log = f"{mode}-race-{i}"
+        if lines(log).first() == "11" { winners = winners+1 } else { exact(log,"create\n") }
+    }
+    ensure(winners == 1, "Each new file needs one winning creator.")
+    exact(target,"hello world")
+    save("blocked.ty","permissions {}\nfn main() { create_file(\"no\", \"a\"); 0 }\n")
+    ensure(run_files([ty,"blocked.ty",f"--{mode}","-o","blocked.app"],"-","-","-") == 1, "Missing write grant was accepted.")
+    ensure(run_files([ty,"create.ty",f"--{mode}","--stdio-only","-o","blocked.app"],"-","-","-") == 1, "Allowed a write in a stream-only build.")
+    0
 }
 
 fn exercise(ty: String, mode: String, files: List[String], size: List[String]) {
@@ -124,10 +155,11 @@ pub fn file_cases(root: String) {
     for name in ["read", "write", "arg", "path", "protected"] {
         invoke(["/bin/cp", f"{root}/tests-native/gates/fixtures/{name}.ty", f"{name}.ty"])
     }
+    save("create.ty",lines("write.ty").join("\n").split("write_file(").join("create_file("))
     let files = limit(root, "files")
     let size = limit(root, "size")
     reject_invalid(ty)
-    for mode in ["dev", "production"] { exercise(ty, mode, files, size) }
+    for mode in ["dev", "production"] { exercise(ty, mode, files, size); first_creator(ty,mode,size) }
     print("File lifetime, streaming UTF-8, arguments and atomic replacement passed in both modes.")
     0
 }
