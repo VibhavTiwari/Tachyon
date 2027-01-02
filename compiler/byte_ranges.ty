@@ -1,0 +1,93 @@
+// Recognize a checked octet read without evaluating an arbitrary call.
+fn byte_read(n) -> Bool {
+    mem(n) == 13 and cg_intrinsic(native_target(mem(n+1))) == 8
+}
+
+fn byte_index(n,index) -> Bool {
+    byte_read(n) and byte_slot(mem(n+2),index)
+}
+
+// Accept a second cursor only when its displacement is loop invariant.
+// Both cursors are read-only and may overlap. Return the displacement
+// expression, or zero to decline this optimization.
+fn byte_displacement(n,index,slot) {
+    if not byte_read(n) { 0 }
+    else {
+        let at = mem(n+2)
+        if mem(at) != 9 or mem(at+1) != 43 or typ(at) != 1 { 0 }
+        else {
+            let a = mem(at+2)
+            let b = mem(at+3)
+            let offset = if byte_slot(a,index) { b } else if byte_slot(b,index) { a } else { 0 }
+            if offset == 0 or not cg_simple(offset) or typ(offset) != 1 { 0 }
+            else if byte_slot(offset,slot) or byte_slot(offset,index) { 0 }
+            else { offset }
+        }
+    }
+}
+
+// The original loop runs if even one load could be out of bounds. An
+// earlier accumulator overflow must still win over a later bad index.
+// The empty path performs no reads, including when no workspace exists.
+fn emit_byte_range(n,free,slot,kind,scale,offset) -> Int {
+    cg_direct(mem(n+2),2)
+    cg_direct(mem(n+3),1)
+    r_cmp(2,1)
+    let empty = emit(0)
+    r_cmp(2,31)
+    let negative = emit(0)
+    r_cmp(1,23)
+    let long = emit(0)
+    var shifted = 0
+    if kind == 2 {
+        cg_direct(offset,9)
+        r_sub(10,23,1)
+        r_cmp(9,10)
+        shifted = emit(0)
+    }
+    r_sub(1,1,2)
+    r_add(2,26,2)
+    if kind == 2 { r_add(9,2,9) }
+    cg_load(0,31,slot)
+    byte_vectors(kind,scale)
+    cg_save(0,slot)
+    let done = emit(0)
+    cg_when(negative,pos(),11)
+    cg_when(long,pos(),8)
+    if kind == 2 { cg_when(shifted,pos(),8) }
+    cg_checked_range(n,free)
+    cg_end(done)
+    cg_when(empty,pos(),10)
+    cg_immediate(0,0)
+}
+
+// Called only for a single Int update, an ascending exclusive range
+// with unit step, and side-effect-free start and end expressions.
+fn cg_byte_range(n,free,slot,term,op) -> Bool {
+    let index = mem(n+1)
+    let sign = if op == 43 {1} else {-1}
+    if byte_index(term,index) {
+        emit_byte_range(n,free,slot,0,sign,0)
+        true
+    } else if mem(term) != 9 or mem(term+1) != 42 or typ(term) != 1 { false }
+    else {
+        let a = mem(term+2)
+        let b = mem(term+3)
+        let other = if byte_index(a,index) { b } else if byte_index(b,index) { a } else { 0 }
+        if other == 0 { false }
+        else if byte_index(other,index) {
+            emit_byte_range(n,free,slot,1,sign,0)
+            true
+        } else if mem(other) == 1 and mem(other+1) > 0 and mem(other+1) <= 2147483647 {
+            emit_byte_range(n,free,slot,0,sign*mem(other+1),0)
+            true
+        } else {
+            let offset = byte_displacement(other,index,slot)
+            if offset == 0 { false }
+            else {
+                emit_byte_range(n,free,slot,2,sign,offset)
+                true
+            }
+        }
+    }
+}

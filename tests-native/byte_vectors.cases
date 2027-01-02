@@ -1,0 +1,109 @@
+// case vector-square-unsigned pass 5397082\n-45451491388752\n21165\n
+fn main() {
+    var data = [255]
+    for i in 1 until 83 { data = data.append(255) }
+    let b = bytes(data)
+    var total = 7
+    var scaled = 3
+    for v in b { total = total+v*v }
+    for v in b { scaled = scaled-v*2147483647 }
+    print(total)
+    print(scaled)
+    b.sum()
+}
+
+// case vector-square-temporary pass -13234\n
+fn main() {
+    var n = 0
+    for b in bytes([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,107]) { n = n-b*b }
+    n
+}
+
+// case vector-square-prefix-overflow overflow
+fn main() {
+    var n = 9223372036854710783
+    for b in bytes([255,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]) { n = b*b+n }
+    n
+}
+
+// case vector-square-prefix-underflow overflow
+fn main() {
+    var n = -9223372036854710784
+    for b in bytes([0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255]) { n = n-b*b }
+    n
+}
+
+// case vector-overlapping-byte-windows pass 1137560\n1101856\n1471904\n192360\n10384\n-22299470190448\n1767032\n
+fn dot(start,end,off) {
+    var a = 0
+    for i in start until end { a = a+octet(i)*octet(i+off) }
+    a
+}
+fn main() {
+    workspace(12)
+    for i in 0 until 96 { setbyte(i,(i*103+17)%256) }
+    print(dot(1,82,14))
+    print(dot(2,66,-2))
+    print(dot(1,66,0))
+    print(dot(1,16,1))
+    var a = 0
+    var b = 0
+    var c = 0
+    for i in 1 until 82 { a = a+octet(i) }
+    for i in 1 until 82 { b = b-2147483647*octet(i) }
+    for i in 1 until 82 { c = c+octet(i)*octet(i) }
+    print(a)
+    print(b)
+    c
+}
+
+// case vector-offset-depends-on-accumulator pass 7\n
+fn main() {
+    workspace(1)
+    setbyte(0,1)
+    setbyte(1,2)
+    setbyte(2,3)
+    var a = 0
+    for i in 0 until 2 { a = a+octet(i)*octet(i+a) }
+    a
+}
+
+// case vector-empty-no-workspace pass 7\n
+fn main() {
+    var a = 7
+    for i in -1 until -2 { a = a+octet(i)*octet(i+42) }
+    a
+}
+
+// case vector-earlier-overflow-before-bounds overflow
+fn main() {
+    workspace(8)
+    setbyte(0,1)
+    var a = 9223372036854775807
+    for i in 0 until 65 { a = a+octet(i) }
+    a
+}
+
+// case vector-offset-overflow-before-access overflow
+fn main() {
+    workspace(8)
+    var a = 0
+    for i in 1 until 64 { a = a+octet(i+9223372036854775807)*octet(i) }
+    a
+}
+
+// case vector-truncated-second-window bounds
+fn main() {
+    workspace(8)
+    var a = 0
+    for i in 0 until 64 { a = a-octet(i)*octet(1+i) }
+    a
+}
+
+// case vector-negative-first-window bounds
+fn main() {
+    workspace(8)
+    var a = 0
+    for i in -1 until 63 { a = a+octet(i)*octet(i) }
+    a
+}

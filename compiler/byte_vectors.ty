@@ -1,0 +1,114 @@
+// Widen before reducing. Kind 0 sums bytes, 1 squares them and 2 takes
+// a dot product. A group contains 16 or 64 bytes from each operand.
+// x1 is the count, x2 and x9 are the cursors. x11 returns the subtotal.
+fn byte_group(kind,width) {
+    if machine_x86() {
+        emit(2400+kind+(if width == 64 {3} else {0}))
+    } else if kind == 0 and width == 64 {
+        emit(2906653760) // ldp q0,q1,[x2]
+        emit(2906721346) // ldp q2,q3,[x2,#32]
+        emit(1847601152) // uaddlp v0.8h,v0.16b
+        for v in 1 to 3 { emit(1847617536+32*v) } // uadalp v0.8h,vN.16b
+        emit(1852848128) // uaddlv s0,v0.8h
+        emit(505806859)  // fmov w11,s0
+    } else if kind == 0 {
+        emit(1035993152) // ldr q0,[x2]
+        emit(1848653824) // uaddlv h0,v0.16b
+        emit(235027467)  // umov w11,v0.h[0]
+    } else {
+        emit(1325401092) // movi v4.4s,#0
+        let right = if kind == 2 {65536} else {0}
+        for block in 0 until width/16 {
+            emit(1035993152+block*1024) // ldr q0,[x2,#offset]
+            if kind == 2 { emit(1035993377+block*1024) } // ldr q1,[x9,#offset]
+            emit(773898242+right)  // umull v2.8h,v0.8b,vR.8b
+            emit(1847640067+right) // umull2 v3.8h,v0.16b,vR.16b
+            emit(1851811908) // uadalp v4.4s,v2.8h
+            emit(1851811940) // uadalp v4.4s,v3.8h
+        }
+        emit(1320269956) // addv s4,v4.4s
+        emit(505806987)  // fmov w11,s4
+    }
+    0
+}
+
+// SSE2. Unpack unsigned bytes with zeroes so PMADDWD's signed halfwords
+// are all in [0,255]. Only XMM0..5 are scratch on the Win64 path.
+fn x86_byte_group(word) {
+    let kind = (word-2400)%3
+    let count = if word < 2403 {1} else {4}
+    x86_4(102,15,239,237) // pxor xmm5,xmm5
+    x86_4(102,15,239,228) // pxor xmm4,xmm4
+    for block in 0 until count {
+        x86_matrix_mem(243,111,0,2,16*block) // movdqu xmm0,[r14+offset]
+        if kind == 0 {
+            x86_4(102,15,246,197) // psadbw xmm0,xmm5
+        } else {
+            if kind == 2 {
+                x86_matrix_mem(243,111,1,9,16*block) // movdqu xmm1,[rbx+offset]
+                x86_3(15,40,217) // movaps xmm3,xmm1
+                x86_4(102,15,96,205)  // punpcklbw xmm1,xmm5
+                x86_4(102,15,104,221) // punpckhbw xmm3,xmm5
+            }
+            x86_3(15,40,208) // movaps xmm2,xmm0
+            x86_4(102,15,96,197)  // punpcklbw xmm0,xmm5
+            x86_4(102,15,104,213) // punpckhbw xmm2,xmm5
+            x86_4(102,15,245,192+kind-1) // pmaddwd xmm0,xmm0/1
+            x86_4(102,15,245,210+kind-1) // pmaddwd xmm2,xmm2/3
+            x86_4(102,15,254,194) // paddd xmm0,xmm2
+        }
+        x86_4(102,15,254,224) // paddd xmm4,xmm0
+    }
+    x86_4(102,15,112,196); x86_byte(78) // pshufd xmm0,xmm4,0x4e
+    x86_4(102,15,254,224) // paddd xmm4,xmm0
+    if kind != 0 {
+        x86_4(102,15,112,196); x86_byte(177) // pshufd xmm0,xmm4,0xb1
+        x86_4(102,15,254,224)
+    }
+    x86_4(102,65,15,126); x86_byte(227) // movd r11d,xmm4
+}
+
+// |scale| <= 2^31-1. Even 64 * 255 * 255 * |scale| fits an Int.
+// Every change to the accumulator has the same sign, so a checked
+// group cannot hide an overflowing prefix. No reads may fault here.
+fn byte_add(scale) {
+    if scale != 1 and scale != -1 { r_mul(11,11,10) }
+    if scale < 0 { r_subs(0,0,11) } else { r_adds(0,0,11) }
+    cg_test(6,rt("err_overflow"))
+}
+
+fn byte_chunks(kind,width,scale) {
+    let test = pos()
+    cg_immediate(11,width)
+    r_cmp(1,11)
+    let small = emit(0)
+    byte_group(kind,width)
+    byte_add(scale)
+    r_add_imm(2,2,width)
+    if kind == 2 { r_add_imm(9,9,width) }
+    r_sub_imm(1,1,width)
+    cg_jump(test)
+    cg_when(small,pos(),3)
+}
+
+fn byte_vectors(kind,scale) {
+    if scale != 1 and scale != -1 { cg_immediate(10,if scale < 0 {-scale} else {scale}) }
+    byte_chunks(kind,64,scale)
+    byte_chunks(kind,16,scale)
+    r_cmp(1,31)
+    let done = emit(0)
+    let tail = pos()
+    r_ldrb(11,2,0)
+    if kind == 1 { r_mul(11,11,11) }
+    if kind == 2 {
+        r_ldrb(10,9,0)
+        r_mul(11,11,10)
+        r_add_imm(9,9,1)
+    }
+    byte_add(scale)
+    r_add_imm(2,2,1)
+    r_sub_imm(1,1,1)
+    r_cmp(1,31)
+    cg_test(1,tail)
+    cg_when(done,pos(),0)
+}

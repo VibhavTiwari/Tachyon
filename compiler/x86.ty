@@ -466,22 +466,3 @@ fn x86_workspace(w) {
     else { x86_4(70,136,44,32) }
     0
 }
-
-// The guarded byte-sum loop reads exactly 16 bytes. PSADBW against zero
-// gives two unsigned eight-byte sums. Add them without narrowing.
-fn x86_byte_sum(w) {
-    if w == 1035993216 {
-        x86_get(0,4)
-        x86_4(243,15,111,0) // movdqu xmm0,[rax]
-    } else if w == 1848653824 {
-        x86_4(102,15,239,255) // pxor xmm7,xmm7
-        x86_4(102,15,246,199) // psadbw xmm0,xmm7
-        x86_4(102,15,112,248)
-        x86_byte(78) // pshufd xmm7,xmm0,0x4e
-        x86_4(102,15,212,199) // paddq xmm0,xmm7
-    } else {
-        x86_4(102,15,126,192) // movd eax,xmm0
-        x86_save(5,0)
-    }
-    0
-}
