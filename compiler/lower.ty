@@ -1532,7 +1532,7 @@ fn cg_checked_range(n, free) -> Int {
         cg_end(body)
     }
     cg_loop_start()
-    cg_discard(mem(n + 7), free + 2)
+    if not sparse_body(n,free) { cg_discard(mem(n + 7), free + 2) }
     cg_resolve(3)
     if cached == 0 { cg_load(reg, 31, counter) }
     var overflow = 0
