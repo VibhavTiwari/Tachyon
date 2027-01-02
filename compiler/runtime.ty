@@ -2536,7 +2536,7 @@ fn runtime() {
         tensor_dimensions()
         tensor_mapping()
         tensor_calculations()
-        tensor_products()
+        tensor_products(groups)
     }
     if mem(32) != 0 { runtime_quant_18() }
     if mem(29) != 0 { runtime_system_19() }

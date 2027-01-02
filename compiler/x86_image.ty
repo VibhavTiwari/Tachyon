@@ -54,6 +54,55 @@ fn x86_double(w,d,n,m) {
     0
 }
 
+// Private matrix operations. Each tag occupies a single relocation site.
+// Use unaligned memory forms even for packed inputs and separate MUL/ADD
+// so every product rounds before the next addition.
+fn x86_matrix_mem(prefix, op, vec, slot, offset) {
+    let base = x86_base(slot)
+    if prefix != 0 { x86_byte(prefix) }
+    if base >= 8 { x86_byte(65) }
+    x86_2(15,op)
+    x86_offset(vec,base,offset)
+}
+
+fn x86_matrix(w) {
+    let wide = w == 1794 or w == 1796
+    if w == 1792 {
+        x86_3(15,87,192) // xorps xmm0,xmm0
+        x86_3(15,87,201) // xorps xmm1,xmm1
+    } else if w == 1793 or w == 1794 {
+        x86_matrix_mem(if wide {242} else {243},16,2,10,0)
+        if wide { x86_4(102,15,20,210) } // unpcklpd xmm2,xmm2
+        else { x86_4(15,198,210,0) } // shufps xmm2,xmm2,0
+        x86_matrix_mem(0,16,3,9,0)
+        x86_matrix_mem(0,16,4,9,16)
+        if wide { x86_byte(102) }
+        x86_3(15,89,218) // mulps/pd xmm3,xmm2
+        if wide { x86_byte(102) }
+        x86_3(15,89,226) // mulps/pd xmm4,xmm2
+        if wide { x86_byte(102) }
+        x86_3(15,88,195) // addps/pd xmm0,xmm3
+        if wide { x86_byte(102) }
+        x86_3(15,88,204) // addps/pd xmm1,xmm4
+    } else if w == 1795 or w == 1796 {
+        x86_3(15,40,208) // movaps xmm2,xmm0
+        x86_3(15,40,217) // movaps xmm3,xmm1
+        if wide { x86_byte(102) }
+        x86_3(15,92,208) // subps/pd xmm2,xmm0
+        if wide { x86_byte(102) }
+        x86_3(15,92,217) // subps/pd xmm3,xmm1
+        x86_3(15,86,211) // orps xmm2,xmm3
+        if wide { x86_byte(102) }
+        x86_4(15,194,210,3) // cmpunordps/pd xmm2,xmm2
+        x86_3(15,80,194) // movmskps eax,xmm2
+        x86_save(16,0)
+    } else {
+        x86_matrix_mem(0,17,0,14,0)
+        x86_matrix_mem(0,17,1,14,16)
+    }
+    0
+}
+
 fn x86_instruction(i,w) {
     var next = i+1
     let d = band(w,31)
@@ -97,6 +146,8 @@ fn x86_instruction(i,w) {
         x86_double(w,d,n,m)
     } else if w == 3556773889 {
         x86_system(i)
+    } else if w >= 1792 and w <= 1797 {
+        x86_matrix(w)
     } else if w != 3573751839 {
         x86_math(w,d,n,m)
     }
