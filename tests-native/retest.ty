@@ -1,9 +1,9 @@
-fn check(dir: String, mode: String, index: String, result: String) -> Result[Int,String] {
+fn check_source(dir: String, src: String, cache: String, mode: String, index: String, result: String) -> Result[Int,String] {
     let log = f"{dir}/log{index}"
     let tool = f"{dir}/runner"
-    let code = run_files([tool,f"{dir}/t.ty",f"{dir}/cache",mode,"first","second"],"-",log,"-")
+    let code = run_files([tool,src,cache,mode,"first","second"],"-",log,"-")
     if result == "" {
-        if code == 0 { return Err("Unexpected test success.") }
+        if code != 1 { return Err(f"Expected a diagnostic for {index}, got {code}.") }
     } else {
         if code != 0 { return Err(f"Failed to run {index}.") }
         let file = open_file(log)?
@@ -15,6 +15,79 @@ fn check(dir: String, mode: String, index: String, result: String) -> Result[Int
             }
         }
         if last != result { return Err(f"Run {index} expected '{result}' and got '{last}'.") }
+    }
+    Ok(0)
+}
+
+fn check(dir: String, mode: String, index: String, result: String) -> Result[Int,String] {
+    check_source(dir,f"{dir}/t.ty",f"{dir}/cache",mode,index,result)
+}
+
+fn dependencies(dir: String, cases: String) -> Result[Int,String] {
+    let root = f"{dir}/project"
+    let cache = f"{dir}/project-cache"
+    let dep = f"{root}/src/values.ty"
+    let mode = "--production"
+    if not make_directory(root) or not make_directory(f"{root}/src") { return Err("Cannot create a project.") }
+    create_file(f"{root}/Tachyon.toml","entry = \"app\"\n")?
+    create_file(f"{root}/src/app.ty",concat("module app\nfrom values import value\n",cases))?
+    write_scratch(dep,"module values\npub fn value() { 3 }\n")?
+    check_source(dir,root,cache,mode,"project-a","Ran 2, reused 0.")?
+    check_source(dir,root,cache,mode,"project-b","Ran 0, reused 2.")?
+    write_scratch(dep,"module values\npub fn value() { 4 }\n")?
+    check_source(dir,root,cache,mode,"project-c","Ran 1, reused 1.")?
+    write_scratch(dep,"module values\npub fn value(x) { x }\n")?
+    check_source(dir,root,cache,mode,"project-d","")?
+    write_scratch(dep,"module values\npub fn value() { 1 }\n")?
+    check_source(dir,root,cache,mode,"project-e","")?
+    check_source(dir,root,cache,mode,"project-f","")
+}
+
+fn publication(dir: String, src: String) -> Result[Int,String] {
+    let cache = f"{dir}/races"
+    let runner = f"{dir}/runner"
+    let argv = [runner,src,cache,"--production","second"]
+    let log = f"{dir}/receipt"
+    if run_files([runner,src,cache,"--production","second","second"],"-","-","-") != 1 or path_kind(cache) != 0 {
+        return Err("Duplicate test names must fail before writing receipts.")
+    }
+    for i in 1 to 2 {
+        if spawn_files(argv,"-",f"{dir}/race{i}","",i) <= 0 { return Err("Worker startup failed.") }
+    }
+    for i in 1 to 2 {
+        if worker_join(i) != 0 { return Err("Concurrent test failure.") }
+    }
+    if run_files(["/bin/ls","-1",cache],"-",log,"") != 0 { return Err("Cannot inspect receipts.") }
+    let names = open_file(log)?
+    let only = read_line(names)?
+    let receipt = f"{cache}/{only}"
+    match read_line(names) {
+        Ok(_) => { return Err("Expected exactly one receipt.") }
+        Err(reason) => { if reason != "eof" { return Err(reason) } }
+    }
+    let original = open_file(receipt)?
+    let line = read_line(original)?
+    let missing = concat(line," ")
+    for bad in ["",line,missing,concat(line,"\n\n")] {
+        write_scratch(receipt,bad)?
+        if run_files(argv,"-","-","-") != 1 or lane_size(receipt) != textlen(bad) {
+            return Err("Damaged receipt accepted or overwritten.")
+        }
+    }
+    if run_process(["/bin/rm",receipt]) != 0 or run_files(argv,"-","-","-") != 0 {
+        return Err("Could not regenerate a removed receipt.")
+    }
+    let backup = f"{dir}/saved"
+    if run_process(["/bin/mv",receipt,backup]) != 0 or run_process(["/bin/ln","-s",backup,receipt]) != 0 {
+        return Err("Cannot prepare linked receipt.")
+    }
+    if run_files(argv,"-","-","-") != 1 or path_kind(receipt) != 3 { return Err("Followed or replaced a linked receipt.") }
+    let linked = f"{dir}/linked"
+    if run_process(["/bin/ln","-s",cache,linked]) != 0 { return Err("Cannot prepare a linked cache.") }
+    for path in [linked,f"{linked}/",f"{linked}/."] {
+        if run_files([runner,src,path,"--production","first"],"-","-","-") != 1 {
+            return Err("Followed a linked cache.")
+        }
     }
     Ok(0)
 }
@@ -39,7 +112,13 @@ fn test_runner() -> Result[Int,String] {
     check(dir,mode,"h","")?
     write_scratch(src,"test \"renamed\" { assert true }\n")?
     check(dir,mode,"i","")?
-    print("Changed tests reran, unrelated production tests reused, failures and clock access refused.")
+    write_scratch(src,"test \"first\" { quit(0); assert false }\ntest \"second\" { assert true }\n")?
+    check(dir,mode,"j","")?
+    check(dir,mode,"k","")?
+    write_scratch(src,concat("fn value() { 3 }",cases))?
+    dependencies(dir,cases)?
+    publication(dir,src)?
+    print("Validated project invalidation, concurrent publication, damaged receipts and incomplete tests.")
     Ok(0)
 }
 
