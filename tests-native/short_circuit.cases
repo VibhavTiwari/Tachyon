@@ -1,0 +1,40 @@
+// case chain-loop-skip-division pass 7\n
+fn count(n) {
+    var hits = 0
+    for i in 0 until n {
+        if i == 0 or (50/i > 4 and (i < 5 or i == 7 or i == 9)) { hits = hits+1 }
+    }
+    hits
+}
+fn main() { count(14) }
+
+// case chain-loop-effects pass 3\n4\n5\n
+fn run(n) {
+    workspace(1)
+    for i in 0 until n {
+        if i > 0 and (poke(0,mem(0)+1) > 0 or poke(0,70) == 0) {
+            if i >= 3 { print(mem(0)) }
+        }
+    }
+    mem(0)+1
+}
+fn main() { run(5) }
+
+// case chain-loop-first-error divzero
+fn check(n) {
+    for i in 0 until n {
+        if i > 0 or (n/i < 3 and mem(i) < 0) { return 1 }
+    }
+    0
+}
+fn main() { check(2) }
+
+// case chain-loop-else-arm pass 16\n
+fn choose(n) {
+    var a = 0
+    for i in 0 until n {
+        a = a + if (i == 0 or i == 2) and i < 2 { 1 } else { 5 }
+    }
+    a
+}
+fn main() { choose(4) }
