@@ -2859,7 +2859,13 @@ strict fn square(x) { x * x }
 fn main() { 5.square() }
 ```
 
-This prints `25`. The compiler checks that `square` uses no host services, allocates no heap storage and copies no collection buffers. An ordinary `fn` needs no annotation. Stack space, moving a number and checking arithmetic are still allowed. If the compiler cannot verify a requested guarantee it rejects the function.
+**Output**
+
+```text
+25
+```
+
+The compiler checks that `square` uses no host services, allocates no heap storage and copies no collection buffers. An ordinary `fn` needs no annotation. Stack space, moving a number and checking arithmetic are still allowed. If the compiler cannot verify a requested guarantee it rejects the function.
 
 For a work limit, write `strict fn square(x) budget(4) { x * x }`. The four steps are the block, the multiplication and the two reads of `x`. The longer form `budget(steps, allocations, copies)` sets three upper limits. Both branches and all declared callee costs count. These are compiler operations. Timing depends on the machine. See [function guarantees and limits](guarantees.md).
 
@@ -2879,7 +2885,19 @@ fn main() needs(input, output) {
 }
 ```
 
-Enter `8` to get `9`. Bad input returns an explanation. `needs(input)` allows input in the checked body and its calls. `needs()` allows no external services. Host permissions still apply. `fails(String)` makes the return type `Result[Int, String]`. Arithmetic overflow still stops the program.
+**Input**
+
+```text
+8
+```
+
+**Output**
+
+```text
+9
+```
+
+Bad input returns an explanation. `needs(input)` allows input in the checked body and its calls. `needs()` allows no external services. Host permissions still apply. `fails(String)` makes the return type `Result[Int, String]`. Arithmetic overflow still stops the program.
 
 ### Restrict a number and hand a value over once
 
@@ -2891,6 +2909,18 @@ fn main() {
     linear ticket = number
     issue(ticket)
 }
+```
+
+**Input**
+
+```text
+8
+```
+
+**Output**
+
+```text
+8
 ```
 
 Both 1 and 12 are allowed. A literal such as `issue(13)` fails to compile. A number read at runtime is checked before the binding succeeds. Use integer ranges on ordinary function inputs and on `let` or `var` bindings. Reassignment checks the new value. Arithmetic returns an ordinary integer. This syntax does not define arbitrary predicates or record invariants.
@@ -2906,7 +2936,13 @@ const CELLS = area(12)
 fn main() { CELLS }
 ```
 
-The program gets the value `144`. A [constant function](const-functions.md) uses checked integer arithmetic, its parameters and earlier constants or constant functions from this file. There is no runtime call.
+**Output**
+
+```text
+144
+```
+
+A [constant function](const-functions.md) uses checked integer arithmetic, its parameters and earlier constants or constant functions from this file. There is no runtime call.
 
 ### Choose a tool or example
 
