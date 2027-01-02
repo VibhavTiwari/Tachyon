@@ -12,15 +12,20 @@ fn patch(i, value) {
     value
 }
 fn emit(word) {
-    let i = pos()
-    if i >= code_words() {
+    let i = mem(20)
+    if i < 0 or i >= code_words() {
         report("Code and literal data have reached ")
         reportint(code_words()*4)
         report(" bytes.\n")
         fail("Split this program to fit the linker image.")
     }
+    // Append-only storage. An even slot starts a fresh 64-bit pair.
+    // An odd slot completes it. Later relocations still go through
+    // patch, which checks both bounds and preserves the other half.
+    let p = mem(21) + shr(i,1)
+    if band(i,1) == 0 { poke(p,band(word,4294967295)) }
+    else { poke(p,bor(band(mem(p),4294967295),shl(word,32))) }
     poke(20, i + 1)
-    patch(i, word)
     i
 }
 fn r_bits(word) { emit(word) }
