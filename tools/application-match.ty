@@ -111,11 +111,61 @@ fn valid_label(s: String) -> Bool {
     true
 }
 
+// The code generator and compiler run before the first measurement.
+// A control executes 17 quotes. Timed jobs price 512 quotes each.
+fn quote(dir: String, tag: String, rows: Int, seed: Int, answer: Int) -> Result[Fixture,String] {
+    let path = f"{dir}/{tag}-{seed}.in"
+    let text = f"{rows}\n{seed}\n"
+    write_scratch(path,text)?
+    Ok(Fixture(seed:seed,path:path,bytes:textlen(text),expected:answer))
+}
+
+fn pricing(dir: String, size: String, clients: List[Client]) -> Result[Int,String] {
+    let sizes = ["64","512","2048","4096"]
+    if not sizes.contains(size) { return Err("Use 64, 512, 2048 or 4096 fee rules.") }
+    var group = 0
+    while sizes.at(group) != size { group = group+1 }
+    let tag = f"pricing{size}"
+    let exe = f"{dir}/{tag}"
+    let amount = f"{dir}/amount"
+    let src = f"{exe}.ty"
+    let generator = f"{dir}/generate"
+    write_scratch(amount,f"{size}\n")?
+    if run_process(["./bin/tachyon","benchmarks/application/pricing.ty","--production","-o",generator]) != 0 or
+        run_files([generator],amount,src,"") != 0 or run_process(["./bin/tachyon",src,"--production","-o",exe]) != 0 {
+        return Err("Could not build the full fee schedule.")
+    }
+    let probe = quote(dir,tag,17,65,[1573110,16688221,66115402,132956226].at(group))?
+    for client in clients { measure(f"{client.root}/{tag}",probe,f"{exe}-{client.tag}.control")? }
+    let jobs = [
+        quote(dir,tag,512,251,[46840694,495698603,1962950595,3946686282].at(group))?,
+        quote(dir,tag,512,443,[45104128,484460988,1918535074,3858354934].at(group))?,
+        quote(dir,tag,512,937,[46130520,491647762,1946235849,3913582558].at(group))?
+    ]
+    if clients.len() == 1 {
+        for job in jobs { measure(exe,job,f"{exe}-{job.seed}.control")? }
+        print(f"All {size} fee rules passed.")
+        return Ok(0)
+    }
+    print("workload,round,seed,quotes,compiler,total_cpu_us,answer")
+    for round in 0 until 18 {
+        let job = jobs.at(round%3)
+        for slot in 0 until clients.len() {
+            let client = clients.at((slot+round)%clients.len())
+            let program = f"{client.root}/{tag}"
+            let cpu = measure(program,job,f"{exe}-{client.tag}-{round}.out")?
+            if round >= 3 { print(f"{tag},{round},{job.seed},512,{client.tag},{cpu},{job.expected}") }
+        }
+    }
+    Ok(0)
+}
+
 fn run() -> Result[Int,String] {
-    let dir = arg(0)?
+    let prices = arg(0)? == "--pricing"
+    let dir = arg(if prices { 2 } else { 0 })?
     if textbyte(dir,0) != 47 { return Err("Choose an absolute output directory.") }
     var clients = [Client(tag:"Tachyon",root:dir)]
-    var i = 1
+    var i = if prices { 3 } else { 1 }
     while true {
         match arg(i) {
             Ok(tag) => {
@@ -132,6 +182,7 @@ fn run() -> Result[Int,String] {
         }
     }
     if not make_directory(dir) { return Err("Choose a fresh output directory.") }
+    if prices { return pricing(dir,arg(1)?,clients) }
     workspace(524288)
     write_scratch(f"{dir}/empty","")?
     if clients.len() > 1 { print("workload,round,seed,input_bytes,compiler,empty_cpu_us,total_cpu_us,answer") }
