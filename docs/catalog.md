@@ -34,3 +34,24 @@ A single byte gives the payload length. Payloads begin with a one-byte tag, foll
 Both ends require the sender to finish its stream immediately after the frame. Invalid lengths, tags, short frames, trailing data, mismatched keys and unfinished requests fail. No packet controls memory allocation.
 
 Use public data only. Other local processes can reach the listener. This example provides no authentication, encryption, persistence, concurrent scheduling or SQL. The in-memory index lasts for the lifetime of the value.
+
+## Persist a private database
+
+The [storage module](../experimental/catalog/src/storage.ty) can keep a public price index on disk. Supply a dedicated directory you own with mode 0700 under a trusted path. Reserve 4,099 workspace words and give the call exclusive use of lane 24. In the example project, use the entry module's record definitions and `from storage import database`.
+
+```tachyon
+let initial = database(dir,CreateCatalog)?
+let changes = [SetPrice(Price(item:8,cents:240)),SetPrice(Price(item:9,cents:125))]
+let batch = Batch(expected:initial.number, changes:changes)
+let saved = database(dir,UpdateCatalog(batch))?
+let current = database(dir,OpenCatalog)?
+print(current.data.prices.at(8))
+```
+
+This creates revision 0, saves both prices in revision 1 and reads 240 cents. A new process can reopen the same catalog. Use `DropItem(8)` to remove an existing key. Supply 1 to 4,096 edits per batch. They execute in order on a private copy. A missing deletion, invalid change, full catalog or stale revision rejects the whole transaction. A successful batch advances the revision once. Revision 4,294,967,295 is the last representable value.
+
+All cooperating readers and writers take a nonblocking exclusive file lock on a stable `lock` inode. Leave it in place. A busy call fails instead of waiting forever. The writer checks the on-disk revision under the lock, writes and syncs a temporary file, atomically replaces `prices` and syncs the directory before acknowledging. A process can stop between publication and acknowledgement. Reopen and compare the revision and values before retrying an uncertain commit. A valid checksum detects many accidents but provides no protection against intentional changes.
+
+The TYC1 snapshot uses four-byte big-endian words. It contains magic `TYC1`, revision, row count, key and price pairs, then an IEEE CRC-32 of the preceding bytes. At most 4,096 rows fit in 32,784 bytes. Loading rejects malformed lengths, extra bytes, zero keys, duplicate keys and checksum mismatches. Each transaction reads and replaces the complete file. Reuse the immutable in-memory result for many lookups.
+
+Use a local filesystem with working advisory locks, atomic rename and file and directory sync. No other process should modify directory entries outside this protocol. Restoring an older backup can reset the revision fence. This package has no backup service, cross-host locking or recovery of damaged media.
