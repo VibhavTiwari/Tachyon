@@ -38,6 +38,7 @@ compiler/lex.ty
 compiler/linear.ty
 compiler/link.ty
 compiler/literals.ty
+compiler/loop_registers.ty
 compiler/lower.ty
 compiler/machine.ty
 compiler/main.ty
@@ -356,6 +357,7 @@ tests-native/laws.ty
 tests-native/limits.ty
 tests-native/linear.cases
 tests-native/loans.ty
+tests-native/loop_registers.cases
 tests-native/meaning.cases
 tests-native/metrics.ty
 tests-native/migrate.ty

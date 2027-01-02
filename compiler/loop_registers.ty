@@ -1,0 +1,189 @@
+// Register allocation for straight-line scalar loop bodies. Validate the
+// complete region before emitting anything. Calls, aliased values, reads
+// through views, scheduler checkpoints and escaping control flow fall back
+// to ordinary lowering. x1 and x2 hold the induction variable and snapshot
+// of the bound. x0 and x9..x11 remain available for checked arithmetic.
+//
+// Plan: number of slots, counter slot (-1 in a while loop), then five
+// triples (slot, register, access: 0 invariant, 1 updated, 2 loop-local).
+fn loop_slot(plan,slot,access) {
+    var selected = if slot == mem(plan+1) { 1 } else { 0 }
+    let count = mem(plan)
+    for i in 0 until count {
+        let row = plan+2+i*3
+        if mem(row) == slot {
+            if access == 1 and mem(row+2) == 0 { poke(row+2,1) }
+            selected = mem(row+1)
+        }
+    }
+    if selected != 0 { selected }
+    else if count >= 5 or (mem(105) != 0 and slot >= 5) { 0 }
+    else {
+        let row = plan+2+count*3
+        let reg = if mem(105) == 0 { count+13 } else { slot+13 }
+        poke(row,slot)
+        poke(row+1,reg)
+        poke(row+2,access)
+        poke(plan,count+1)
+        reg
+    }
+}
+
+fn loop_fits(plan,n,depth,spare) -> Bool {
+    let op = mem(n)
+    if n == 0 or depth == 0 or spare < 0 or typ(n) != 1 { false }
+    else if op == 1 { true }
+    else if op == 2 { loop_slot(plan,mem(n+1),0) != 0 }
+    else if op != 9 { false }
+    else {
+        let k = mem(n+1)
+        let hold = if mem(mem(n+2)) != 2 and mem(mem(n+3)) == 9 { 1 } else { 0 }
+        (k == 43 or k == 45 or k == 42 or k == 47 or k == 37) and
+            loop_fits(plan,mem(n+2),depth-1,spare) and loop_fits(plan,mem(n+3),depth-1,spare-hold)
+    }
+}
+
+fn loop_plan(plan,body) -> Bool {
+    var n = mem(body+1)
+    var size = 0
+    while n != 0 {
+        if size == 16 or mem(n) != 3 or mem(n+1) == mem(plan+1) { break }
+        let rhs = mem(n+2)
+        if not loop_fits(plan,rhs,12,5) { break }
+        let how = if mem(n+3) == 0 { 2 } else { 1 }
+        if loop_slot(plan,mem(n+1),how) == 0 { break }
+        size = size+1
+        n = mem(n+5)
+    }
+    n == 0 and size > 0
+}
+
+fn loop_frame(plan,save: Bool) {
+    if mem(105) == 0 {
+        for i in 0 until mem(plan) {
+            let row = plan+2+i*3
+            if save {
+                if mem(row+2) == 1 { cg_save(mem(row+1),mem(row)) }
+            } else if mem(row+2) != 2 { cg_load(mem(row+1),31,mem(row)) }
+        }
+    }
+    0
+}
+
+// Evaluation is left-to-right. Only plain literals and register reads
+// can move past another expression. x3..x7 are available in this call-free
+// region. loop_fits reserves one only for overlapping intermediate results.
+fn loop_value(p,n,temp) -> Int {
+    if mem(n) == 1 { cg_immediate(0,mem(n+1)); 0 }
+    else if mem(n) == 2 { loop_slot(p,mem(n+1),0) }
+    else { loop_arithmetic(p,n,temp) }
+}
+
+fn loop_arithmetic(p,n,temp) -> Int {
+    let l = mem(n+2)
+    let r = mem(n+3)
+    let op = mem(n+1)
+    var left = loop_value(p,l,temp)
+    if left == 0 and mem(r) != 2 {
+        left = if mem(r) == 1 { 9 } else { temp }
+        cg_move(left,0)
+    }
+    let right = loop_value(p,r,if left == temp { temp+1 } else { temp })
+    if op == 43 or op == 45 {
+        if op == 43 { r_adds(0,left,right) } else { r_subs(0,left,right) }
+        cg_test(6,rt("err_overflow"))
+    } else if op == 42 and machine_x86() {
+        r_mul(0,left,right)
+        cg_test(6,rt("err_overflow"))
+    } else {
+        if left != 9 { cg_move(9,left) }
+        if right != 0 { cg_move(0,right) }
+        cg_binary(op,r)
+    }
+    0
+}
+
+fn loop_body(p,body) {
+    var n = mem(body+1)
+    while n != 0 {
+        let result = loop_value(p,mem(n+2),3)
+        let reg = loop_slot(p,mem(n+1),0)
+        if reg != result { cg_move(reg,result) }
+        n = mem(n+5)
+    }
+    0
+}
+
+fn loop_range(n) -> Bool {
+    let step = mem(n+4)
+    let body = mem(n+7)
+    if mem(step) != 1 or (mem(step+1) != 1 and mem(step+1) != -1) { false }
+    else if not cg_simple(mem(n+2)) or not cg_simple(mem(n+3)) { false }
+    else if mem(body) != 4 or mem(mem(body+1)) != 3 { false }
+    else {
+        let plan = alloc(17)
+        poke(plan+1,mem(n+1))
+        loop_plan(plan,body) and loop_emit_range(plan,n,body,step)
+    }
+}
+
+fn loop_emit_range(plan,n,body,step) -> Bool {
+    let inclusive = mem(n) == 17
+    let up = mem(step+1) == 1
+    cg_direct(mem(n+2),1)
+    cg_direct(mem(n+3),2)
+    cg_compare(1,2)
+    let empty = emit(0)
+    loop_frame(plan,false)
+    let start = pos()
+    loop_body(plan,body)
+    if inclusive { cg_compare(1,2) }
+    let last = if inclusive { emit(0) } else { 0 }
+    if up { r_add_imm(1,1,1) } else { r_sub_imm(1,1,1) }
+    if inclusive {
+        cg_jump(start)
+        cg_when(last,pos(),0)
+    } else {
+        cg_compare(1,2)
+        cg_test(if up { 11 } else { 12 },start)
+    }
+    loop_frame(plan,true)
+    let above = if inclusive { 12 } else { 10 }
+    let below = if inclusive { 11 } else { 13 }
+    cg_when(empty,pos(),if up { above } else { below })
+    cg_immediate(0,0)
+    true
+}
+
+fn loop_while(test,body) -> Bool {
+    let op = mem(test+1)
+    let valid = op == 60 or op == 62 or (op >= 256 and op <= 259)
+    let a = mem(test+2)
+    let b = mem(test+3)
+    if mem(test) != 9 or not valid { false }
+    else if not cg_simple(a) or not cg_simple(b) or typ(a) != 1 or typ(b) != 1 { false }
+    else if mem(body) != 4 or mem(mem(body+1)) != 3 { false }
+    else {
+        let p = alloc(17)
+        poke(p+1,-1)
+        loop_fits(p,a,1,5) and loop_fits(p,b,1,5) and loop_plan(p,body) and
+            loop_emit_while(p,body,op,a,b)
+    }
+}
+
+fn loop_emit_while(p,body,op,a,b) -> Bool {
+    let left = if mem(a) == 2 { loop_slot(p,mem(a+1),0) } else { 1 }
+    let right = if mem(b) == 2 { loop_slot(p,mem(b+1),0) } else { 2 }
+    if left == 1 { cg_direct(a,1) }
+    if right == 2 { cg_direct(b,2) }
+    loop_frame(p,false)
+    let first = emit(0)
+    let start = pos()
+    loop_body(p,body)
+    cg_end(first)
+    cg_compare(left,right)
+    cg_test(cg_condition(op),start)
+    loop_frame(p,true)
+    cg_immediate(0,0)
+    true
+}
