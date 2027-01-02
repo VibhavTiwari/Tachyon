@@ -209,3 +209,13 @@ fn main() {
 
 // case integer-and-still-needs-booleans reject
 fn main() { 1 and 2 }
+
+// case later-record-declaration pass 9\n
+fn price(b: Book) { b.cents }
+type Book { cents: Int }
+fn main() { price(Book(cents: 9)) }
+
+// case later-enum-declaration pass 2\n
+fn amount(g: Gift) { match g { Small => 1, Large => 2 } }
+enum Gift { Small, Large }
+fn main() { amount(Large) }

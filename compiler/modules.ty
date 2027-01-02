@@ -3,7 +3,7 @@
 // 131 module list, 132 entry, 133..134 dependency order, 135 token count,
 // 136 output cursor, 137 mode (P project, T tests, S compiler), 138 tests,
 // 139 name filter, 140 end of token storage, 141 last test, 142 single
-// test file, 144 possible test declaration in a standalone file.
+// test file, 143 possible type declaration, 144 possible standalone test.
 // Each module stores next, name, source bounds, DFS state, bindings,
 // first and last token, next in dependency order, parent import and
 // the entry-authorised host permissions for this module, if present.

@@ -201,6 +201,7 @@ fn lex_table() {
         poke(table+256,symbol("input"))
         poke(table+257,symbol("read_input"))
         poke(table+258,symbol("const"))
+        poke(table+259,symbol("trait"))
         let ranks = table+260
         poke(ranks+261,1)
         poke(ranks+260,2)
@@ -229,6 +230,7 @@ fn lex() {
     var field_depth = 0
     var constants = false
     let const_id = mem(table+258)
+    let trait_id = mem(table+259)
     while i < mem(12) {
         let c = octet(i)
         let d = octet(i+1)
@@ -278,6 +280,7 @@ fn lex() {
             let id = intern_hashed(start,i-start,h)
             if id == const_id { constants = true }
             let key = mem(id + 6)
+            if key == 314 or key == 315 or id == trait_id { poke(143,1) }
             poke(p, if key == 0 { 270 } else { key })
             poke(p+1,id)
         } else if mem(table+c) == 2 {
