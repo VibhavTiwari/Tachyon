@@ -1,4 +1,6 @@
 module main
+from cuts import cut_sweep
+from cuts import image_at
 from providers import live
 from providers import simulated
 from providers import advance
@@ -6,6 +8,11 @@ from providers import tick
 from providers import draw
 from providers import replace_line
 from providers import load_line
+
+type Line { key: String, value: String }
+type Rename { source: String, dest: String }
+enum Edit { Store(Line), Remove(String), Publish(Rename) }
+type Sweep { checks: Int, first_bad: Int }
 
 enum RandomSource { Seed(Int), Tape(List[Int]) }
 enum Storage { Host, Virtual(Image) }
@@ -69,4 +76,36 @@ test "application sees only the supplied clock, files and random inputs" {
     assert match replace_line(empty,"a","x\ny") { Ok(_) => false, Err(_) => true }
     assert match tick(live(7)) { Ok(n) => n >= 0, Err(_) => false }
     assert match draw(live(7),0) { Ok(n) => n == 337897, Err(_) => false }
+}
+
+fn verify_cuts() -> Result[Bool,String] {
+    let start = replace_line(simulated(99,[]),"current","A")?
+    let disk = replace_line(start,"A","old")?
+    let stage = Store(Line(key: "B",value: "new"))
+    let index = Store(Line(key: "temp",value: "B"))
+    let commit = Publish(Rename(source: "temp",dest: "current"))
+    let plan = [stage,index,commit,Remove("A")]
+    let safe = cut_sweep(disk,plan,"old","new")?
+    if safe.checks != 8 or safe.first_bad != 0 { return Ok(false) }
+    let unsafe = [stage,index,Remove("A"),commit]
+    let broken = cut_sweep(disk,unsafe,"old","new")?
+    if broken.checks != 8 or broken.first_bad != 6 { return Ok(false) }
+    let prior = image_at(disk,unsafe,broken.first_bad-1)?
+    let failed = image_at(disk,unsafe,broken.first_bad)?
+    if load_line(prior,"A")? != "old" or load_line(failed,"current")? != "A" { return Ok(false) }
+    match load_line(failed,"A") { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    if load_line(image_at(disk,plan,6)?,"current")? != "B" { return Ok(false) }
+    if load_line(disk,"A")? != "old" { return Ok(false) }
+    match image_at(disk,plan,9) { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    match cut_sweep(disk,[stage],"old","new") { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    match cut_sweep(disk,[Remove("missing")],"old","old") { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    match cut_sweep(disk,[],"old","old") { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    match cut_sweep(live(1),plan,"old","new") { Ok(_) => Ok(false), Err(_) => Ok(true) }
+}
+
+test "restart before and after every mutation, replay an early deletion and reject live disks" {
+    match verify_cuts() {
+        Ok(ok) => { assert ok }
+        Err(reason) => { print(reason); assert false }
+    }
 }

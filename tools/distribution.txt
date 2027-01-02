@@ -250,8 +250,10 @@ experimental/services/src/capture.ty
 experimental/services/src/main.ty
 experimental/services/src/scheduler.ty
 experimental/simulation/Tachyon.toml
+experimental/simulation/src/cuts.ty
 experimental/simulation/src/main.ty
 experimental/simulation/src/providers.ty
+experimental/simulation/src/recovery.ty
 experimental/tasks/counter.ty
 experimental/tasks/example/Tachyon.toml
 experimental/tasks/example/src/main.ty

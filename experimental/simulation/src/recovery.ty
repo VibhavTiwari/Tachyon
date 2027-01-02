@@ -1,0 +1,10 @@
+module recovery
+
+// Replace this small application rule to test another protocol.
+// A checkpoint commits by publishing a pointer to a complete generation.
+pub fn recover(files: Map[String,String]) -> Result[String,String] {
+    if not files.contains("current") { return Err("Missing generation pointer.") }
+    let key = files.at("current")
+    if not files.contains(key) { return Err("Incomplete generation.") }
+    Ok(files.at(key))
+}

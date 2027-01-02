@@ -1,0 +1,76 @@
+module cuts
+from providers import replace_line
+from recovery import recover
+
+// Each operation is indivisible in this model. Cut numbers start at
+// one before the first mutation. Zero denotes the starting image.
+fn change(env: Services, op: Edit) -> Result[Services,String] {
+    match env.storage {
+        Host => Err("Crash sweeps reject live storage.")
+        Virtual(image) => {
+            let files = image.files
+            match op {
+                Store(line) => replace_line(env,line.key,line.value)
+                Remove(key) => {
+                    if not files.contains(key) { return Err("Missing remove source.") }
+                    Ok(Services(..env,storage: Virtual(Image(..image,files: files.delete(key)))))
+                }
+                Publish(pair) => {
+                    if pair.source == pair.dest or not files.contains(pair.source) { return Err("Invalid rename.") }
+                    let next = replace_line(env,pair.dest,files.at(pair.source))?
+                    change(next,Remove(pair.source))
+                }
+            }
+        }
+    }
+}
+
+fn validate(env: Services, ops: List[Edit]) -> Result[Bool,String] {
+    if ops.len() < 1 or ops.len() > 512 { return Err("Supply 1 to 512 changes.") }
+    match env.storage {
+        Host => Err("Crash sweeps reject live storage.")
+        Virtual(image) => {
+            if image.files.len() > 512 { return Err("The starting image exceeds 512 files.") }
+            Ok(true)
+        }
+    }
+}
+
+// Reconstruct a failing snapshot from a fresh copy of the initial disk.
+pub fn image_at(env: Services, ops: List[Edit], cut: Int) -> Result[Services,String] {
+    validate(env,ops)?
+    if cut < 0 or cut > 2*ops.len() { return Err("Unknown cut number.") }
+    var state = env
+    for i in 0 until cut / 2 { state = change(state,ops.at(i))? }
+    Ok(state)
+}
+
+// Recovery receives only the simulated disk. The application loses its
+// private state, previous clock reading and random tape on each restart.
+fn restarted(state: Services) -> Result[String,String] {
+    match state.storage {
+        Host => Err("Expected a private disk.")
+        Virtual(image) => recover(image.files)
+    }
+}
+
+pub fn cut_sweep(env: Services, ops: List[Edit], old: String, next: String) -> Result[Sweep,String] {
+    validate(env,ops)?
+    if restarted(env)? != old { return Err("Initial recovery returned the wrong value.") }
+    var disk = env
+    var bad = 0
+    var checks = 0
+    for op in ops {
+        for side in 0 until 2 {
+            if side == 1 { disk = change(disk,op)? }
+            let valid = match restarted(disk) {
+                Ok(s) => s == old or s == next
+                Err(_) => false
+            }
+            checks = checks + 1
+            if not valid and bad == 0 { bad = checks }
+        }
+    }
+    if restarted(disk)? != next { return Err("Uninterrupted execution did not commit the new value.") }
+    Ok(Sweep(checks: checks, first_bad: bad))
+}
