@@ -1289,6 +1289,67 @@ fn tensor_panel_store() {
     0
 }
 
+// x86-64 Linux. The existing panel proof bounds every partial product,
+// so separate 120-term block sums and their merges fit in signed dwords.
+fn tensor_panel_probe() {
+    r_bits(1823) // restore the cached mask or probe when negative
+    r_b_cond(5,".panel.columns")
+    r_bits(1809) // CPUID leaf 7 available
+    r_b_cond(3,".panel.cache")
+    r_bits(1810) // OSXSAVE and AVX
+    r_b_cond(1,".panel.cache")
+    r_bits(1811) // XCR0
+    r_b_cond(1,".panel.cache")
+    r_bits(1812) // AVX2
+    r_b_cond(0,".panel.cache")
+    r_bits(1813) // install word pair indices
+    r_label(".panel.cache")
+    r_bits(1824)
+}
+
+fn tensor_panel_four_rows() {
+    r_bits(1814)
+    r_b_cond(0,".panel.row")
+    r_label(".panel.four")
+    r_mov(10,17)
+    r_add_imm(9,31,0)
+    r_bits(1815) // prepare four A rows and clear accumulators
+    r_mov(11,1)
+    r_cmp(11,31)
+    r_b_cond(0,".panel.four.tail")
+    r_label(".panel.four.pair")
+    r_bits(1816)
+    r_add_imm(10,10,16)
+    r_add_imm(9,9,64)
+    r_sub_imm(11,11,1)
+    r_cmp(11,31)
+    r_b_cond(1,".panel.four.pair")
+    r_label(".panel.four.tail")
+    r_cmp(2,31)
+    r_b_cond(0,".panel.four.sum")
+    r_bits(1817)
+    r_label(".panel.four.sum")
+    r_cmp(0,5)
+    r_b_cond(0,".panel.four.store")
+    r_bits(1818) // merge previous blocks
+    r_label(".panel.four.store")
+    r_cmp(7,31)
+    r_b_cond(0,".panel.four.wide")
+    r_bits(1819) // compact partials
+    r_b(".panel.four.next")
+    r_label(".panel.four.wide")
+    r_bits(1820) // final Int cells
+    r_label(".panel.four.next")
+    r_bits(1821)
+    r_sub_imm(12,12,4)
+    r_mov_imm(11,4)
+    r_cmp(12,11)
+    r_b_cond(2,".panel.four")
+    r_bits(1822) // leave the SSE2 tail with clean upper lanes
+    r_cmp(12,31)
+    r_b_cond(0,".panel.rows.done")
+}
+
 // The scan also formed conservative magnitudes in x8 and x19.
 // K <= 2^31-1 and each bound <= 32768, so their product fits Int.
 // A fit in 31 magnitude bits proves *every* partial and pair sum fits
@@ -1326,6 +1387,7 @@ fn tensor_panel() {
     r_ldr(6,6,8)
     r_mov(3,14)
 
+    if mem(40) == 2 { tensor_panel_probe() }
     r_label(".panel.columns")
     r_asr(7,19,3)
     r_mov(0,5)
@@ -1363,6 +1425,7 @@ fn tensor_panel() {
     r_ldr(12,13,48)
     r_mov(14,3)
     r_mov(17,0)
+    if mem(40) == 2 { tensor_panel_four_rows() }
     r_label(".panel.row")
     r_mov(10,17)
     r_add_imm(9,31,0)
@@ -1394,6 +1457,7 @@ fn tensor_panel() {
     r_sub_imm(12,12,1)
     r_cmp(12,31)
     r_b_cond(1,".panel.row")
+    if mem(40) == 2 { r_label(".panel.rows.done") }
     r_cmp(7,31)
     r_b_cond(0,".panel.advance")
     r_add_imm(0,0,960)

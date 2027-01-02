@@ -92,6 +92,13 @@ fn x86_start() {
     x86_u32(128)
     x86_4(72,199,69,120) // mov qword [rbp+120],0
     x86_u32(0)
+    // Virtual x9 always lives in RBX and has no volatile save. Reserve
+    // its unused spill word for the Linux matrix dispatch cache.
+    if mem(40) == 2 and mem(31) != 0 and mem(11) == 112 and optionalrt(".panel.four") >= 0 {
+        x86_spill(199,0,9)
+        x86_u32(-1) // unknown
+    }
+    0
 }
 
 // cg_immediate and r_mov_imm emit a MOVZ followed by zero to three
