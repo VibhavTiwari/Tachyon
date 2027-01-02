@@ -44,7 +44,7 @@ fn builtin(id, args, hint, at) {
         if isname(id,"path_kind") { native("rt_path_kind",args,1,0) }
         else if isname(id,"change_directory") { native("rt_change_directory",args,2,0) }
         else { native("rt_make_directory",args,2,0) }
-    } else if isname(id,"run_files") or isname(id,"spawn_files") {
+    } else if isname(id,"run_files") or isname(id,"spawn_files") or isname(id,"time_files") {
         if not worker_host() { fail("Redirect processes on a macOS or Linux target.") }
         let asynchronous = isname(id,"spawn_files")
         seq_check(args,if asynchronous {5} else {4})
@@ -56,7 +56,11 @@ fn builtin(id, args, hint, at) {
         require_runtime(46)
         require_runtime(47)
         require_runtime(49)
-        native(if asynchronous {"rt_spawn_files"} else {"rt_run_files"},args,1,0)
+        if isname(id,"time_files") {
+            require_runtime(48)
+            require_runtime(74)
+            native("rt_time_files",args,1,0)
+        } else { native(if asynchronous {"rt_spawn_files"} else {"rt_run_files"},args,1,0) }
     } else if isname(id,"write_scratch") {
         if not worker_host() { fail("Use write_scratch on macOS or Linux.") }
         seq_check(args,2)

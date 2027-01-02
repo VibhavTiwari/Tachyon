@@ -148,14 +148,21 @@ fn runtime_process() {
 // Only timing clients request wait4's resource record. The first two
 // timeval fields are the child's user and system CPU times. Darwin uses
 // a 32-bit microsecond field with padding, so discard its upper bits.
-fn process_time() {
+fn process_time(files: Bool) {
     // Host units from wait4 are bytes on macOS and KiB on Linux.
     r_label("rt_child_peak_rss")
     r_ldr(0,27,592)
     r_ret()
+    if files {
+        r_label("rt_time_files")
+        r_str(30,27,552)
+        r_bl("rt_run_files")
+        r_b(".time.result")
+    }
     r_label("rt_time_process")
     r_str(30,27,552)
     r_bl("rt_run_process")
+    if files { r_label(".time.result") }
     r_ldr(30,27,552)
     r_cmp(0,31)
     r_b_cond(1,".worker.error")

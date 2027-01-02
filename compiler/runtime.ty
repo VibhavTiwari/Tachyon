@@ -2547,7 +2547,7 @@ fn runtime() {
     if mem(35) != 0 { runtime_text_ops() }
     if band(groups,262144) != 0 { runtime_workers() }
     if mem(157) != 0 { runtime_process() }
-    if band(mem(157),2) != 0 { process_time() }
+    if band(mem(157),2) != 0 { process_time(band(groups,70368744177664) != 0) }
     if mem(157) > 2 or band(groups,33554432) != 0 {
         if mem(38) == 0 and mem(39) == 0 { file_path() }
     }

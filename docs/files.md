@@ -74,6 +74,8 @@ On macOS ARM64 and Linux x86-64, ARM64 and RISC-V, `run_process(arguments)` take
 
 The call waits for completion. A nonnegative result is the child's exit status. Setup or wait failure returns −1 and signal termination returns −2. The internal launcher uses 126 for invalid argument data or scratch space failure and 127 if the OS rejects execution. A program can itself return either code. Pass at most 128 strings and 130,040 UTF-8 bytes including one terminating zero per string. Embedded zero bytes are rejected. This synchronous operation uses worker slot zero and has no deadline.
 
+Use `time_files(arguments, input, output, errors)` for the same redirections as `run_files` with elapsed child CPU reported in microseconds. A nonzero exit or a failed launch returns −1. The command needs process permission. Redirections follow the same exclusive output creation rules as `run_files`.
+
 Use `time_process(arguments)` for local CPU measurements. It runs the same command and returns the child’s user plus system CPU time in microseconds. Any launch failure or nonzero status gives −1. The time can include children the process waited for. It excludes time spent asleep or waiting for I/O. Never interpret it as elapsed time.
 
 ### Working with child processes

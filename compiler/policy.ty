@@ -174,7 +174,7 @@ fn policy_call(id,args,at) {
     else if isname(id,"worker_fork") or isname(id,"worker_join") or isname(id,"worker_cancel") or isname(id,"worker_poll") or
             isname(id,"shared_words") or isname(id,"shared_load") or isname(id,"shared_store") or isname(id,"workers_supported") or isname(id,"process_id") {
         policy_require(16,0,at)
-    } else if isname(id,"spawn_files") or isname(id,"run_files") or isname(id,"run_process") or isname(id,"time_process") or isname(id,"child_peak_rss") { policy_require(32,0,at) }
+    } else if isname(id,"spawn_files") or isname(id,"run_files") or isname(id,"run_process") or isname(id,"time_files") or isname(id,"time_process") or isname(id,"child_peak_rss") { policy_require(32,0,at) }
     else if isname(id,"change_directory") { policy_require(64,0,at) }
     else { 0 }
 }
