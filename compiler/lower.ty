@@ -780,7 +780,7 @@ fn cg_block_from(n, first, free, tail) {
     var child = first
     while child != 0 {
         if mem(child) == 3 and mem(child+3) == 1 and mem(mem(child+2)) == 9 and
-            mem(mem(mem(child+2)+3)) == 5 and mem(11) == 112 and mem(157) <= 15 and machine_x86() {
+            mem(mem(mem(child+2)+3)) == 5 and mem(11) == 112 and mem(157) <= 15 and cg_wide_ops() {
             let stop = ramp_table(child)
             if stop != child { child = stop; continue }
         }
