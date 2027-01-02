@@ -173,14 +173,14 @@ fn stream_emit(p,free) {
     r_add(0,2,1)
     cg_save(0,mem(p+2)-1)
     r_add(2,26,2)
-    neon_stream_init(mask)
+    if machine_x86() { emit(2416+mask) } else { neon_stream_init(mask) }
     let again = pos()
-    neon_stream_step(mask)
+    if machine_x86() { emit(2424+mask) } else { neon_stream_step(mask) }
     r_sub_imm(1,1,16)
     r_add_imm(2,2,16)
     r_cmp(1,31)
     cg_test(1,again)
-    neon_stream_end(mask)
+    if machine_x86() { emit(2432+mask) } else { neon_stream_end(mask) }
     // The two sums are monotonic. Checked additions after the loop
     // preserve every overflow, including an overflow on the first input.
     if energy { stream_add(mem(p+4)-1,10) }
@@ -258,4 +258,105 @@ fn neon_stream_end(mask) {
         emit(235027649)  // umov w1,v6.h[0]
     }
     0
+}
+
+// SSE2 on Linux x86-64. XMM1 carries the preceding signed word in its
+// high lane. XMM5 holds minima of negative magnitudes, XMM6 and XMM7
+// hold pairs of 64-bit sums. XMM6 and XMM7 are nonvolatile on Win64,
+// which therefore uses the original loop.
+fn x86_stream_init(mask) {
+    if band(mask,3) != 0 {
+        x86_4(102,15,110,203) // movd xmm1,ebx
+        x86_4(102,15,115,249); x86_byte(14) // pslldq xmm1,14
+    }
+    if band(mask,1) != 0 { x86_4(102,15,239,246) } // pxor xmm6,xmm6
+    if band(mask,2) != 0 { x86_4(102,15,239,255) } // pxor xmm7,xmm7
+    if band(mask,4) != 0 { x86_4(102,15,239,237) } // pxor xmm5,xmm5
+    0
+}
+
+fn x86_stream_square() {
+    // max(a,b)-min(a,b) is an unsigned 16-bit distance. Reassemble
+    // both halves of its square before widening to an unsigned qword.
+    x86_3(15,40,208) // movaps xmm2,xmm0
+    x86_4(102,15,238,209) // pmaxsw xmm2,xmm1
+    x86_4(102,15,234,200) // pminsw xmm1,xmm0
+    x86_4(102,15,249,209) // psubw xmm2,xmm1
+    x86_3(15,40,200) // movaps xmm1,xmm0
+    x86_3(15,40,218) // movaps xmm3,xmm2
+    x86_4(102,15,213,219) // pmullw xmm3,xmm3
+    x86_4(102,15,228,210) // pmulhuw xmm2,xmm2
+    x86_3(15,40,227) // movaps xmm4,xmm3
+    x86_4(102,15,97,226)  // punpcklwd xmm4,xmm2
+    x86_4(102,15,105,218) // punpckhwd xmm3,xmm2
+    x86_4(102,15,239,192) // pxor xmm0,xmm0
+    for v in 3 to 4 {
+        x86_3(15,40,208+v) // movaps xmm2,xmmV
+        x86_4(102,15,98,192+8*v) // punpckldq xmmV,xmm0
+        x86_4(102,15,106,208) // punpckhdq xmm2,xmm0
+        x86_4(102,15,212,240+v) // paddq xmm6,xmmV
+        x86_4(102,15,212,242) // paddq xmm6,xmm2
+    }
+}
+
+fn x86_stream_step(mask) {
+    x86_matrix_mem(243,111,0,2,0) // movdqu xmm0,[r14]
+    if band(mask,3) != 0 {
+        x86_4(102,15,115,217); x86_byte(14) // psrldq xmm1,14
+        x86_3(15,40,208) // movaps xmm2,xmm0
+        x86_4(102,15,115,250); x86_byte(2) // pslldq xmm2,2
+        x86_4(102,15,235,202) // por xmm1,xmm2
+    }
+    if band(mask,2) != 0 {
+        x86_3(15,40,208) // movaps xmm2,xmm0
+        x86_4(102,15,239,209) // pxor xmm2,xmm1
+        x86_4(102,15,113,210); x86_byte(15) // psrlw xmm2,15
+        x86_4(102,15,239,219) // pxor xmm3,xmm3
+        x86_4(102,15,246,211) // psadbw xmm2,xmm3
+        x86_4(102,15,212,250) // paddq xmm7,xmm2
+    }
+    if band(mask,4) != 0 {
+        x86_4(102,15,239,210) // pxor xmm2,xmm2
+        x86_4(102,15,249,208) // psubw xmm2,xmm0
+        x86_4(102,15,234,208) // pminsw xmm2,xmm0
+        x86_4(102,15,234,234) // pminsw xmm5,xmm2
+    }
+    if band(mask,1) != 0 { x86_stream_square() }
+    else if band(mask,2) != 0 { x86_3(15,40,200) } // movaps xmm1,xmm0
+    0
+}
+
+fn x86_stream_end(mask) {
+    if band(mask,3) != 0 {
+        x86_4(102,15,197,217); x86_byte(7) // pextrw ebx,xmm1,7
+        x86_4(72,15,191,219) // movsx rbx,bx
+    }
+    if band(mask,1) != 0 {
+        x86_4(102,15,112,214); x86_byte(78) // pshufd xmm2,xmm6,0x4e
+        x86_4(102,15,212,242) // paddq xmm6,xmm2
+        x86_4(102,73,15,126); x86_byte(247) // movq r15,xmm6
+    }
+    if band(mask,2) != 0 {
+        x86_4(102,15,112,215); x86_byte(78) // pshufd xmm2,xmm7,0x4e
+        x86_4(102,15,212,250) // paddq xmm7,xmm2
+        x86_4(102,73,15,126); x86_byte(251) // movq r11,xmm7
+    }
+    if band(mask,4) != 0 {
+        x86_4(102,15,112,213); x86_byte(78) // pshufd xmm2,xmm5,0x4e
+        x86_4(102,15,234,234) // pminsw xmm5,xmm2
+        x86_4(102,15,112,213); x86_byte(177) // pshufd xmm2,xmm5,0xb1
+        x86_4(102,15,234,234) // pminsw xmm5,xmm2
+        x86_4(242,15,112,213); x86_byte(177) // pshuflw xmm2,xmm5,0xb1
+        x86_4(102,15,234,234) // pminsw xmm5,xmm2
+        x86_4(102,65,15,126); x86_byte(237) // movd r13d,xmm5
+        x86_4(77,15,191,237) // movsx r13,r13w
+        x86_3(73,247,221) // neg r13
+    }
+    0
+}
+
+fn x86_stream(phase,mask) {
+    if phase == 0 { x86_stream_init(mask) }
+    else if phase == 1 { x86_stream_step(mask) }
+    else { x86_stream_end(mask) }
 }
