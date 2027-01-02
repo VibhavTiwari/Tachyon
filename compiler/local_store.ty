@@ -1,0 +1,43 @@
+// A plain scalar index cannot change while a call-free arithmetic
+// expression reads only literals, locals and optionally the same cell.
+// In particular, neither the workspace base nor its capacity can change.
+// Keep the order of every operation which could trap.
+fn cg_local_store(n) -> Bool {
+    let index = mem(n+2)
+    let rhs = mem(index+5)
+    if rhs == 0 or mem(rhs) != 9 or typ(rhs) != 1 or not cg_simple(index) or typ(index) != 1 { false }
+    else {
+        let op = mem(rhs+1)
+        let left = mem(rhs+2)
+        let right = mem(rhs+3)
+        if (op != 43 and op != 45 and op != 42) or typ(left) != 1 or typ(right) != 1 or
+            not cg_simple(right) { false }
+        else {
+            let action = cg_intrinsic(native_target(mem(n+1)))
+            if action != 7 and action != 9 { false }
+            else if cg_simple(left) {
+                // A bad RHS must still trap before a bad store address.
+                cg_direct(left,9)
+                cg_direct(right,0)
+                cg_binary(op,right)
+                cg_move(1,0)
+                cg_direct(index,0)
+                cg_inline(action)
+                true
+            } else if cg_byte_action(left,action-1) and same_int(index,mem(left+2)) {
+                cg_direct(index,0)
+                cg_inline(action-1)
+                cg_move(9,0)
+                cg_direct(right,0)
+                cg_binary(op,right)
+                cg_move(1,0)
+                cg_direct(index,0)
+                // The identical read just checked this exact width and
+                // unsigned address. setbyte returns the untruncated Int.
+                emit(if action == 7 { 4162878273 } else { 941648705 })
+                r_mov(0,1)
+                true
+            } else { false }
+        }
+    }
+}

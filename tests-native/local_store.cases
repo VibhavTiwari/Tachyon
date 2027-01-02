@@ -1,0 +1,41 @@
+// case store-read-exact-word pass 42\n42\n
+fn change(i,delta) { poke(i,mem(i)+delta) }
+fn main() {
+    workspace(2)
+    poke(1,50)
+    print(change(1,-8))
+    mem(1)
+}
+
+// case store-read-exact-byte pass 260\n4\n
+fn update(i,delta) { setbyte(i,octet(i)+delta) }
+fn main() {
+    workspace(1)
+    setbyte(7,255)
+    print(update(7,5))
+    octet(7)
+}
+
+// case store-mixed-width bounds
+fn update(i) { poke(i,octet(i)+1) }
+fn main() { workspace(1); update(7) }
+
+// case store-different-address bounds
+fn update(i,j) { poke(i,mem(j)+1) }
+fn main() { workspace(1); update(-1,0) }
+
+// case store-invalid-load-first bounds
+fn update(i,x) { poke(i,mem(i)+x) }
+fn main() { workspace(1); update(-1,9223372036854775807) }
+
+// case store-invalid-destination-last overflow
+fn update(i,x) { poke(i,x+1) }
+fn main() { workspace(1); update(1,9223372036854775807) }
+
+// case store-checked-multiply overflow
+fn update(i,x) { poke(i,mem(i)*x) }
+fn main() { workspace(1); poke(0,9223372036854775807); update(0,2) }
+
+// case store-byte-guard bounds
+fn update(i) { setbyte(i,octet(i)-1) }
+fn main() { workspace(1); update(8) }
