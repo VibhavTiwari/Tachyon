@@ -2563,7 +2563,7 @@ fn runtime() {
     r_resolve()
 }
 
-// Only xs = xs.push(scalar) reaches this routine. A rebound slot,
+// A replacing or final-use scalar append reaches this routine. A rebound slot,
 // independent alias, view or non-inline representation must copy.
 // The allocator clears header word -16. It holds capacity only on a
 // plain, inline list with no owned children. Length remains public.
@@ -2592,8 +2592,9 @@ fn runtime_grow_push() {
     r_str(1,9,0)
     r_add_imm(6,6,1)
     r_str(6,0,0)
-    // The caller still owns the old binding until assignment commits.
-    r_b("rt_retain")
+    // Return the borrowed buffer. The caller transfers it on identity
+    // or retains it before releasing a staged receiver.
+    r_ret()
     r_label(".grow.more")
     r_mov_imm(9,576460752303422000)
     r_cmp(6,9)

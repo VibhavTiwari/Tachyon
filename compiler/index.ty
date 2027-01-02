@@ -105,7 +105,7 @@ fn index_storage() {
     r_mov(30,13)
     r_ret()
 
-    // Self assignment only. x4 must still be the original owner and x3
+    // Replacing or final-use edit. x4 must still be the original owner and x3
     // includes the optional temporary held during argument evaluation.
     // A managed payload or another owner always uses the copying path.
     r_label("rt_index_edit")
