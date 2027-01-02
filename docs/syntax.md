@@ -2,7 +2,7 @@
 
 The [L2 review](l2.md) separates the features tested in both compiler modes from work that still needs implementation or hardware tests.
 
-See [type inference](#type-inference), [parallel work and data](#parallel-work-and-data) and [experimental contracts and services](#experimental-contracts-and-services) for the new examples.
+See [checked functions and values](#checked-functions-and-values), [type inference](#type-inference), [parallel work and data](#parallel-work-and-data) and [experimental contracts and services](#experimental-contracts-and-services) for the new examples.
 
 See the [core language rules](language.md), [constants and text](#constants-and-text), [sorting and taking items](#sorting-and-taking-items), [generics and borrows](#generics-borrows-and-closures) and [developer commands](development.md).
 
@@ -63,6 +63,8 @@ test "two tickets" {
 ```
 
 The import makes `double` available as `twice`. You can also write `from prices import double` and call `double(21)`. A function stays private unless you put `pub` before `fn`. Give each imported module the same name as its file. Keep `main`, records and enums in the entry file. This version exports functions only. An import cycle is an error.
+
+An installed library uses the same syntax. The [desk example](projects.md#build-a-client-of-a-local-request-library) declares its dependency, runs `./bin/tachyon resolve PROJECT REGISTRY` and uses `from requests import serve`. Resolving selects and verifies the package. Importing brings a public function into scope. You cannot import a whole object, class or arbitrary foreign module.
 
 ### Run a named test
 
@@ -2846,6 +2848,80 @@ fn main() {
 5
 false
 ```
+
+## Checked functions and values
+
+### Ask for three guarantees in one word
+
+```tachyon
+strict fn square(x) { x * x }
+
+fn main() { 5.square() }
+```
+
+This prints `25`. The compiler checks that `square` uses no host services, allocates no heap storage and copies no collection buffers. An ordinary `fn` needs no annotation. Stack space, moving a number and checking arithmetic are still allowed. If the compiler cannot verify a requested guarantee it rejects the function.
+
+For a work limit, write `strict fn square(x) budget(4) { x * x }`. The four steps are the block, the multiplication and the two reads of `x`. The longer form `budget(steps, allocations, copies)` sets three upper limits. Both branches and all declared callee costs count. These are compiler operations. Timing depends on the machine. See [function guarantees and limits](guarantees.md).
+
+### Describe input and errors separately
+
+```tachyon
+fn next() -> Int needs(input) fails(String) {
+    let n = read_input[Int]()?
+    Ok(n + 1)
+}
+
+fn main() needs(input, output) {
+    match next() {
+        Ok(n) => print(n)
+        Err(reason) => print(reason)
+    }
+}
+```
+
+Enter `8` to get `9`. Bad input returns an explanation. `needs(input)` allows input in the checked body and its calls. `needs()` allows no external services. Host permissions still apply. `fails(String)` makes the return type `Result[Int, String]`. Arithmetic overflow still stops the program.
+
+### Restrict a number and hand a value over once
+
+```tachyon
+fn issue(month: Int[1 to 12]) { month }
+
+fn main() {
+    let number: Int[1 to 12] = input[Int]()
+    linear ticket = number
+    issue(ticket)
+}
+```
+
+Both 1 and 12 are allowed. A literal such as `issue(13)` fails to compile. A number read at runtime is checked before the binding succeeds. Use integer ranges on ordinary function inputs and on `let` or `var` bindings. Reassignment checks the new value. Arithmetic returns an ordinary integer. This syntax does not define arbitrary predicates or record invariants.
+
+Each structured path must pass `ticket` directly to one owning argument. Dropping it on a return path or passing it twice fails compilation. The [handoff rule](guarantees.md) ends at the call. It cannot guarantee delivery after a crash.
+
+### Calculate an integer while compiling
+
+```tachyon
+const fn area(n) { n * n }
+const CELLS = area(12)
+
+fn main() { CELLS }
+```
+
+The program gets the value `144`. A [constant function](const-functions.md) uses checked integer arithmetic, its parameters and earlier constants or constant functions from this file. There is no runtime call.
+
+### Choose a tool or example
+
+| Goal | Starting point |
+| --- | --- |
+| Reuse a deterministic test after an edit | [Run named tests against previous successful builds](retest.md). Full tests remain the default. |
+| Test clocks, files and recovery | [Swap providers and simulate a crash at each change](simulation.md). |
+| Find a failing input | [Sample integers, reduce a failure and replay it](model-checking.md#sample-a-property). |
+| Check a state machine | [Explore the reachable graph](model-checking.md). A proof covers the supplied finite model. A sample covers only tried inputs. |
+| Take the first successful result | [Race workers and wait for cleanup](tasks.md#first-successful-result) with `race_ok`. |
+| Generate code | [Turn a flat record into a checked JSON encoder and argument reader](derive.md). |
+| Update earlier syntax | [Upgrade simple range loops into a new file](compatibility.md#upgrade-early-range-syntax). |
+| Build for a browser | [Compile scalar functions to WebAssembly or render HTML](web.md). |
+| Build a terminal app | [Render controls and handle typed events](native-ui.md). |
+| Query records | [Apply access rules to invoices](queries.md) or [serve a public in-memory index over local TCP](catalog.md). |
 
 ## Type inference
 
