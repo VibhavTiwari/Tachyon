@@ -120,6 +120,7 @@ docs/projects.md
 docs/proofs.md
 docs/proposals.md
 docs/queries.md
+docs/quorum.md
 docs/releasing.md
 docs/retest.md
 docs/runtime-comparison.md
