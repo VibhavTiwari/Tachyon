@@ -1,0 +1,88 @@
+module models
+
+// Validate even the unreachable portion before classifying the model.
+// Limit the storage used by the queue, predecessor table and witnesses.
+fn valid(g: Graph) -> Bool {
+    let n = g.edges.len()
+    if n < 1 or n > 65536 or g.start < 0 or g.start >= n or g.safe.len() != n or g.terminal.len() != n { return false }
+    var remaining = 1048576
+    for i in 0 until n {
+        let row = g.edges.at(i)
+        if row.len() > remaining or (g.terminal.at(i) and row.len() != 0) { return false }
+        remaining = remaining - row.len()
+        for dest in row { if dest < 0 or dest >= n { return false } }
+    }
+    true
+}
+
+fn fault(g: Graph, id: Int) -> String {
+    if not g.safe.at(id) { return "unsafe state" }
+    if g.edges.at(id).len() == 0 and not g.terminal.at(id) { return "deadlock" }
+    ""
+}
+
+fn trace(id: Int, read parent: List[Int]) -> List[Int] {
+    var path: List[Int] = []
+    var node = id
+    while node != -1 {
+        path = path.push(node)
+        node = parent.at(node)
+    }
+    var forward: List[Int] = []
+    for i in 0 until path.len() { forward = forward.push(path.at(path.len()-1-i)) }
+    forward
+}
+
+// A proof covers exactly the reachable states of this explicit graph.
+// A nonterminating cycle is permitted when every state has a successor.
+pub fn explore(g: Graph, limit: Int) -> Report {
+    if limit < 1 or not valid(g) {
+        return Report(verdict: Unknown,checked: 0,reason: "invalid model or budget",witness: [])
+    }
+    let n = g.edges.len()
+    var parent = fill(-2,[n]).flatten()
+    var queue = fill(0,[n]).flatten()
+    parent = parent.update(g.start,-1)
+    queue = queue.update(0,g.start)
+    var next = 0
+    var count = 1
+    while next < count {
+        if next >= limit {
+            return Report(verdict: Bounded,checked: next,reason: "state budget reached",witness: [])
+        }
+        let current = queue.at(next)
+        next = next + 1
+        let problem = fault(g,current)
+        if problem != "" {
+            return Report(verdict: Violated,checked: next,reason: problem,witness: trace(current,parent))
+        }
+        for dest in g.edges.at(current) {
+            if parent.at(dest) == -2 {
+                parent = parent.update(dest,current)
+                queue = queue.update(count,dest)
+                count = count + 1
+            }
+        }
+    }
+    Report(verdict: Proved,checked: next,reason: "reachable states safe and free of deadlock",witness: [])
+}
+
+// Check the initial state, every edge and the first violation. A replay
+// authenticates neither the input model nor the reporter's search effort.
+pub fn replay(g: Graph, report: Report) -> Bool {
+    match report.verdict { Violated => 0, _ => { return false } }
+    if not valid(g) { return false }
+    let path = report.witness
+    if path.len() < 1 or path.len() > g.edges.len() or path.first() != g.start { return false }
+    var seen = fill(0,[g.edges.len()]).flatten()
+    for i in 0 until path.len() {
+        let id = path.at(i)
+        if id < 0 or id >= g.edges.len() or seen.at(id) != 0 { return false }
+        seen = seen.update(id,1)
+        if i > 0 and not g.edges.at(path.at(i-1)).contains(id) { return false }
+        let reason = fault(g,id)
+        if i+1 == path.len() { return reason != "" and reason == report.reason }
+        if reason != "" { return false }
+    }
+    false
+}
