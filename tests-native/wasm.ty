@@ -28,6 +28,10 @@ fn check() -> Result[Int,String] {
     let bad = ["fn main() { input[Int]() }","fn main() { 1.0 }","fn main() { \"abc\" }",
         "fn unused(x: Int) { print(x); x } fn main() { 1 }","fn main() { true + 1 }",
         "fn main() { break; 0 }","fn main() { continue; 0 }",
+        "fn keep[T](x:T) -> T { x } fn main() { keep([3]).sum() }",
+        "fn keep[T](x:T) -> T { x } fn main() { keep[Int](true) }",
+        "fn run(x:Int) { x } fn run(x:Bool) { print(x); 0 } fn main() { run(5) }",
+        "fn main() { let text = \"input\"; let read_text = fn() { text }; read_text() }",
         "fn month(x: Int[1 to 12]) { x } fn main() { month(13) }"]
     for code in bad {
         write_scratch(src,code)?
@@ -64,6 +68,24 @@ fn check() -> Result[Int,String] {
     }
     if not contains_bytes(length,[32,0,32,1,134,66,7,131,32,1,32,0,136,66,3,132,133]) {
         return Err("Missing shifts or bit operations.")
+    }
+    let helpers = ["fn keep[T](x:T) -> T { x }",
+        "fn twice(n: Int) -> Int { n*2 }",
+        "fn twice(n: Bool) -> Int { if n { 9 } else { 2 } }",
+        "fn same(x) { x }",
+        "fn call(x: Int, y: Bool) -> Int {",
+        "    let plus = fn(delta: Int) { x+delta }",
+        "    let test = fn() { y }",
+        "    plus(twice(keep(same(test())))) + twice(keep(same(x)))",
+        "}",
+        "fn main() { call(4,true) }"]
+    write_scratch(src,helpers.join("\n"))?
+    if run_process(app) != 0 { return Err("Refused scalar generic helpers, overloads or closure captures.") }
+    let bytes = read_block(open_file(dest)?,0,1024)
+    // Only call and main have public, single-signature names. All eight
+    // additional functions still count towards the WebAssembly indices.
+    if not contains_bytes(bytes,[7,143,128,128,128,0,2,4,99,97,108,108,0,8,4,109,97,105,110,0,9]) {
+        return Err("Generic or overloaded helpers changed the public exports.")
     }
     let month = "strict fn month(x: Int[1 to 12]) { x }\n"
     let assign = "fn change(x: Int) { var n: Int[-3 to 3] = 0; n = x; n }\n"

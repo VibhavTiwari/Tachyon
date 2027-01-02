@@ -10,7 +10,7 @@ From the checkout root, build the example with the local compiler.
 
 The output is a binary module. A WebAssembly host can instantiate it with no imports. Call `main()` to get 55 or `count(10000)` to get 50005000. Loading the module alone runs nothing. There is no JavaScript runtime, external linker or linear memory in this module.
 
-Each function in the file becomes a public export with the same name. Include a zero-argument `main`. Arguments and results use signed 64-bit integers. Pass `0` for false and `1` for true. Other values for a Boolean parameter trap. Use the host's 64-bit integer representation.
+A named, non-generic function with a single signature becomes an export with that name. Include a zero-argument `main`. Arguments and results use signed 64-bit integers. Pass `0` for false and `1` for true. Other values for a Boolean parameter trap. Use the host's 64-bit integer representation.
 
 The compiler type-checks the source, then emits WebAssembly from the checked expressions. The first target supports `Int`, `Bool`, direct calls, local variables, checked arithmetic, comparisons, short-circuit logic, early returns, `if`, `while`, `for` ranges, `break`, `continue`, `band`, `bor`, `bxor`, `shl` and `shr`. Shifts use the low six bits of the count. Right shifts fill with zero bits. Overflow, division by zero and a zero range step trap. The host controls stack and execution limits. Apply a time budget to untrusted workloads.
 
@@ -23,7 +23,22 @@ fn main() { month(12) }
 
 The exported `month` accepts both 1 and 12. A host call with 13 traps at entry. A known out-of-range literal in the source fails to compile. Local declarations and assignments check computed values before storing them.
 
-Use a single file with unique function names. Leave out generics, closures, collections, strings and I/O. The tool rejects unsupported operations even in unused functions. Keep source and output under 64 MiB each. The `--production` flag builds the tool itself. This experimental target has one checked emission path.
+Keep the source in a single file. Leave out collections, strings and I/O. The tool checks unused ordinary functions and every concrete specialisation. Keep source and output under 64 MiB each. The `--production` flag builds the tool itself. This experimental target has one checked emission path.
+
+### Specialise private helpers
+
+```tachyon
+fn keep[T](x: T) -> T { x }
+fn amount(x: Int) -> Int { x * 2 }
+fn amount(x: Bool) -> Int { if x { 9 } else { 2 } }
+fn score(n: Int, bonus: Bool) {
+    let plus = fn(delta: Int) { n + delta }
+    plus(amount(keep(bonus))) + amount(keep(n))
+}
+fn main() { score(4, true) }
+```
+
+The module exports `score` and `main`. Calling `main()` returns 21. Each concrete use of `keep` gets its own checked signature. Overloads, functions with multiple inferred signatures and local closures remain private. The compiler passes captured scalars as hidden arguments. To make one particular signature public, call it from a named wrapper with explicit parameter types.
 
 ## Render a browser page
 
