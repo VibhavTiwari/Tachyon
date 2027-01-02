@@ -71,6 +71,7 @@ compiler/registers.ty
 compiler/residue.ty
 compiler/runtime.ty
 compiler/rv.ty
+compiler/select.ty
 compiler/sha.ty
 compiler/sorting.ty
 compiler/strings.ty
@@ -405,6 +406,7 @@ tests-native/limits.ty
 tests-native/linear.cases
 tests-native/loans.ty
 tests-native/loop_registers.cases
+tests-native/loop_selection.cases
 tests-native/meaning.cases
 tests-native/metrics.ty
 tests-native/migrate.ty

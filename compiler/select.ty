@@ -1,0 +1,88 @@
+// CSEL x0,x9,x0. Keep x9 if the condition holds. Both inputs must
+// already be available without evaluating a skipped source expression.
+fn cg_pick(condition) { emit(2592080160+condition*4096) }
+
+fn same_int(a,b) -> Bool {
+    (mem(a) == 1 or mem(a) == 2) and mem(a) == mem(b) and mem(a+1) == mem(b+1) and typ(b) == 1
+}
+
+fn cg_sign_test(n) -> Bool {
+    let a = mem(n+2)
+    let b = mem(n+3)
+    mem(n) == 9 and mem(n+1) == 60 and mem(a) == 2 and typ(a) == 1 and mem(b) == 1 and mem(b+1) == 0
+}
+
+// Opposite signs differ in bit 63. The extracted increment is exactly
+// zero or one, so adding it also preserves a skipped update at Int.max.
+fn cg_sign_count(a,b,step) -> Bool {
+    let rhs = mem(step+2)
+    let counter = mem(rhs+2)
+    let inc = mem(rhs+3)
+    if mem(step+3) != 1 or mem(rhs) != 9 or mem(rhs+1) != 43 or
+        mem(counter) != 2 or mem(counter+1) != mem(step+1) or typ(counter) != 1 or
+        mem(inc) != 1 or mem(inc+1) != 1 or not cg_sign_test(a) or not cg_sign_test(b) { false }
+    else {
+        cg_direct(mem(a+2),9)
+        cg_direct(mem(b+2),0)
+        emit(3388997632+9*32) // eor x0,x9,x0
+        emit(3544251392+63*65536) // lsr x0,x0,#63
+        cg_direct(counter,9)
+        r_adds(0,9,0)
+        cg_test(6,rt("err_overflow"))
+        cg_save(0,mem(step+1))
+        cg_immediate(0,0)
+        true
+    }
+}
+
+fn cg_adjust(a,b,yes,no) -> Bool {
+    let left = mem(no+2)
+    let delta = mem(no+3)
+    if mem(b) == 1 and mem(b+1) >= 0 and same_int(a,yes) and mem(no) == 9 and
+        mem(no+1) == 45 and same_int(a,left) and mem(delta) == 1 and mem(delta+1) >= 0 {
+        // if x < k { x } else { x-d }. Subtraction is selected only
+        // when x >= k >= 0, so subtracting d >= 0 always fits in Int.
+        // The unused hardware result can wrap without raising a trap.
+        cg_direct(a,9)
+        cg_direct(delta,10)
+        r_sub(0,9,10)
+        cg_direct(b,10)
+        cg_compare(9,10)
+        cg_pick(11)
+        true
+    } else if mem(b) == 1 and mem(b+1) == 0 and same_int(a,no) and mem(yes) == 9 and
+        mem(yes+1) == 45 and same_int(b,mem(yes+2)) and same_int(a,mem(yes+3)) {
+        // abs(x) = (x XOR sign_mask) - sign_mask. For Int.min
+        // the last subtraction overflows just as the source does.
+        cg_direct(a,9)
+        r_asr(10,9,63)
+        emit(3388997632+10*65536+9*32+9)
+        r_subs(0,9,10)
+        cg_test(6,rt("err_overflow"))
+        true
+    } else { false }
+}
+
+fn cg_choice(n) -> Bool {
+    let test = mem(n+1)
+    let op = mem(test+1)
+    let a = mem(test+2)
+    let b = mem(test+3)
+    let yes = guard_value(mem(n+2))
+    let no = guard_value(mem(n+3))
+    if mem(test) != 9 { false }
+    else if op == 257 and typ(n) == 0 and mem(n+3) == 0 and mem(yes) == 3 { cg_sign_count(a,b,yes) }
+    else if (op != 60 and op != 62 and op != 258 and op != 259) or mem(a) != 2 or
+        typ(a) != 1 or typ(b) != 1 or (mem(b) != 1 and mem(b) != 2) { false }
+    else if typ(n) == 0 and mem(n+3) == 0 and mem(yes) == 3 and mem(yes+3) == 1 and
+        mem(b) == 2 and mem(yes+1) == mem(b+1) and same_int(a,mem(yes+2)) {
+        // if a > b { b = a } is a max, and likewise for min.
+        cg_direct(a,9)
+        cg_direct(b,0)
+        cg_compare(9,0)
+        cg_pick(cg_condition(op))
+        cg_save(0,mem(b+1))
+        cg_immediate(0,0)
+        true
+    } else { typ(n) == 1 and op == 60 and cg_adjust(a,b,yes,no) }
+}

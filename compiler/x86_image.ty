@@ -227,6 +227,9 @@ fn x86_instruction(i,w) {
         x86_pair(w,d,n)
     } else if w == 3596551104 {
         x86_3(255,101,112) // jmp qword [rbp+112]
+    } else if band(w,4294905855) == 2592080160 {
+        // CSEL x0,x9,x0,cond -> CMOVcc r12,rbx
+        x86_4(76,15,64+x86_condition(band(shr(w,12),15)),227)
     } else if band(w,4294905824) == 2594113504 {
         let inverse = band(shr(w,12),15)
         x86_3(15,144+x86_condition(bxor(inverse,1)),192)

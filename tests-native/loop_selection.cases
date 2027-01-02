@@ -1,0 +1,82 @@
+// case loop-extrema pass 2\n-4\n2\n-4\n13\n
+fn main() {
+    var high = -10
+    var low = 10
+    var sum = 0
+    var a = -3
+    var b = 3
+    for x in -4 to 2 {
+        if x > high { high = x }
+        if x < low { low = x }
+        a = if x > a { x } else { a }
+        b = if b <= x { b } else { x }
+        let m = if x < 0 { 0-x } else { x }
+        sum = sum+m
+    }
+    print(high)
+    print(low)
+    print(a)
+    print(b)
+    sum
+}
+
+// case loop-abs-overflow overflow
+fn abs(x) {
+    var z = 0
+    for i in 0 until 1 { z = if x < 0 { 0-x } else { x } }
+    z
+}
+fn main() { abs(-9223372036854775808) }
+
+// case loop-adjust pass -9223372036854775808\n32767\n-32768\n-1\n
+fn adjust(x) {
+    var z = 0
+    for i in 0 until 1 { z = if x < 32768 { x } else { x-65536 } }
+    z
+}
+fn main() {
+    print(adjust(-9223372036854775808))
+    print(adjust(32767))
+    print(adjust(32768))
+    adjust(65535)
+}
+
+// case loop-adjust-unsafe overflow
+fn adjust(x) {
+    var z = 0
+    for i in 0 until 1 { z = if x < -4 { x } else { x-9223372036854775807 } }
+    z
+}
+fn main() { adjust(-3) }
+
+// case loop-conditional-count pass 9223372036854775807\n
+fn count(x,y) {
+    var current = x
+    var z = 9223372036854775806
+    for i in 0 until 2 {
+        if (current < 0) != (y < 0) { z = z+1 }
+        current = y
+    }
+    z
+}
+fn main() { count(1,-1) }
+
+// case loop-conditional-overflow overflow
+fn count(x,y) {
+    var z = 9223372036854775807
+    for i in 0 until 1 {
+        if (x < 0) != (y < 0) { z = z+1 }
+    }
+    z
+}
+fn main() { count(1,-1) }
+
+// case loop-choice-effect pass 2\n
+fn trace(x) { poke(0,mem(0)+1); x }
+fn main() {
+    workspace(1)
+    for i in 0 until 2 {
+        if i < 1 { trace(i) } else { trace(i-1) }
+    }
+    mem(0)
+}

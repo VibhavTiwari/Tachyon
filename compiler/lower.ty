@@ -747,6 +747,11 @@ fn cg_block(n, free, tail) {
 }
 
 fn cg_if(n, free, tail) {
+    if mem(104) != 0 and mem(11) == 112 and cg_wide_ops() and mem(157) <= 15 and cg_choice(n) { 0 }
+    else { cg_if_branches(n,free,tail) }
+}
+
+fn cg_if_branches(n,free,tail) {
     let test = mem(n + 1)
     let op = mem(test + 1)
     var condition = 0
