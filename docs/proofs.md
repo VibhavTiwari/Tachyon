@@ -158,6 +158,8 @@ This proof assumes well-formed compiler sources with unique declarations, correc
 
 The [search procedure](../experimental/proofs/kernel/src/search.ty) tries assumptions, implication, conjunction, disjunction, arithmetic simplification and induction. It prints ordinary proof steps only after the original parser and kernel accept them. Save those lines in a new file to use them with `tachyon theorem`. Failure means the tactic found no proof within its budget. A valid statement can still fail.
 
+If `a = b` and `c = d`, the prover can now derive `(a + c) * succ(a) = (b + d) * succ(b)`. It proves each changed argument equal, chooses a fresh substitution variable and constructs ordinary rewrite steps. The independent kernel still checks every step. This is called congruence. The search limits still apply, so a failure to find a proof leaves the question open.
+
 Search can also follow equality chains in both directions and lift them through up to 12 matching successors. Try `search 'x = y and z = y -> succ(x) = succ(z)'`. The search visits at most 96 distinct terms in a chain.
 
 ```text
