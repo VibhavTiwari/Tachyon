@@ -60,6 +60,7 @@ fn valid(path: String) -> Bool {
 }
 
 fn single(text: String) -> Bool {
+    if textlen(text) > 65536 { return false }
     for i in 0 until textlen(text) {
         let b = textbyte(text,i)
         if b == 10 or b == 13 { return false }
@@ -67,13 +68,26 @@ fn single(text: String) -> Bool {
     true
 }
 
+pub fn valid_entry(key: String, text: String) -> Bool {
+    valid(key) and single(text)
+}
+
 pub fn load_line(s: Services, path: String) -> Result[String,String] {
     if not valid(path) { return Err("path") }
     match s.storage {
         Virtual(image) => {
-            match image.files.get(path) { Some(text) => Ok(text), None => Err("open") }
+            match image.files.get(path) {
+                Some(text) => {
+                    if not single(text) { return Err("Expected one line.") }
+                    Ok(text)
+                }
+                None => Err("open")
+            }
         }
         Host => {
+            let bytes = lane_size(path)
+            if bytes < 0 { return Err("open") }
+            if bytes > 65538 { return Err("Expected one line.") }
             let file = open_file(path)?
             let line = read_line(file)?
             if not single(line) { return Err("Expected one line.") }
@@ -91,6 +105,9 @@ pub fn replace_line(s: Services, path: String, text: String) -> Result[Services,
     match s.storage {
         Host => { write_file(path,concat(text,"\n"))?; Ok(s) }
         Virtual(image) => {
+            if image.files.len() > 512 or (image.files.len() == 512 and not image.files.contains(path)) {
+                return Err("The virtual disk holds up to 512 files.")
+            }
             let files = image.files.put(path,text)
             Ok(Services(..s, storage: Virtual(Image(..image, files: files))))
         }

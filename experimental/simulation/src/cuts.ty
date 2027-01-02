@@ -1,5 +1,6 @@
 module cuts
 from providers import replace_line
+from providers import valid_entry
 from recovery import recover
 
 // Each operation is indivisible in this model. Cut numbers start at
@@ -17,8 +18,10 @@ fn change(env: Services, op: Edit) -> Result[Services,String] {
                 }
                 Publish(pair) => {
                     if pair.source == pair.dest or not files.contains(pair.source) { return Err("Invalid rename.") }
-                    let next = replace_line(env,pair.dest,files.at(pair.source))?
-                    change(next,Remove(pair.source))
+                    let value = files.at(pair.source)
+                    if not valid_entry(pair.dest,value) { return Err("Invalid rename target.") }
+                    let moved = files.delete(pair.source).put(pair.dest,value)
+                    Ok(Services(..env,storage: Virtual(Image(..image,files:moved))))
                 }
             }
         }
@@ -31,6 +34,9 @@ fn validate(env: Services, ops: List[Edit]) -> Result[Bool,String] {
         Host => Err("Crash sweeps reject live storage.")
         Virtual(image) => {
             if image.files.len() > 512 { return Err("The starting image exceeds 512 files.") }
+            for key in image.files {
+                if not valid_entry(key,image.files.at(key)) { return Err("Invalid virtual file.") }
+            }
             Ok(true)
         }
     }
@@ -59,12 +65,18 @@ pub fn cut_sweep(env: Services, ops: List[Edit], old: String, next: String) -> R
     if restarted(env)? != old { return Err("Initial recovery returned the wrong value.") }
     var disk = env
     var bad = 0
+    var published = false
     var checks = 0
     for op in ops {
         for side in 0 until 2 {
             if side == 1 { disk = change(disk,op)? }
             let valid = match restarted(disk) {
-                Ok(s) => s == old or s == next
+                Ok(s) => {
+                    // Once recovery can observe publication, a later cut
+                    // must never silently roll that generation back.
+                    if s == next { published = true }
+                    s == next or (not published and s == old)
+                }
                 Err(_) => false
             }
             checks = checks + 1
