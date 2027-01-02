@@ -246,6 +246,18 @@ fn x86_instruction(i,w) {
         x86_matrix(w)
     } else if w >= 1802 and w <= 1807 {
         x86_panel(w)
+    } else if w == 1808 {
+        // Eight payload words. Both addresses may be unaligned.
+        x86_get(0,4)
+        x86_get(1,5)
+        for v in 0 until 4 {
+            x86_2(15,16) // movups xmmN,[rax+16*N]
+            x86_offset(v,0,v*16)
+        }
+        for v in 0 until 4 {
+            x86_2(15,17) // movups [rcx+16*N],xmmN
+            x86_offset(v,1,v*16)
+        }
     } else if w != 3573751839 {
         x86_math(w,d,n,m)
     }

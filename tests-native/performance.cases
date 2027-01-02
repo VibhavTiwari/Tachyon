@@ -73,3 +73,24 @@ fn main() { workspace(1); octet(8) }
 
 // case performance-workspace-word bounds
 fn main() { workspace(1); mem(-1) }
+
+// case performance-copy-word-tails pass 21\n28\n36\n120\n136\n153\n561\n
+fn main() {
+    var xs: List[Int] = []
+    for i in 0 until 34 { xs = xs.push(i) }
+    for n in [6,7,8,15,16,17,33] {
+        let source = xs[1 until n+1]
+        print(list(source).push(0).sum())
+    }
+}
+
+// case performance-shared-grow-boundaries pass 28\n36\n136\n153\n561\n
+fn main() {
+    var xs: List[Int] = []
+    for i in 1 to 33 { xs = xs.push(i) }
+    for n in [7,8,16,17,33] {
+        let source = xs[0 until n]
+        let copy = list(source).push(0)
+        print(copy.sum())
+    }
+}
