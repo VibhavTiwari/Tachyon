@@ -247,7 +247,7 @@ fn v_visit(n, ctx) -> Int {
         }
     } else if op == 12 or op == 13 {
         v_list(b, ctx)
-        if op == 12 and not v_inline_scalar(n,a,b) and not guard_inline(n,a,ctx) { v_mark(a, mem(ctx)) }
+        if op == 12 and not v_inline_scalar(n,a,b) and not guard_inline(n,a,ctx) and not inline_choice(n,a,b,ctx) { v_mark(a, mem(ctx)) }
     } else if op == 15 {
         v_list(a, ctx)
     } else if op == 16 or op == 23 or op == 24 {
@@ -278,7 +278,7 @@ fn optimize() {
         let f = mem(entry)
         poke(pending, mem(entry + 1))
         let room = if mem(f+2) < 2016 { 32 } else { 0 }
-        let ctx = alloc(4 + mem(f + 2) + room)+3
+        let ctx = alloc(5 + mem(f + 2) + room)+4
         poke(ctx-2,f)
         poke(ctx-3,mem(f+2)+room)
         poke(ctx, pending)

@@ -129,3 +129,5 @@ For a scalar function that outgrows the five-register leaf path, [the frame allo
 ### Inline small guarded helpers
 
 Vulcan can turn one early return followed by scalar work into a conditional expression inside the caller. It evaluates every argument once, from left to right, before testing the guard. Each inlined argument has its own slot. The pass allows at most four parameters, 32 helper nodes and 32 new slots per caller. It rejects managed arguments, additional returns, user calls in the helper and unsupported effects. The expanded expression participates in incremental compilation.
+
+For a conditional helper with one plain integer parameter, a caller can pass a local slot directly. The test runs once and only the chosen arm executes. The caller can expand up to 128 such choices. Branch bodies are limited to small checked scalar expressions.

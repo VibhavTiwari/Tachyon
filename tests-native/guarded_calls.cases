@@ -42,3 +42,23 @@ fn main() { checked(0,8) }
 // case inline-scalar-nested pass 53\n
 fn plus_or(x,y) { if x > y { return x }; x+y }
 fn main() { plus_or(plus_or(13,40),plus_or(42,3)) }
+
+// case inline-choice-lazy pass 77\n
+fn value(x) { if x == 0 { 77 } else { 3/x } }
+fn run(n) { value(n) }
+fn main() { run(0) }
+
+// case inline-choice-argument pass 24\n
+fn charge(x) { if x < 12 { 5 } else { (x-10)*3 } }
+fn run(a,b) { charge(a)+charge(b) }
+fn main() { run(12,16) }
+
+// case inline-choice-trap overflow
+fn scale(x) { if x > 0 { x*9 } else { 0 } }
+fn run(n) { scale(n) }
+fn main() { run(9223372036854775807) }
+
+// case inline-choice-bit pass true\n
+fn flag(x) { if x < 0 { false } else { x >= 4 } }
+fn run(n) { flag(n) }
+fn main() { run(5) }
