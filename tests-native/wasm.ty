@@ -1,0 +1,52 @@
+// Keep ordinary tests independent of a browser or third-party Wasm engine.
+fn check() -> Result[Int,String] {
+    let dir = arg(0)?
+    if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Use a fresh absolute directory.") }
+    let tool = f"{dir}/builder"
+    if run_process(["./bin/tachyon","tools/wasm.ty","--production","-o",tool]) != 0 {
+        return Err("Cannot build the WebAssembly tool.")
+    }
+    let src = f"{dir}/scalar.ty"
+    let dest = f"{dir}/out.wasm"
+    let app = [tool,src,dest]
+    write_file(src,"fn main() { 42 }\n")?
+    if run_process(app) != 0 { return Err("Constant function rejected.") }
+    let bad = ["fn main() { input[Int]() }","fn main() { 1.0 }","fn main() { \"abc\" }",
+        "fn unused(x: Int) { print(x); x } fn main() { 1 }","fn main() { true + 1 }",
+        "fn main() { while true { break }; 0 }"]
+    for code in bad {
+        write_scratch(src,code)?
+        if run_files(app,"-","-","-") != 1 { return Err(f"Accepted {code}.") }
+    }
+    // Exact module exporting main() -> i64. Invalid inputs must also
+    // preserve this previous successful build.
+    let expected = [0,97,115,109,1,0,0,0,1,133,128,128,128,0,1,96,
+        0,1,126,3,130,128,128,128,0,1,0,7,136,128,128,128,
+        0,1,4,109,97,105,110,0,0,10,140,128,128,128,0,1,
+        134,128,128,128,0,1,3,126,66,42,11]
+    let file = open_file(dest)?
+    if read_block(file,0,1024) != expected.len() { return Err("Wrong module length.") }
+    for i in 0 until expected.len() {
+        if expected.at(i) != octet(i) { return Err(f"Unexpected byte at {i}.") }
+    }
+    let sample = "examples/web/count.ty"
+    let second = f"{dir}/second.wasm"
+    if run_process([tool,sample,dest]) != 0 or run_process([tool,sample,second]) != 0 or
+       run_process(["/usr/bin/cmp",dest,second]) != 0 { return Err("Range sample build failed.") }
+    let body = "fn calc(x: Int, y: Int, z: Bool) { if z and x > 0 { return (x*y-x)/y }; -x%y }\n"
+    write_scratch(src,concat(body,"fn main() { var n = 0; while n < 4 { n = n+1 }; calc(n,2,true) }"))?
+    if run_process(app) != 0 { return Err("Checked arithmetic rejected.") }
+    if run_files([tool,src,src],"-","-","-") != 1 { return Err("Accepted a .ty destination.") }
+    write_scratch(second,"fn main() { 1 }")?
+    if run_files([tool,second,second],"-","-","-") != 1 { return Err("Overwrote source.") }
+    print("WebAssembly bytes, scalar functions, rejection and repeatability passed.")
+    Ok(0)
+}
+
+fn main() {
+    workspace(128)
+    match check() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

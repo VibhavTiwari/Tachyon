@@ -1,0 +1,58 @@
+// Run from the checkout root. The private compiler reads a target byte
+// followed by source, and writes a complete binary only on success.
+fn read_into(path: String, start: Int) -> Result[Int,String] {
+    if path_kind(path) != 1 { return Err(f"Expected a regular file at {path}.") }
+    let file = open_file(path)?
+    var at = start
+    while at < workspace_size() {
+        let n = read_block(file,at,workspace_size()-at)
+        if n < 0 { return Err(f"Could not read {path}.") }
+        if n == 0 { return Ok(at) }
+        at = at+n
+    }
+    Err("Limit the source and the module to 64 MiB each.")
+}
+
+fn build(dir: String, src: String, dest: String) -> Result[Int,String] {
+    let packet = f"{dir}/source"
+    let app = f"{dir}/module"
+    let size = read_into(src,1)?
+    if size < 2 or size > 67108865 or octet(1) == 0 { return Err("Use one plain Tachyon source file.") }
+    setbyte(0,119)
+    write_scratch_block(packet,0,size)?
+    if run_files(["./build/tachyon"],packet,app,"") != 0 {
+        return Err("WebAssembly compilation failed. The output was left alone.")
+    }
+    let n = read_into(app,0)?
+    if n <= 8 or n > 67108864 or mem(0) != 6131245312 { return Err("Expected a WebAssembly 1 module.") }
+    if same_file(src,dest) { return Err("Choose an output that is separate from the source.") }
+    write_block(dest,0,n)
+}
+
+fn run() -> Result[Int,String] {
+    let src = arg(0)?
+    let dest = arg(1)?
+    match arg(2) {
+        Ok(_) => { return Err("Give one source and one destination.") }
+        Err(reason) => { if reason != "argument" { return Err(reason) } }
+    }
+    let len = textlen(dest)
+    if len < 6 or text_slice(dest,len-5,len) != ".wasm" {
+        return Err("Use a .wasm output filename.")
+    }
+    if path_kind("./build/tachyon") != 1 { return Err("Run this command from the Tachyon checkout root.") }
+    let pid = process_id()
+    let dir = f"./build/.wasm-{pid}-{monotonic_us()}"
+    if pid <= 0 or not make_directory(dir) { return Err("Could not reserve a private build directory.") }
+    let result = build(dir,src,dest)
+    if run_process(["/bin/rm","-rf",dir]) != 0 { return Err("Could not clean the private build directory.") }
+    result
+}
+
+fn main() {
+    workspace(8388609)
+    match run() {
+        Ok(_) => quit(0)
+        Err(message) => { print(message); quit(1) }
+    }
+}

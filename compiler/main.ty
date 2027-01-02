@@ -23,6 +23,7 @@ fn checked_program(mode) {
     if kind(result) == 28 { fail("This lookup may find nothing. Match Some(value) and None or use get_or.") }
     if result > 14 { fail("Return one number, text or boolean from main. Print the items of a collection in a loop.") }
     if policy_has(4) { policy_report(); quit(0) }
+    if mem(40) == 7 { wasm_module() }
     if mem(11) == 99 { quit(0) }
     let production = mem(11) == 112
     if production { optimize() }

@@ -62,6 +62,7 @@ compiler/translate.ty
 compiler/types.ty
 compiler/vector.ty
 compiler/vulcan.ty
+compiler/wasm.ty
 compiler/workers.ty
 compiler/x86.ty
 compiler/x86_image.ty
@@ -101,6 +102,7 @@ docs/tasks.md
 docs/training.md
 docs/validation.md
 docs/vulcan.md
+docs/web.md
 examples/chains.ty
 examples/collections.ty
 examples/compact.ty
@@ -137,6 +139,7 @@ examples/sum.ty
 examples/tensor.ty
 examples/tickets.ty
 examples/typed_tensors.ty
+examples/web/count.ty
 experimental/accelerators/cpu.ty
 experimental/accelerators/metal.ty
 experimental/accelerators/request.ty
@@ -357,6 +360,7 @@ tests-native/text.cases
 tests-native/traps.tsv
 tests-native/vulcan.cases
 tests-native/vulcan_p4.cases
+tests-native/wasm.ty
 tools/compare-rust.ty
 tools/dev-edges.txt
 tools/dev-lsp.ty
@@ -385,5 +389,6 @@ tools/replay.ty
 tools/suite.ty
 tools/verify-linux.ty
 tools/verify-windows.ty
+tools/wasm.ty
 tools/windows-stream.ty
 tools/workloads.ty
