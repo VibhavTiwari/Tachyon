@@ -1,0 +1,172 @@
+module replicas
+from catalog import send_query
+from catalog import answer
+from catalog import read_reply
+from storage import database
+from storage import mirror
+
+// A parent opens a one-shot loopback connection before forking. Closing
+// each duplicate is essential so a dead worker produces EOF immediately.
+fn pair(budget: Int) -> Bool {
+    let port = lane_listen(26,0)
+    if port < 1 { return false }
+    if lane_connect(27,port) != 0 { lane_close(26); return false }
+    if lane_ready(26,budget) != 1 or lane_accept(26,28) != 0 {
+        lane_close(27)
+        lane_close(26)
+        return false
+    }
+    lane_close(26)
+    true
+}
+
+fn remaining(end: Int) -> Result[Int,String] {
+    let now = monotonic_us()
+    if now < 0 or now >= end { return Err("Replica deadline expired.") }
+    Ok((end-now+999)/1000)
+}
+
+fn serve(dir: String, version: Int, end: Int) -> Result[Int,String] {
+    let view = database(dir,OpenCatalog)?
+    if view.number != version { return Err("Wrong revision.") }
+    answer(view.data,28,remaining(end)?)
+}
+
+fn ask(item: Int, end: Int) -> Result[Quote,String] {
+    send_query(27,item,remaining(end)?)?
+    read_reply(27,item,remaining(end)?)
+}
+
+// No early return between a successful fork and reaping its child.
+fn consult(dir: String, version: Int, item: Int, end: Int, interrupt: Bool) -> Result[Option[Quote],String] {
+    let wait = match remaining(end) { Ok(n) => n, Err(_) => 0 }
+    if wait == 0 or not pair(wait) { return Ok(None) }
+    let pid = worker_fork(29)
+    if pid == 0 {
+        lane_close(27)
+        match serve(dir,version,end) {
+            Ok(_) => quit(0)
+            Err(_) => quit(17)
+        }
+    }
+    lane_close(28)
+    if pid < 0 { lane_close(27); return Ok(None) }
+    if interrupt {
+        // A test stops this reader before sending any request.
+        let code = worker_cancel(29)
+        lane_close(27)
+        if code != -2 { return Err("Could not confirm reader interruption.") }
+        return Ok(None)
+    }
+    let reply = ask(item,end)
+    lane_close(27)
+    var status = worker_poll(29)
+    while status == -3 {
+        let now = monotonic_us()
+        if now < 0 or now >= end { break }
+        if end-now > 1000 { lane_sleep(1) }
+        status = worker_poll(29)
+    }
+    if status == -3 {
+        if worker_cancel(29) == -1 { return Err("Cannot confirm cancellation.") }
+        return Ok(None)
+    }
+    if status == -1 { return Err("Could not collect a replica reader.") }
+    if status != 0 { return Ok(None) }
+    match remaining(end) {
+        Err(_) => Ok(None)
+        Ok(_) => match reply { Ok(value) => Ok(Some(value)), Err(_) => Ok(None) }
+    }
+}
+
+fn equal(a: Quote, b: Quote) -> Bool {
+    match a {
+        Missing => match b { Missing => true, Found(_) => false }
+        Found(n) => match b { Missing => false, Found(m) => n == m }
+    }
+}
+
+fn quorum(dirs: List[String], version: Int, item: Int, ms: Int, interrupt: Bool) -> Result[Quote,String] {
+    if dirs.len() != 3 or version < 0 or version > 4294967295 or item < 1 or item > 4294967295 {
+        return Err("Supply three replicas, one revision and an item.")
+    }
+    if workspace_size() < 32785 or ms < 3 or ms > 30000 { return Err("Reserve 4099 words and allow 3 to 30000 ms.") }
+    let start = monotonic_us()
+    if start < 0 or start > 9223372036854775807-ms*1000 { return Err("No clock.") }
+    let end = start+ms*1000
+    var replies: List[Quote] = []
+    for i in 0 until 3 {
+        let dir = dirs.at(i)
+        if lane_size(f"{dir}/lock") != 0 { continue }
+        for j in 0 until i {
+            let prior = dirs.at(j)
+            if same_file(f"{dir}/lock",f"{prior}/lock") { return Err("Repeated replica.") }
+        }
+        let now = monotonic_us()
+        if now < start or now >= end { return Err("Read deadline expired.") }
+        let stop = now+(end-now)/(3-i)
+        match consult(dir,version,item,stop,interrupt and i == 0)? {
+            None => 0
+            Some(value) => {
+                for previous in replies { if equal(value,previous) { return Ok(value) } }
+                replies = replies.push(value)
+            }
+        }
+    }
+    Err("No two replicas agreed at the requested revision.")
+}
+
+pub fn majority_price(dirs: List[String], version: Int, item: Int, ms: Int) -> Result[Quote,String] {
+    quorum(dirs,version,item,ms,false)
+}
+
+fn failure(r: Result[Quote,String]) -> Bool {
+    match r { Ok(_) => false, Err(_) => true }
+}
+
+fn test_network(a: String, b: String, c: String) -> Result[Bool,String] {
+    let peers = [a,b,c]
+    for dir in peers { database(dir,CreateCatalog)? }
+    let first = SetPrice(Price(item:8,cents:240))
+    let second = SetPrice(Price(item:8,cents:310))
+    let initial = UpdateCatalog(Batch(expected:0,changes:[first]))
+    database(a,initial)?
+    mirror(a,b)?
+    mirror(a,c)?
+    mirror(a,c)?
+    let after_crash = quorum(peers,1,8,5000,true)?
+    if not equal(after_crash,Found(240)) or worker_poll(29) != -1 { return Ok(false) }
+    if not equal(majority_price(peers,1,9,5000)?,Missing) { return Ok(false) }
+    if not failure(majority_price([a,f"{a}/.",b],1,8,5000)) { return Ok(false) }
+    database(a,UpdateCatalog(Batch(expected:1,changes:[second])))?
+    if not failure(majority_price(peers,2,8,5000)) { return Ok(false) }
+    match mirror(b,a) { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    // A conflicting write at the same revision cannot overwrite the source.
+    database(b,UpdateCatalog(Batch(expected:1,changes:[DropItem(8)])))?
+    match mirror(b,a) { Ok(_) => { return Ok(false) }, Err(_) => 0 }
+    if not failure(majority_price(peers,2,8,5000)) { return Ok(false) }
+    mirror(a,c)?
+    let answer = majority_price([b,a,c],2,8,5000)?
+    if not equal(answer,Found(310)) { return Ok(false) }
+    write_file(f"{b}/prices","damaged")?
+    let recovered = majority_price([b,c,a],2,8,5000)?
+    Ok(equal(recovered,answer) and worker_poll(29) == -1)
+}
+
+test "quorum lookup survives a stopped reader, stale and conflicting revisions and disk corruption" {
+    if workspace_size() == 0 { workspace(4099) }
+    let path = f"build/replicas-{process_id()}-{monotonic_us()}"
+    let a = f"{path}-a"
+    let b = f"{path}-b"
+    let c = f"{path}-c"
+    for dir in [a,b,c] { assert make_directory(dir) }
+    let result = test_network(a,b,c)
+    for dir in [a,b,c] {
+        assert run_process(["/bin/rm","-f",f"{dir}/prices",f"{dir}/lock"]) == 0
+        assert run_process(["/bin/rmdir",dir]) == 0
+    }
+    match result {
+        Ok(ok) => { assert ok }
+        Err(reason) => { print(reason); assert false }
+    }
+}

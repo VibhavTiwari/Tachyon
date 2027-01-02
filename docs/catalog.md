@@ -72,3 +72,23 @@ mkdir -m 700 build/prices
 ```
 
 The six calls print `0`, `1`, `1`, `240`, `2` and `missing`. Each update takes the expected revision before the item number. Using revision 0 for the deletion would fail because the insertion already advanced the database to 1. Pass unsigned decimal arguments without leading zeroes.
+
+## Read from three local replicas
+
+Run the following after building `build/catalog` above. Use fresh directories.
+
+```text
+mkdir -m 700 build/a build/b build/c
+./build/catalog init build/a
+./build/catalog init build/b
+./build/catalog init build/c
+./build/catalog put build/a 0 8 250
+./build/catalog mirror build/a build/b
+./build/catalog quorum build/a build/c build/b 1 8
+```
+
+The last call prints `250`. Copies A and B agree at revision 1. C is still at revision 0 and cannot vote at revision 1. Call `mirror build/a build/c` on the executable to bring C up to date. Keep a single trusted primary, here A. A mirror takes a point-in-time snapshot, rejects a lower revision and refuses to overwrite conflicting content at the same revision. Repeating a successful mirror is safe. Writes are acknowledged locally. Copying to other replicas is a separate action.
+
+The [reader](../experimental/catalog/src/replicas.ty) uses `majority_price(dirs, revision, item, ms)`. Reserve lanes 26 through 28 and worker slot 29, plus the normal catalog resources. Each attempt opens a temporary loopback socket pair and forks one reader. The worker loads its local copy, checks the exact revision and answers a single framed lookup. The caller waits for a clean worker exit before accepting the reply. Two distinct replica directories must give identical answers for the requested item. Two matching absences also count. A split vote, missing majority or cleanup failure returns an error.
+
+The 3 to 30,000 ms budget covers response acceptance. Each attempt receives its share of the remaining time. Process launch, blocking system calls and cancellation can delay the caller. Tests interrupt a reader, try aliased paths, check conflicting and stale revisions, corrupt one copy and verify reuse of the worker slot. All three copies run on one host. These checks cover process failure and replica disagreement. Losing the host, coordinating writers across a partition and defending against a malicious peer require additional protocols.

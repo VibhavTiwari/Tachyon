@@ -198,3 +198,27 @@ test "atomic catalog transactions, lock contention, corruption and full capacity
         Err(reason) => { print(reason); assert false }
     }
 }
+
+// An operator picks a single authoritative source. Never accept an
+// arbitrary, caller-constructed Revision as a disk image.
+fn install(dir: String, source: Revision) -> Result[Revision,String] {
+    let prior = read_latest(dir)?
+    if source.number < prior.number { return Err("Cannot roll back a replica.") }
+    if source.number == prior.number {
+        if source.data.prices.len() != prior.data.prices.len() { return Err("Conflicting replica.") }
+        for key in source.data.prices {
+            if source.data.prices.at(key) != prior.data.prices.get_or(key,-1) { return Err("Conflicting replica.") }
+        }
+        return Ok(prior)
+    }
+    publish(dir,source)
+}
+
+pub fn mirror(source: String, dest: String) -> Result[Revision,String] {
+    let image = database(source,OpenCatalog)?
+    if same_file(f"{source}/lock",f"{dest}/lock") { return Err("Choose a distinct replica directory.") }
+    acquire(dest)?
+    let result = install(dest,image)
+    if lane_close(24) != 0 { return Err("Cannot confirm replica unlock.") }
+    result
+}
