@@ -1,0 +1,350 @@
+// Summarise two sequential integer updates as a transformation of
+// (x, y, 1, i, i^2, i^3). All coefficients have magnitude <= 2^20.
+// Even a six-term matrix dot product therefore fits in the compiler.
+// A failed recognition or proof leaves ordinary checked lowering intact.
+fn diff_abs(a) { if a < 0 { 0-a } else { a } }
+
+fn diff_identity() {
+    let m = alloc(36)
+    for i in 0 until 6 { poke(m+7*i,1) }
+    m
+}
+
+fn diff_times(a,b) {
+    let out = alloc(36)
+    var ok = true
+    for i in 0 until 6 {
+        for j in 0 until 6 {
+            var sum = 0
+            for k in 0 until 6 { sum = sum + mem(a+i*6+k)*mem(b+k*6+j) }
+            if diff_abs(sum) > 1048576 { ok = false }
+            poke(out+i*6+j,sum)
+        }
+    }
+    if ok { out } else { 0 }
+}
+
+// A product may be polynomial in the counter but must remain linear in
+// the two carried values. Columns 0 and 1 can multiply only constants.
+fn diff_combine(a,b,op) {
+    let out = alloc(6)
+    var ok = true
+    for i in 0 until 6 {
+        if op == 42 {
+            for j in 0 until 6 {
+                let term = mem(a+i)*mem(b+j)
+                if term != 0 {
+                    let k = i+j-2
+                    if k > 5 or (i < 2 and j != 2) or (j < 2 and i != 2) { ok = false }
+                    else { poke(out+k,mem(out+k)+term) }
+                }
+            }
+        } else if op == 43 { poke(out+i,mem(a+i)+mem(b+i)) }
+        else { poke(out+i,mem(a+i)-mem(b+i)) }
+    }
+    for k in 0 until 6 { if diff_abs(mem(out+k)) > 1048576 { ok = false } }
+    if ok { out } else { 0 }
+}
+
+// p holds the two slot numbers, induction slot, modulus (or zero), two
+// unwrapped assignments, step width, degree and their coefficient blocks.
+fn diff_expr(p,m,n) -> Int {
+    let kind = mem(n)
+    let arg = mem(n+1)
+    if kind == 1 and arg >= (0-1048576) and arg <= 1048576 and (arg >= 0 or mem(p+3) == 0) {
+        let row = alloc(6)
+        poke(row+2,arg)
+        row
+    } else if kind == 2 {
+        if arg == mem(p) { m } else if arg == mem(p+1) { m+6 }
+        else if arg == mem(p+2) { m+18 } else { 0 }
+    } else if kind == 9 and (arg == 43 or arg == 42 or (arg == 45 and mem(p+3) == 0)) {
+        let a = diff_expr(p,m,mem(n+2))
+        let b = diff_expr(p,m,mem(n+3))
+        if a == 0 or b == 0 { 0 } else { diff_combine(a,b,arg) }
+    } else { 0 }
+}
+
+fn diff_transition(p) {
+    let m = diff_identity()
+    var ok = true
+    for i in 0 until 2 {
+        let row = diff_expr(p,m,mem(p+4+i))
+        if row == 0 { ok = false; break }
+        for j in 0 until 6 { poke(m+i*6+j,mem(row+j)) }
+    }
+    // Increment i only after evaluating both assignments in source order.
+    poke(m+20,1)
+    poke(m+26,1)
+    poke(m+27,2)
+    poke(m+32,1)
+    poke(m+33,3)
+    poke(m+34,3)
+    if ok { m } else { 0 }
+}
+
+// If D = M^stride - I and D^5 = 0, the binomial expansion terminates.
+// Keep M*D^k too for the odd tail when the stride is two.
+fn diff_series(p,m,stride) -> Bool {
+    let d = if stride == 1 { diff_times(m,diff_identity()) } else { diff_times(m,m) }
+    var ok = d != 0
+    if ok {
+        for i in 0 until 6 {
+            let v = mem(d+7*i)-1
+            if v < (0-1048576) { ok = false }
+            poke(d+7*i,v)
+        }
+    }
+    var power = diff_identity()
+    var degree = 0
+    while ok and degree <= 4 {
+        poke(p+8+degree,power)
+        if stride == 2 {
+            let odd = diff_times(m,power)
+            if odd == 0 { ok = false; break }
+            poke(p+13+degree,odd)
+        }
+        power = diff_times(power,d)
+        if power == 0 { ok = false; break }
+        var zero = true
+        for j in 0 until 36 { if mem(power+j) != 0 { zero = false; break } }
+        if zero { break }
+        degree = degree+1
+    }
+    // Ignore differences that only advance the internal monomials. The
+    // starting counter is zero, so only the first three columns contribute.
+    if ok and degree <= 4 {
+        while degree > 0 {
+            var live = false
+            for t in 0 until stride {
+                let matrix = mem(p+8+t*5+degree)
+                for r in 0 until 2 {
+                    for c in 0 until 3 { if mem(matrix+6*r+c) != 0 { live = true } }
+                }
+            }
+            if live { break }
+            degree = degree-1
+        }
+    }
+    poke(p+6,stride)
+    poke(p+7,degree)
+    ok and degree <= 4
+}
+
+// Nonnegative upper bounds, with -1 representing a failed proof. Check
+// *before* computing, including intermediate source expressions which
+// cancel out in the final polynomial.
+fn diff_sum(a,b) {
+    if a < 0 or b < 0 or a > 9223372036854775807-b { 0-1 } else { a+b }
+}
+fn diff_product(a,b) {
+    if a < 0 or b < 0 or (a != 0 and b > 9223372036854775807/a) { 0-1 } else { a*b }
+}
+fn diff_eval_bound(p,n,x,y,limit) -> Int {
+    let arg = mem(n+1)
+    if mem(n) == 1 { diff_abs(arg) }
+    else if mem(n) == 2 {
+        if arg == mem(p) { x } else if arg == mem(p+1) { y } else { limit }
+    } else {
+        let a = diff_eval_bound(p,mem(n+2),x,y,limit)
+        let b = diff_eval_bound(p,mem(n+3),x,y,limit)
+        if arg == 42 { diff_product(a,b) } else { diff_sum(a,b) }
+    }
+}
+
+// For d a power of two and 1 <= j <= 4, C(4d,j) is divisible by d:
+// j*C(4d,j) = 4d*C(4d-1,j-1). Vandermonde then gives the same first
+// four binomial coefficients modulo d after advancing by 4d. Apply this
+// only to the transformed count. Original index bounds still use limit.
+fn diff_period(p) {
+    let d = mem(p+3)
+    if d >= 4 and d <= 536870912 { 4*d } else { 0 }
+}
+
+fn diff_bound(p,limit) -> Bool {
+    let stride = mem(p+6)
+    let period = diff_period(p)
+    let count = if period != 0 and limit/stride >= period { period-1 } else { limit/stride }
+    var x = 0
+    var y = 0
+    var ok = true
+    for tail in 0 until stride {
+        var choose = 1
+        var a = 0
+        var b = 0
+        for k in 0 to mem(p+7) {
+            if k > 0 {
+                // Round up before multiplying. Generated code uses the
+                // exact unsigned product then divides by k.
+                let ceiling = choose/k + (if choose%k == 0 { 0 } else { 1 })
+                choose = diff_product(ceiling,count-k+1)
+                let max = if k <= 2 { 9223372036854775807 } else if k == 3 { 6148914691236517205 } else { 4611686018427387903 }
+                if choose < 0 or choose > max { ok = false; break }
+            }
+            let m = mem(p+8+tail*5+k)
+            for j in 0 until 3 {
+                let scale = if j == 2 { 1 } else { 1048576 }
+                a = diff_sum(a,diff_product(choose,diff_abs(mem(m+j))*scale))
+                b = diff_sum(b,diff_product(choose,diff_abs(mem(m+6+j))*scale))
+            }
+        }
+        if a < 0 or b < 0 { ok = false }
+        if a > x { x = a }
+        if b > y { y = b }
+    }
+    let modulus = mem(p+3)
+    if modulus != 0 {
+        // Both original assignments reduce nonnegative values.
+        x = if modulus > 1048576 { modulus } else { 1048576 }
+        y = x
+    }
+    let first = diff_eval_bound(p,mem(p+4),x,y,limit)
+    let updated = if modulus != 0 { modulus-1 } else { first }
+    ok and first >= 0 and diff_eval_bound(p,mem(p+5),updated,y,limit) >= 0
+}
+
+fn diff_limit(p) {
+    var low = 0
+    var high = 2147483648
+    while high-low > 1 {
+        let mid = low+(high-low)/2
+        if mid < 16 { break }
+        if diff_bound(p,mid) { low = mid } else { high = mid }
+    }
+    low
+}
+
+// x3..x6 hold C(t,k), x7 is t = floor(count/stride). All arithmetic
+// forming the final integer is valid modulo 2^64. diff_bound proves
+// every visible original operation fits, including on an odd last step.
+fn diff_result(p,tail,x,y) {
+    for row in 0 until 2 {
+        let result = 9+row
+        cg_immediate(result,0)
+        for k in 0 to mem(p+7) {
+            let matrix = mem(p+8+tail*5+k)
+            for j in 0 until 3 {
+                let c = mem(matrix+row*6+j)
+                if c != 0 {
+                    let src = if j == 0 { x } else { y }
+                    cg_immediate(11,c)
+                    if j < 2 { r_mul(11,11,src) }
+                    if k > 0 { r_mul(11,11,k+2) }
+                    r_add(result,result,11)
+                }
+            }
+        }
+        if mem(p+3) != 0 {
+            cg_immediate(11,mem(p+3)-1)
+            emit(2315255808 + 11*65536 + result*32 + result)
+        }
+    }
+    cg_move(x,9)
+    cg_move(y,10)
+    0
+}
+
+fn diff_emit(p,x,y,counter,count,limit) {
+    // A zero-trip while must retain unreduced initial values.
+    cg_compare(count,31)
+    let empty = emit(0)
+    cg_immediate(0,limit)
+    cg_compare(count,0)
+    let outside = emit(0)
+    cg_compare(counter,31)
+    let nonzero = emit(0)
+    let signed = mem(p+3) == 0
+    cg_immediate(0,if signed { 1048576 } else { 0 })
+    cg_immediate(10,if signed { 2097152 } else { 1048576 })
+    r_add(9,x,0)
+    cg_compare(9,10)
+    let large_x = emit(0)
+    r_add(9,y,0)
+    cg_compare(9,10)
+    let large_y = emit(0)
+    if mem(p+6) == 2 { emit(3544251392 + 65536 + count*32 + 7) }
+    else { cg_move(7,count) }
+    if diff_period(p) != 0 {
+        cg_immediate(9,diff_period(p)-1)
+        emit(2315255808+9*65536+7*32+7)
+    }
+    cg_move(3,7)
+    for k in 2 to mem(p+7) {
+        r_sub_imm(9,7,k-1)
+        r_mul(9,9,k+1)
+        cg_immediate(10,k)
+        r_udiv(k+2,9,10)
+    }
+    if mem(p+6) == 2 {
+        cg_immediate(9,1)
+        emit(2315255808+9*65536+count*32+9)
+        cg_compare(9,31)
+        let even = emit(0)
+        diff_result(p,1,x,y)
+        let finished = emit(0)
+        cg_when(even,pos(),0)
+        diff_result(p,0,x,y)
+        cg_end(finished)
+    } else { diff_result(p,0,x,y) }
+    cg_move(counter,count)
+    let done = emit(0)
+    cg_when(empty,pos(),0)
+    cg_when(outside,pos(),8)
+    cg_when(nonzero,pos(),1)
+    cg_when(large_x,pos(),8)
+    cg_when(large_y,pos(),8)
+    done
+}
+
+fn diff_modulus(n) {
+    if mem(n) != 9 or mem(n+1) != 37 { 0 }
+    else {
+        let r = mem(n+3)
+        let v = mem(r+1)
+        if mem(r) == 1 and v > 1 and band(v,v-1) == 0 { v } else { 0 }
+    }
+}
+
+// Zero start is checked on entry. For a while loop also require a final
+// unit increment and a limit that neither statement can update.
+fn diff_increment(stmt,slot) -> Bool {
+    let n = mem(stmt+2)
+    let l = mem(n+2)
+    let r = mem(n+3)
+    stmt != 0 and mem(stmt+5) == 0 and mem(stmt+1) == slot and mem(stmt+3) == 1 and
+        mem(n) == 9 and mem(n+1) == 43 and mem(l) == 2 and mem(l+1) == slot and
+        mem(r) == 1 and mem(r+1) == 1
+}
+
+fn diff_loop(plan,body,slot,counter,count) {
+    let first = mem(body+1)
+    let next = mem(first+5)
+    let a = mem(first+1)
+    let b = mem(next+1)
+    let last = mem(next+5)
+    if next == 0 or a == b or a == slot or b == slot or mem(first+3) != 1 or mem(next+3) != 1 { 0 }
+    else if counter == count or (counter == 1 and last != 0) or
+        (counter != 1 and not diff_increment(last,slot)) { 0 }
+    else {
+        let x = loop_slot(plan,a,0)
+        let y = loop_slot(plan,b,0)
+        let u = mem(first+2)
+        let v = mem(next+2)
+        let d = diff_modulus(u)
+        if x == count or y == count or d != diff_modulus(v) { 0 }
+        else {
+            let p = alloc(18)
+            poke(p,a)
+            poke(p+1,b)
+            poke(p+2,slot)
+            poke(p+3,d)
+            poke(p+4,if d == 0 { u } else { mem(u+2) })
+            poke(p+5,if d == 0 { v } else { mem(v+2) })
+            let m = diff_transition(p)
+            if m != 0 and (diff_series(p,m,1) or diff_series(p,m,2)) {
+                let limit = diff_limit(p)
+                if limit == 0 { 0 } else { diff_emit(p,x,y,counter,count,limit) }
+            } else { 0 }
+        }
+    }
+}

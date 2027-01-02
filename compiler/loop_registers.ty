@@ -135,6 +135,10 @@ fn loop_emit_range(plan,n,body,step) -> Bool {
     cg_compare(1,2)
     let empty = emit(0)
     loop_frame(plan,false)
+    let from = mem(n+2)
+    let done = if up and not inclusive and mem(from) == 1 and mem(from+1) == 0 {
+        diff_loop(plan,body,mem(n+1),1,2)
+    } else { 0 }
     let start = pos()
     loop_body(plan,body)
     if inclusive { cg_compare(1,2) }
@@ -147,6 +151,7 @@ fn loop_emit_range(plan,n,body,step) -> Bool {
         cg_compare(1,2)
         cg_test(if up { 11 } else { 12 },start)
     }
+    if done != 0 { cg_end(done) }
     loop_frame(plan,true)
     let above = if inclusive { 12 } else { 10 }
     let below = if inclusive { 11 } else { 13 }
@@ -177,12 +182,16 @@ fn loop_emit_while(p,body,op,a,b) -> Bool {
     if left == 1 { cg_direct(a,1) }
     if right == 2 { cg_direct(b,2) }
     loop_frame(p,false)
+    let done = if op == 60 and mem(a) == 2 {
+        diff_loop(p,body,mem(a+1),left,right)
+    } else { 0 }
     let first = emit(0)
     let start = pos()
     loop_body(p,body)
     cg_end(first)
     cg_compare(left,right)
     cg_test(cg_condition(op),start)
+    if done != 0 { cg_end(done) }
     loop_frame(p,true)
     cg_immediate(0,0)
     true

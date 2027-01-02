@@ -29,6 +29,7 @@ compiler/core.ty
 compiler/decimal.ty
 compiler/declarations.ty
 compiler/diagnostics.ty
+compiler/differences.ty
 compiler/encoding.ty
 compiler/files.ty
 compiler/generic.ty
