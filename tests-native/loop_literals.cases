@@ -1,0 +1,51 @@
+// case loop-compact-literal pass 254\n256\n8190\n8192\n
+fn classify(x) {
+    var score = 0
+    for i in 0 until 1 {
+        if x < 128 { score = x+127 }
+        else if x == 128 { score = x+128 }
+        else if x <= 4095 { score = x+4095 }
+        else { score = x+4096 }
+    }
+    score
+}
+fn main() {
+    print(classify(127))
+    print(classify(128))
+    print(classify(4095))
+    classify(4096)
+}
+
+// case loop-immediate-add-overflow overflow
+fn plus(x) {
+    var score = 0
+    for i in 0 until 1 {
+        if x > 4095 { score = x+4095 }
+    }
+    score
+}
+fn main() { plus(9223372036854775807) }
+
+// case loop-immediate-sub-overflow overflow
+fn minus(x) {
+    var score = 0
+    for i in 0 until 1 {
+        if x < 128 { score = x-128 }
+    }
+    score
+}
+fn main() { minus(-9223372036854775808) }
+
+// case loop-immediate-first-effect pass 0\n1\n2\n
+fn read_next() {
+    let x = mem(0)
+    poke(0,x+1)
+    x
+}
+fn main() {
+    workspace(1)
+    for i in 0 until 2 {
+        if read_next() < 127 { print(mem(0)-1) }
+    }
+    mem(0)
+}

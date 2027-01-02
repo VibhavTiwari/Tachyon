@@ -131,3 +131,20 @@ For a scalar function that outgrows the five-register leaf path, [the frame allo
 Vulcan can turn one early return followed by scalar work into a conditional expression inside the caller. It evaluates every argument once, from left to right, before testing the guard. Each inlined argument has its own slot. The pass allows at most four parameters, 32 helper nodes and 32 new slots per caller. It rejects managed arguments, additional returns, user calls in the helper and unsupported effects. The expanded expression participates in incremental compilation.
 
 For a conditional helper with one plain integer parameter, a caller can pass a local slot directly. The test runs once and only the chosen arm executes. The caller can expand up to 128 such choices. Branch bodies are limited to small checked scalar expressions.
+
+### Read two bytes and compare signed samples
+
+In production mode, ARM64 and x86-64 can combine two adjacent byte reads into one little-endian halfword load. The [byte-pair pass](../compiler/octet_pair.ty) accepts a plain local index and the same index plus one. Both positions are checked before the load, even on the last byte of a workspace. The first check rejects negative indices and proves that adding one cannot overflow.
+
+```tachyon
+fn signed_sample(i: Int) -> Int {
+    let word = octet(i) + 256 * octet(i + 1)
+    if word < 32768 { word } else { word - 65536 }
+}
+```
+
+This function reads a signed 16-bit sample at a byte offset. The caller supplies a workspace containing both bytes. A standalone call can use the paired load. Inside eligible loops, [scalar selection](../compiler/select.ty) can also replace the conditional subtraction with a register selection. It requires a nonnegative threshold and a nonnegative subtrahend. This proves that the selected subtraction fits in a signed integer.
+
+For absolute values, the last subtraction still checks for overflow at the minimum integer. For a counter that increments when two integers have different signs, an exclusive OR gives a high bit of exactly zero or one. Adding this bit preserves the overflow check and leaves an unchanged counter at its maximum value when the signs match.
+
+Loop additions, subtractions and comparisons against nonnegative literals through 4,095 can encode the literal directly in the instruction. Signed overflow still follows the same error path. Other expressions retain ordinary evaluation and branch ordering.

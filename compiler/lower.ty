@@ -747,12 +747,29 @@ fn cg_block(n, free, tail) {
 }
 
 fn cg_if(n, free, tail) {
+    if mem(104) != 0 and mem(11) == 112 and cg_wide_ops() and mem(157) <= 15 and cg_choice(n) { 0 }
+    else { cg_if_branches(n,free,tail) }
+}
+
+// Materialise a small right operand as part of its instruction. The
+// signed overflow flag is consumed immediately by the existing guard.
+fn cg_small_operand(n) -> Bool {
+    mem(n) == 1 and mem(n+1) >= 0 and mem(n+1) < 4096 and mem(104) != 0 and
+        mem(11) == 112 and cg_wide_ops()
+}
+
+fn cg_if_branches(n,free,tail) {
     let test = mem(n + 1)
     let op = mem(test + 1)
     var condition = 0
     if mem(test) == 9 and (op == 60 or op == 62 or (op >= 256 and op <= 259)) {
-        cg_operands(mem(test + 2), mem(test + 3), free)
-        cg_compare(9, 0)
+        if cg_small_operand(mem(test+3)) and typ(mem(test+2)) == 1 {
+            cg_expr(mem(test+2),free,0)
+            emit(4043309087+1024*mem(mem(test+3)+1)) // cmp x0,#k
+        } else {
+            cg_operands(mem(test + 2), mem(test + 3), free)
+            cg_compare(9, 0)
+        }
         condition = bxor(cg_condition(op), 1)
     } else {
         cg_expr(test, free, 0)
@@ -1615,7 +1632,13 @@ fn cg_expr(n, free, tail) -> Int {
     } else if op == 7 or op == 8 {
         cg_exit(op - 5)
     } else if op == 9 {
-        if a == 260 or a == 261 {
+        if a == 43 and mem(b) == 13 and mem(11) == 112 and cg_wide_ops() and cg_octet_pair(b,c) { 0 }
+        else if (a == 43 or a == 45) and cg_small_operand(c) and typ(n) == 1 {
+            cg_expr(b,free,0)
+            let instruction = if a == 43 { 2969567232 } else { 4043309056 }
+            emit(instruction+1024*mem(c+1))
+            cg_test(6,rt("err_overflow"))
+        } else if a == 260 or a == 261 {
             cg_expr(b, free, 0)
             cg_compare(0, 31)
             let short = emit(0)

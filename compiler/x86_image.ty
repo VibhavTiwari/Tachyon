@@ -215,6 +215,13 @@ fn x86_instruction(i,w) {
         x86_offset(d,base,band(shr(w,10),4095)*4)
     } else if band(op,4290772992-4194304) == 2432696320 or band(op,4290772992-4194304) == 3506438144 {
         x86_immediate(op,w,d,n)
+    } else if (op == 2969567232 or op == 4043309056) and n == 0 and (d == 0 or (op == 4043309056 and d == 31)) {
+        // ADDS, SUBS or CMP x0 with a nonnegative 12-bit immediate.
+        // Only the signed overflow flag is read after ADD here.
+        let modrm = if d == 31 { 252 } else if op == 2969567232 { 196 } else { 236 }
+        let k = band(shr(w,10),4095)
+        if k < 128 { x86_4(73,131,modrm,k) }
+        else { x86_3(73,129,modrm); x86_u32(k) }
     } else if band(w,2080374784) == 335544320 {
         x86_branch(w,i)
     } else if band(w,4278190080) == 1409286144 or band(w,4278190080) == 268435456 {
@@ -227,11 +234,18 @@ fn x86_instruction(i,w) {
         x86_pair(w,d,n)
     } else if w == 3596551104 {
         x86_3(255,101,112) // jmp qword [rbp+112]
+    } else if band(w,4294905855) == 2592080160 {
+        // CSEL x0,x9,x0,cond -> CMOVcc r12,rbx
+        x86_4(76,15,64+x86_condition(band(shr(w,12),15)),227)
     } else if band(w,4294905824) == 2594113504 {
         let inverse = band(shr(w,12),15)
         x86_3(15,144+x86_condition(bxor(inverse,1)),192)
         x86_3(15,182,192)
         x86_save(d,0)
+    } else if w == 2019584832 {
+        x86_get(0,26)
+        x86_4(78,15,183,36) // movzx r12,word ptr [rax+r12]
+        x86_byte(32)
     } else if w == 4167072576 or w == 4162878273 or w == 945843008 or w == 941648705 {
         x86_workspace(w)
     } else if w == 1035993216 or w == 1848653824 or w == 235027461 {

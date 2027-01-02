@@ -60,6 +60,7 @@ compiler/main.ty
 compiler/metal.ty
 compiler/modules.ty
 compiler/numbers.ty
+compiler/octet_pair.ty
 compiler/ownership.ty
 compiler/parser.ty
 compiler/patterns.ty
@@ -70,6 +71,7 @@ compiler/registers.ty
 compiler/residue.ty
 compiler/runtime.ty
 compiler/rv.ty
+compiler/select.ty
 compiler/sha.ty
 compiler/sorting.ty
 compiler/strings.ty
@@ -403,11 +405,14 @@ tests-native/laws.ty
 tests-native/limits.ty
 tests-native/linear.cases
 tests-native/loans.ty
+tests-native/loop_literals.cases
 tests-native/loop_registers.cases
+tests-native/loop_selection.cases
 tests-native/meaning.cases
 tests-native/metrics.ty
 tests-native/migrate.ty
 tests-native/numbers.cases
+tests-native/octet_pair.cases
 tests-native/orders.ty
 tests-native/owners.ty
 tests-native/ownership.cases

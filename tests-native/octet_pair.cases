@@ -1,0 +1,40 @@
+// case byte-pair-unaligned pass 4660\n65535\n
+fn pair(i) { octet(i)+256*octet(i+1) }
+fn reverse(i) { octet(i)+octet(i+1)*256 }
+fn main() {
+    workspace(2)
+    setbyte(7,52)
+    setbyte(8,18)
+    setbyte(14,255)
+    setbyte(15,255)
+    print(pair(7))
+    reverse(14)
+}
+
+// case byte-pair-negative bounds
+fn pair(i) { octet(i)+256*octet(i+1) }
+fn main() { workspace(1); pair(-1) }
+
+// case byte-pair-first-before-overflow bounds
+fn pair(i) { octet(i)+256*octet(i+1) }
+fn main() { workspace(1); pair(9223372036854775807) }
+
+// case byte-pair-truncated bounds
+fn pair(i) { octet(i)+256*octet(i+1) }
+fn main() { workspace(1); pair(7) }
+
+// case byte-pair-uninitialised bounds
+fn pair(i) { octet(i)+256*octet(i+1) }
+fn main() { pair(0) }
+
+// case byte-pair-separate-indices pass 1538\n1532\n
+fn pair(i,j) { octet(i)+256*octet(j+1) }
+fn stride(i) { octet(i)+255*octet(i+2) }
+fn main() {
+    workspace(1)
+    setbyte(0,2)
+    setbyte(1,4)
+    setbyte(2,6)
+    print(pair(0,1))
+    stride(0)
+}
