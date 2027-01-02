@@ -81,6 +81,7 @@ compiler/runtime.ty
 compiler/rv.ty
 compiler/select.ty
 compiler/sha.ty
+compiler/signed_stream.ty
 compiler/sorting.ty
 compiler/sparse.ty
 compiler/strings.ty
