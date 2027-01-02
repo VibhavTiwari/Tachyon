@@ -131,6 +131,15 @@ pub fn incremental(root: String, dir: String) {
         command(["./result"], "-", f"answer-{delta}", "")
         exact(f"answer-{delta}", f"{21+delta}\n")
     }
+    // The one-byte key encoding escapes 255 and stores every bit of
+    // larger constants. Exercise both sides and equal low bytes.
+    for number in [254,255,511,4294967551,2305843009213694207,0] {
+        save("test program.ty", f"fn main() {{ {number} }}\n")
+        clean(compiler)
+        edited(compiler, f"constant-{number}", false, "0 functions loaded")
+        command(["./result"], "-", f"value-{number}", "")
+        exact(f"value-{number}", f"{number}\n")
+    }
     contracts(driver,dir)
     invoke(["/bin/mv", cache, "private"])
     ensure(make_directory("shared"), "Cannot make a private symlink target.")

@@ -5,7 +5,8 @@
 //
 // 116 jobs, 117 worker (zero links), 118..119 incoming bundle bounds,
 // 120 runtime length, 121..123 function count and ordinal tables,
-// 124 header, 125..127 outgoing chunks, 128 hits, 129 fresh functions.
+// 124 header, 125..127 outgoing chunks, 128 hits, 129 fresh functions,
+// 130 byte cursor while encoding a key (zero for fixed-width fixups).
 fn inc_bad() { fail("Invalid incremental build data. Rebuild without the cache.") }
 
 fn inc_digits(start, n) {
@@ -55,11 +56,33 @@ fn inc_equal(a,b,n) -> Bool {
 
 // Per-function keys contain code generation inputs, never workspace
 // addresses. Keep the full bytes. Equal hashes alone do not prove equality.
-fn inc_word(v) { poke(alloc(1),v) }
+// Small tags, kinds and slots dominate the keys. Reserve 255 as an escape
+// followed by a whole word. Keep the exact byte count before the key so
+// trailing zero values can never be mistaken for alignment padding.
+fn inc_word(v) {
+    let cursor = mem(130)
+    if cursor == 0 { poke(alloc(1),v) }
+    else if v >= 0 and v < 255 {
+        if band(cursor,7) == 0 { alloc(1) }
+        setbyte(cursor,v)
+        poke(130,cursor+1)
+    } else {
+        alloc(if band(cursor,7) == 0 {2} else {1})
+        setbyte(cursor,255)
+        for i in 0 until 8 { setbyte(cursor+1+i,band(shr(v,i*8),255)) }
+        poke(130,cursor+9)
+    }
+    0
+}
 fn inc_text(id) {
     let n = mem(id+2)
     inc_word(n)
-    let at = alloc((n+7)/8)*8
+    var at = mem(130)
+    if at == 0 { at = alloc((n+7)/8)*8 }
+    else {
+        alloc((at+n+7)/8-mem(1))
+        poke(130,at+n)
+    }
     for i in 0 until n { setbyte(at+i,octet(mem(id+1)+i)) }
     0
 }
@@ -150,7 +173,7 @@ fn inc_index() {
                 let id = mem(p+1)
                 let key = mem(p+2)
                 let code = mem(p+4)
-                if id <= 0 or key < 1 or key > width-6 or code < 1 or code > width-key-5 { inc_bad() }
+                if id <= 0 or key < 1 or key > width-6 or code < 1 or code > (width-key-5)*2 { inc_bad() }
                 if id <= mem(121) { poke(mem(123)+id,p) }
                 p = p+width
             }
@@ -181,7 +204,7 @@ fn incremental_start() {
         let n = (pos()+1)/2
         let header = alloc(5+n)
         poke(124,header)
-        poke(header+1,1415136002)
+        poke(header+1,1415136003)
         poke(header+2,mem(11))
         poke(header+3,mem(40))
         poke(header+4,pos())
@@ -203,9 +226,21 @@ fn inc_record(f,key,length,calls,pool) {
     poke(record+3,start)
     poke(record+4,pos()-start)
     for i in 0 until length { poke(record+5+i,mem(key+i)) }
-    for i in start until pos() {
-        let word = mem(mem(21)+shr(i,1))
-        inc_word(band(shr(word,band(i,1)*32),4294967295))
+    // Copy instruction pairs as stored in the code arena. A function may
+    // start in either half of a word. Zero the unused half at an odd end.
+    let base = mem(21)+shr(start,1)
+    let count = pos()-start
+    let pairs = shr(count,1)
+    let out = alloc(shr(count+1,1))
+    if band(start,1) == 0 {
+        for i in 0 until pairs { poke(out+i,mem(base+i)) }
+    } else {
+        for i in 0 until pairs {
+            poke(out+i,bor(shr(mem(base+i),32),shl(mem(base+i+1),32)))
+        }
+    }
+    if band(count,1) != 0 {
+        poke(out+pairs,band(shr(mem(base+pairs),band(start,1)*32),4294967295))
     }
     var p = mem(23)
     while p != calls {
@@ -240,6 +275,8 @@ fn inc_rebase(w,site,start,stop) {
     } else { w }
 }
 
+fn inc_instruction(code,i) { band(shr(mem(code+shr(i,1)),band(i,1)*32),4294967295) }
+
 fn inc_restore(record,start) {
     let code = record+5+mem(record+2)
     let old = mem(record+3)
@@ -247,20 +284,20 @@ fn inc_restore(record,start) {
     let stop = record+mem(record)
     var missing = 0
     for i in 0 until n {
-        let w = mem(code+i)
-        if w < 0 or w > 4294967295 { inc_bad() }
+        let w = inc_instruction(code,i)
         if w == 0 { missing = missing+1 }
         emit(inc_rebase(w,old+i,old,old+n))
     }
     // Restore the original list order, including duplicate string references.
     var nextcall = 23
     var nextpool = 24
-    var p = code+n
+    var p = code+shr(n+1,1)
+    if band(n,1) != 0 and inc_instruction(code,n) != 0 { inc_bad() }
     while p < stop {
         if stop-p < 2 { inc_bad() }
         let at = mem(p)
         let tag = mem(p+1)
-        if at < 0 or at >= n or mem(code+at) != 0 { inc_bad() }
+        if at < 0 or at >= n or inc_instruction(code,at) != 0 { inc_bad() }
         // Each site must be resolved exactly once.
         let w = mem(mem(21)+shr(start+at,1))
         if band(shr(w,band(start+at,1)*32),4294967295) != 0 { inc_bad() }
@@ -303,11 +340,14 @@ fn inc_restore(record,start) {
 fn incremental_lower(f) {
     if mem(116) == 0 { lower(mem(f+1),mem(f+2),mem(f+3),f) }
     else if mem(117) == 0 or 1+(inc_id(f)-1)%mem(116) == mem(117) {
-        let key = mem(1)
+        let key = alloc(1)
+        poke(130,(key+1)*8)
         inc_signature(f)
         inc_word(mem(f+2))
         inc_word(mem(f+26))
         inc_node(mem(f+1))
+        poke(key,mem(130)-(key+1)*8)
+        poke(130,0)
         let n = mem(1)-key
         let prev = mem(mem(123)+inc_id(f))
         if prev != 0 and mem(prev+2) == n and inc_equal(prev+5,key,n) and
