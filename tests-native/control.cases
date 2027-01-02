@@ -447,3 +447,10 @@ fn main() { match Some(1) { Some(x) => x, None => x } }
 enum Status { Paid, Pending }
 enum Light { Red, Green }
 fn main() { match Paid { Paid => 1, Green => 2 } }
+
+// case declaration-scan-nested-blocks pass 21\n
+fn nested(x) { if x > 2 { if x == 3 { 6 } else { 2 } } else { 1 } }
+fn main() { nested(3) + 3*4 + 9/3 }
+
+// case declaration-scan-missing-outer-brace reject
+fn main() { if true { 1 } else { 2 }

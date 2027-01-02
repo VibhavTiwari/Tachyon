@@ -107,14 +107,7 @@ fn signature(expand: Bool, strict: Bool) {
     if prior != 0 { register_alternative(prior,f) }
     poke(f+5, mem(3))
     if bounds != 0 { range_register(mem(3),bounds) }
-    expect(123)
-    var depth = 1
-    while depth > 0 {
-        if token() == 0 { fail("Add a closing '}' to finish the function.") }
-        if token() == 123 { depth = depth+1 }
-        if token() == 125 { depth = depth-1 }
-        advance()
-    }
+    skip_body("Add a closing '}' to finish the function.")
     if isname(id, "main") or isname(id, "$entry") {
         if mem(f+44) != 0 { fail("The entry function cannot take type parameters.") }
         if n != 0 {
