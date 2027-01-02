@@ -169,7 +169,7 @@ fn policy_call(id,args,at) {
     else if isname(id,"read_line") or isname(id,"read_block") { policy_require(1,0,at) }
     else if isname(id,"write_file") or isname(id,"create_file") or isname(id,"write_block") or isname(id,"write_scratch") or isname(id,"write_scratch_block") or isname(id,"make_directory") {
         policy_require(2,args,at)
-    } else if isname(id,"arg") { policy_require(4,0,at) }
+    } else if isname(id,"arg") or isname(id,"worker_slot_arg") { policy_require(4,0,at) }
     else if isname(id,"monotonic_us") { policy_require(8,0,at) }
     else if isname(id,"worker_fork") or isname(id,"worker_join") or isname(id,"worker_cancel") or isname(id,"worker_poll") or
             isname(id,"shared_words") or isname(id,"shared_load") or isname(id,"shared_store") or isname(id,"workers_supported") or isname(id,"process_id") {

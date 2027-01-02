@@ -472,21 +472,9 @@ fn inc_snapshot(start,mode) {
 // Every worker opens one immutable request with an independent offset.
 // Only the private linker request may use slot zero.
 fn inc_worker(jobs) {
-    match arg(0) {
-        Ok(value) => {
-            let n = textlen(value)
-            if n < 1 or n > 2 or textbyte(value,0) == 48 { inc_bad() }
-            var slot = 0
-            for i in 0 until n {
-                let d = textbyte(value,i)-48
-                if d < 0 or d > 9 { inc_bad() }
-                slot = slot*10+d
-            }
-            if slot < 1 or slot > jobs { inc_bad() }
-            slot
-        }
-        Err(_) => { inc_bad(); 0 }
-    }
+    let slot = worker_slot_arg()
+    if slot < 1 or slot > jobs { inc_bad() }
+    slot
 }
 fn inc_resume(start) {
     let tag = inc_digits(start+2,2)
