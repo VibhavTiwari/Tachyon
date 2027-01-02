@@ -105,6 +105,8 @@ For at least 16 rows, columns and terms, the same scan can prove a tighter bound
 
 Vulcan can then accumulate 16 columns in parallel. A 3,840-byte stack buffer holds up to 120 terms of the right matrix at a time. SSE2 combines two terms at once. NEON widens signed halfwords during multiplication. The final odd term reads only one input and a short final panel recomputes overlapping columns from zero. Stored results remain ordinary signed 64-bit integers. Insufficient stack space or an inconclusive bound keeps the four-column implementation.
 
+On x86-64 Linux the first qualifying product checks the CPU for AVX2 and the operating system for XMM and YMM state support. The process caches the result. When both checks pass, four rows share each packed pair of inputs. Eight 256-bit registers accumulate 64 output cells. Intermediate blocks keep signed 32-bit totals in the new output panel until the final block widens them to ordinary `Int` cells. Remaining rows and machines without AVX2 keep the SSE2 implementation. The same magnitude proof gates both paths.
+
 ## Share a flat list
 
 For a flat list with word-sized elements, `tensor(values)` retains the list and stores only a one-axis descriptor. A later update sees that both the tensor and the list reference the same storage, so the original tensor keeps its values. The list lives until the last view goes away. Nested lists and conversions to packed cell widths still materialise a payload.

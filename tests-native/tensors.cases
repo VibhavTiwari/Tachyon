@@ -787,3 +787,23 @@ fn main() {
     let xs: List[Int] = []
     tensor(xs).len()
 }
+
+// case tensor-panel-four-row-mixed-tail pass 1459273773\n-2143289344\n2147483648\n
+fn main() {
+    // Five groups of four and three remaining rows. Two overlapping
+    // panels use a 120-term block and one last negative or positive cell.
+    var x: List[Int] = []
+    var y: List[Int] = []
+    for i in 0 until 23*121 { x = x.push((31*i+777)%1009-504) }
+    for i in 0 until 121*31 { y = y.push((47*i+777)%283-141) }
+    let c = x.reshape(23,121).matmul(y.reshape(121,31))
+    var sum = 0
+    for i in 0 until 23 {
+        for j in 0 until 31 { sum = sum + c.at(i,j)*(i*31+j+1) }
+    }
+    print(sum)
+    // Reuse the dispatch decision, then require the wider fallback.
+    let a = fill(-32768,[32,128])
+    print(a.matmul(fill(511,[128,32])).at(31,15))
+    a.matmul(fill(-512,[128,32])).at(29,31)
+}

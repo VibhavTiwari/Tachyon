@@ -199,6 +199,118 @@ fn x86_panel(w) {
     0
 }
 
+// Probe once per process, on the first eligible Linux product. RBX (x9) is
+// dead. The panel packer and SSE2 tail use only XMM0..5. Reserve XMM7
+// as both the feature flag and the shuffle indices for the A word pair.
+// Any failed probe leaves it zero and branches over the remaining probes.
+fn x86_panel_probe(w) {
+    if w == 1809 {
+        x86_3(15,87,255) // xorps xmm7,xmm7
+        x86_2(49,192)
+        x86_2(15,162) // cpuid(0)
+        x86_3(131,248,7) // cmp eax,7
+    } else if w == 1810 {
+        x86_byte(184); x86_u32(1)
+        x86_2(15,162) // cpuid(1)
+        x86_2(129,225); x86_u32(469762048) // XSAVE, OSXSAVE and AVX
+        x86_2(129,249); x86_u32(469762048)
+    } else if w == 1811 {
+        x86_2(49,201)
+        x86_3(15,1,208) // xgetbv(0)
+        x86_3(131,224,6)
+        x86_3(131,248,6) // both XMM and YMM state enabled
+    } else if w == 1812 {
+        x86_byte(184); x86_u32(7)
+        x86_2(49,201)
+        x86_2(15,162) // cpuid(7,0)
+        x86_2(247,195); x86_u32(32) // test ebx, AVX2
+    } else if w == 1813 {
+        x86_byte(184); x86_4(0,1,8,9)
+        x86_4(102,15,110,248) // movd xmm7,eax
+    } else {
+        x86_4(102,15,126,248) // movd eax,xmm7
+        x86_2(133,192)
+    }
+    0
+}
+
+// Four rows share each packed pair of B rows. r15 and rdx point to
+// A rows zero and two. rcx holds their byte stride. YMM8..15 hold
+// four rows of sixteen independent dword sums. All loads are unaligned.
+fn x86_panel_pair(pair: Bool) {
+    x86_get(1,19)
+    x86_4(73,141,20,79) // lea rdx,[r15+rcx*2]
+    x86_4(197,254,111,3) // vmovdqu ymm0,[rbx]
+    x86_4(197,254,111,75); x86_byte(32)
+    if pair {
+        x86_4(196,193,122,111); x86_byte(23) // vmovdqu xmm2,[r15]
+        x86_4(196,193,122,111); x86_2(28,15) // xmm3,[r15+rcx]
+        x86_4(197,250,111,34) // xmm4,[rdx]
+        x86_4(197,250,111,44); x86_byte(10) // xmm5,[rdx+rcx]
+        for row in 0 until 4 {
+            x86_4(196,226,105-8*row,0); x86_byte(215+8*row) // vpshufb
+        }
+    } else {
+        // An odd final term reads only one word per row. Zero the high
+        // multiplier even for a negative last cell.
+        x86_4(65,15,183,7); x86_4(197,249,110,208)
+        x86_4(65,15,183,4); x86_byte(15); x86_4(197,249,110,216)
+        x86_3(15,183,2); x86_4(197,249,110,224)
+        x86_4(15,183,4,10); x86_4(197,249,110,232)
+    }
+    for row in 0 until 4 {
+        x86_4(196,226,125,88); x86_byte(210+9*row) // vpbroadcastd
+        for half in 0 until 2 {
+            let v = 2*row+half
+            x86_4(197,237-8*row,245,240+half) // vpmaddwd ymm6,ymmN,ymm0/1
+            x86_4(197,61-8*v,254,198+8*v) // vpaddd ymmN,ymmN,ymm6
+        }
+    }
+    0
+}
+
+// Intermediate blocks need only 64 bytes of each fresh 128-byte output
+// panel. The final block sign extends into normal Int storage. A row is
+// assigned to the same kernel throughout the product, even on an odd K.
+fn x86_panel_rows(w) {
+    if w == 1815 {
+        for v in 0 until 8 {
+            x86_4(196,65,61-8*v,239); x86_byte(192+9*v) // vpxor
+        }
+    } else if w == 1816 or w == 1817 {
+        x86_panel_pair(w == 1816)
+    } else if w == 1821 {
+        x86_get(1,19)
+        x86_4(77,141,20,138) // lea r10,[r10+rcx*4]
+    } else if w == 1822 {
+        x86_3(197,248,119) // vzeroupper
+    } else {
+        x86_get(0,14)
+        x86_get(1,4)
+        for row in 0 until 4 {
+            for half in 0 until 2 {
+                let v = row*2+half
+                if w == 1818 {
+                    x86_3(197,61-8*v,254) // vpaddd with previous block
+                    x86_offset(v,0,32*half)
+                } else if w == 1819 {
+                    x86_3(197,126,127) // vmovdqu compact partials
+                    x86_offset(v,0,32*half)
+                } else {
+                    x86_4(196,194,125,37); x86_byte(192+v) // vpmovsxdq
+                    x86_4(196,99,125,57); x86_2(193+8*v,1) // vextracti128
+                    x86_4(196,226,125,37); x86_byte(201)
+                    x86_3(197,254,127); x86_offset(0,0,64*half)
+                    x86_3(197,254,127); x86_offset(1,0,64*half+32)
+                }
+            }
+            if row < 3 { x86_3(72,1,200) }
+        }
+        if w != 1818 { x86_4(72,141,60,8) } // lea rdi,[rax+rcx]
+    }
+    0
+}
+
 fn x86_instruction(i,w) {
     var next = i+1
     let d = band(w,31)
@@ -260,6 +372,17 @@ fn x86_instruction(i,w) {
         x86_matrix(w)
     } else if w >= 1802 and w <= 1807 {
         x86_panel(w)
+    } else if w == 1823 {
+        x86_spill(139,0,9)
+        x86_4(102,15,110,248) // movd xmm7,eax
+        x86_2(133,192) // negative means unknown
+    } else if w == 1824 {
+        x86_4(102,15,126,248) // movd eax,xmm7
+        x86_spill(137,0,9)
+    } else if w >= 1809 and w <= 1814 {
+        x86_panel_probe(w)
+    } else if w >= 1815 and w <= 1822 {
+        x86_panel_rows(w)
     } else if w == 1808 {
         // Eight payload words. Both addresses may be unaligned.
         x86_get(0,4)
