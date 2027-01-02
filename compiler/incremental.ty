@@ -132,7 +132,13 @@ fn inc_node(n) -> Int {
     else if op == 6 { inc_node(a); inc_node(b) }
     else if op == 9 { inc_word(a); inc_node(b); inc_node(c) }
     else if op == 10 or op == 11 or op == 23 or op == 24 { inc_node(a) }
-    else if op == 12 { inc_signature(a); inc_word(frame_clobbers(a)); inc_list(b) }
+    else if op == 12 {
+        inc_signature(a)
+        // Calls can only depend on a callee's register width when the
+        // caller can select a spill plan. Keep the full ABI field otherwise.
+        inc_word(if frame_slot_count_ok(mem(mem(101)+2)) { frame_clobbers(a) } else { 5 })
+        inc_list(b)
+    }
     else if op == 13 { inc_word(native_target(a)); inc_word(c); inc_list(b) }
     else if op == 14 { inc_text(a) }
     else if op == 15 { inc_word(b); inc_list(a) }
@@ -340,6 +346,7 @@ fn inc_restore(record,start) {
 fn incremental_lower(f) {
     if mem(116) == 0 { lower(mem(f+1),mem(f+2),mem(f+3),f) }
     else if mem(117) == 0 or 1+(inc_id(f)-1)%mem(116) == mem(117) {
+        poke(101,f) // Current caller, including workers and cache hits.
         let key = alloc(1)
         poke(130,(key+1)*8)
         inc_signature(f)
