@@ -51,9 +51,68 @@ fn example() -> Result[Int,String] {
     Ok(0)
 }
 
+fn number(text: String, allow_zero: Bool) -> Result[Int,String] {
+    let n = textlen(text)
+    if n == 0 or n > 10 or (n > 1 and textbyte(text,0) == 48) { return Err("Use unsigned decimal without padding.") }
+    var value = 0
+    for i in 0 until n {
+        let c = textbyte(text,i)
+        if c < 48 or c > 57 { return Err("Use decimal digits.") }
+        value = 10*value+c-48
+    }
+    if value > 4294967295 or (value == 0 and not allow_zero) { return Err("Value outside its range.") }
+    Ok(value)
+}
+
+fn command(args: List[String]) -> Result[Int,String] {
+    if args.len() == 0 { return example() }
+    let op = args.first()
+    if args.len() == 2 and (op == "init" or op == "version") {
+        let request = if op == "init" { CreateCatalog } else { OpenCatalog }
+        let state = database(args.at(1),request)?
+        print(state.number)
+        return Ok(0)
+    }
+    if args.len() == 3 and op == "get" {
+        let key = number(args.at(2),false)?
+        let state = database(args.at(1),OpenCatalog)?
+        match state.data.prices[key] {
+            Some(price) => print(price)
+            None => print("missing")
+        }
+        return Ok(0)
+    }
+    if (args.len() == 4 and op == "drop") or (args.len() == 5 and op == "put") {
+        let revision = number(args.at(2),true)?
+        let key = number(args.at(3),false)?
+        let edit = if op == "put" {
+            SetPrice(Price(item:key,cents:number(args.at(4),true)?))
+        } else { DropItem(key) }
+        let batch = Batch(expected:revision, changes:[edit])
+        let saved = database(args.at(1),UpdateCatalog(batch))?
+        print(saved.number)
+        return Ok(0)
+    }
+    Err("Use init DIR, version DIR, get DIR ITEM, put DIR REV ITEM CENTS or drop DIR REV ITEM.")
+}
+
+fn run() -> Result[Int,String] {
+    var args: List[String] = []
+    for i in 0 to 5 {
+        match arg(i) {
+            Ok(value) => { args = args.push(value) }
+            Err(reason) => {
+                if reason != "argument" { return Err(reason) }
+                break
+            }
+        }
+    }
+    command(args)
+}
+
 fn main() {
-    if workspace_size() == 0 { workspace(4099) }
-    match example() {
+    workspace(4099)
+    match run() {
         Ok(code) => quit(code)
         Err(message) => { print(message); quit(1) }
     }
@@ -133,4 +192,14 @@ test "loopback prices, absent keys, slot reuse, malformed frames and timeout" {
     assert rejected([9,3,0,0,0,1,0,0,0,7],false,true)
     assert rejected([9,2,0,0,0,2,0,0,0,7],false,true)
     assert rejected([5,3,0,0,0,2],false,true)
+}
+
+test "catalog command syntax rejects ambiguous values before opening storage" {
+    assert match number("0",true) { Ok(n) => n == 0, Err(_) => false }
+    assert match number("0",false) { Ok(_) => false, Err(_) => true }
+    assert match number("4294967295",false) { Ok(n) => n == 4294967295, Err(_) => false }
+    for text in ["","01","4294967296","10000000000","-2"," 4","5.0","2z"] {
+        assert match number(text,true) { Ok(_) => false, Err(_) => true }
+    }
+    assert match command(["init","unused","extra"]) { Ok(_) => false, Err(_) => true }
 }

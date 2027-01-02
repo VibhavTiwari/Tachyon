@@ -55,3 +55,20 @@ All cooperating readers and writers take a nonblocking exclusive file lock on a 
 The TYC1 snapshot uses four-byte big-endian words. It contains magic `TYC1`, revision, row count, key and price pairs, then an IEEE CRC-32 of the preceding bytes. At most 4,096 rows fit in 32,784 bytes. Loading rejects malformed lengths, extra bytes, zero keys, duplicate keys and checksum mismatches. Each transaction reads and replaces the complete file. Reuse the immutable in-memory result for many lookups.
 
 Use a local filesystem with working advisory locks, atomic rename and file and directory sync. No other process should modify directory entries outside this protocol. Restoring an older backup can reset the revision fence. This package has no backup service, cross-host locking or recovery of damaged media.
+
+### Try it in separate processes
+
+Run these commands from the repository root after bootstrapping the compiler. Choose a new directory for this example.
+
+```text
+./bin/tachyon experimental/catalog --production -o build/catalog
+mkdir -m 700 build/prices
+./build/catalog init build/prices
+./build/catalog put build/prices 0 8 240
+./build/catalog version build/prices
+./build/catalog get build/prices 8
+./build/catalog drop build/prices 1 8
+./build/catalog get build/prices 8
+```
+
+The six calls print `0`, `1`, `1`, `240`, `2` and `missing`. Each update takes the expected revision before the item number. Using revision 0 for the deletion would fail because the insertion already advanced the database to 1. Pass unsigned decimal arguments without leading zeroes.
