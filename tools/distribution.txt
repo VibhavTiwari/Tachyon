@@ -352,6 +352,7 @@ tests-native/linear.cases
 tests-native/loans.ty
 tests-native/meaning.cases
 tests-native/metrics.ty
+tests-native/migrate.ty
 tests-native/numbers.cases
 tests-native/orders.ty
 tests-native/owners.ty
@@ -402,6 +403,7 @@ tools/metrics/src/common.ty
 tools/metrics/src/main.ty
 tools/metrics/src/paired.ty
 tools/metrics/src/timing.ty
+tools/migrate.ty
 tools/platform/Tachyon.toml
 tools/platform/src/common.ty
 tools/platform/src/kit.ty

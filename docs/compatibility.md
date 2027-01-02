@@ -31,3 +31,9 @@ A 1.x patch fixes defects without intentionally breaking supported source. A min
 6. Run `./bin/tachyon stable-check TAG EVIDENCE TRUSTED_SIGNERS`. It reconstructs the manifest from fixed filenames, verifies its signature and checks the release evidence including the archived compilers and seeds. The signed manifest includes the Mac reliability report. The check compares its compiler digest with the Mac package and verifies elapsed time, checkpoints, stress rounds, planned failures and reply counts. A reviewer must still verify the machine and the circumstances of the test. Only distribute archives that match the signed hashes. A successful check never publishes automatically.
 
 A missing device test, open wrong-code or memory-safety issue, missing independent review or absent signature blocks the release. Test credentials and development archives are never release evidence.
+
+## Upgrade early range syntax
+
+From the repository root, run `./bin/tachyon run tools/migrate.ty --production -- old.ty new.ty` on a standalone program. Review the new file and run its tests before adopting it. The tool checks the result with the compiler and refuses existing destinations. Use a directory you control.
+
+`for i in 1..=5` becomes `for i in 1 to 5`. The last value is 5. `for i in 1..5` becomes `for i in 1 until 5`. The last value is 4. The upgrader handles one simple range header per line starting at the first statement or just after a brace or semicolon, before any string or slash. Keep the first bound to a name or whole number. Strings and comments are preserved. Line endings become LF with a final newline. Unsupported syntax that fails the compiler check requires a manual edit.
