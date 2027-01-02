@@ -182,7 +182,10 @@ fn tensor_create(n) {
             depth = depth + 1
         }
         let t = type2(27, item, 0)
-        if depth == 0 {
+        if depth == 1 and kind(src) == 20 and tensor_width(item) == 8 {
+            // A flat word list already has the required representation.
+            native("rt_tensor_words",value,t,10)
+        } else if depth == 0 {
             native("rt_fill", linknodes(value, linknodes(tensor_axes(0),num(tensor_width(item)))), t, 0)
         } else {
             native("rt_tensor", linknodes(value, linknodes(num(depth),num(tensor_width(item)))), t, 0)

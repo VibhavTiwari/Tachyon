@@ -216,6 +216,21 @@ fn tensor_cells() {
 }
 
 fn tensor_constructors() {
+    // The first word of a list is its length, exactly the single axis
+    // needed by the view constructor. Keep the whole backing owner
+    // until the final view is released. Shared edits still copy.
+    r_label("rt_tensor_words")
+    r_mov(15,30)
+    r_mov(5,0)
+    r_ldr(1,5,0)
+    r_mov_imm(2,1)
+    r_mov(3,5)
+    r_ldr(4,5,8)
+    r_mov_imm(12,8)
+    r_bl(".tensor.view")
+    r_mov(30,15)
+    r_b(".tensor.backing")
+
     r_label("rt_tensor")
     r_mov(15, 30)
     r_mov(12, 2)
