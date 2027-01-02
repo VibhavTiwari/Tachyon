@@ -1,0 +1,61 @@
+module polynomial
+
+// Ascending powers. Collect all products contributing to the same
+// exponent on one diagonal, then write the coefficient exactly once.
+pub fn crosswise(a: List[Int], b: List[Int]) -> Result[List[Int],String] {
+    if a.len() < 1 or b.len() < 1 or a.len() > 4096 or b.len() > 4096 {
+        return Err("Use 1 to 4096 coefficients per polynomial.")
+    }
+    // Even 4096 products of magnitude 10^12 fit a signed word.
+    for v in a { if v < -1000000 or v > 1000000 { return Err("Left coefficient outside the supported range.") } }
+    for v in b { if v < -1000000 or v > 1000000 { return Err("Right coefficient outside the supported range.") } }
+    var result: List[Int] = []
+    for degree in 0 until a.len()+b.len()-1 {
+        let lo = if degree < b.len() { 0 } else { degree+1-b.len() }
+        let hi = if degree < a.len() { degree+1 } else { a.len() }
+        var sum = 0
+        for i in lo until hi { sum = sum+a.at(i)*b.at(degree-i) }
+        result = result.push(sum)
+    }
+    Ok(result)
+}
+
+// Simultaneous Horner recurrences. Multiplication by x turns the
+// previous derivative into value + x*derivative by the product rule.
+// The primitive uses the constant of integration zero. The degree,
+// coefficient and x bounds keep all four recurrences finite.
+pub fn evaluate(a: List[Float64], x: Float64) -> Result[Evaluation,String] {
+    if a.len() < 1 or a.len() > 129 or not (x >= -64.0 and x <= 64.0) {
+        return Err("Use degrees 0 to 128 and x between -64 and 64.")
+    }
+    var value = 0.0
+    var slope = 0.0
+    var curvature = 0.0
+    var area = 0.0
+    var i = a.len()
+    while i > 0 {
+        let c = a.at(i-1)
+        if not (c >= -1e24 and c <= 1e24) { return Err("Coefficient outside the supported range.") }
+        area = area*x + c/Float64(i)
+        curvature = curvature*x + 2.0*slope
+        slope = slope*x + value
+        value = value*x + c
+        i = i-1
+    }
+    Ok(Evaluation(value: value, slope: slope, second: curvature, integral: area*x))
+}
+
+fn sample() -> Result[Bool,String] {
+    let product = crosswise([2,3,4],[-1,5])?
+    let result = evaluate([4.0,3.0,2.0,1.0],2.0)?
+    Ok(product.len() == 4 and product.at(0) == -2 and product.at(1) == 7 and
+       product.at(2) == 11 and product.at(3) == 20 and result.value == 26.0 and
+       result.slope == 23.0 and result.second == 16.0 and
+       result.integral > 23.333333333 and result.integral < 23.333333334)
+}
+
+test "crosswise product, two derivatives and integral from zero" {
+    assert match sample() { Ok(v) => v, Err(_) => false }
+    assert match crosswise([1000001],[2]) { Ok(_) => false, Err(_) => true }
+    assert match evaluate([0.0],65.0) { Ok(_) => false, Err(_) => true }
+}
