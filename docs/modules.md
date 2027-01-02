@@ -72,3 +72,34 @@ fn main() {
 ```
 
 The program prints `Savings` and `7`. Outside the defining module the compiler rejects direct reads, named construction and updates of `amount`. A copy with a public label change retains the original amount. These checks also apply to generic records. All fields of a dependency's unexported record are hidden by default. A private field needs a project module. This controls source access, with no runtime access check.
+
+## Give different types a common interface
+
+A trait lists the methods a generic function needs. Implement them as ordinary functions on a record or enum. Each type keeps its own data and implementation.
+
+```tachyon
+trait Priced { fn price(self) -> Int }
+
+type Book { cents: Int }
+enum Plan { Monthly, Weekly }
+
+fn price(x: Book) -> Int { x.cents }
+fn price(x: Plan) -> Int {
+    match x { Monthly => 30, Weekly => 10 }
+}
+
+fn total[T: Priced](item: T) { item.price() + 5 }
+
+fn main() {
+    print(Book(cents: 20).total())
+    total(Weekly)
+}
+```
+
+This prints 25 and 15. The compiler picks the direct call for each type. A trait creates no class, object wrapper or dispatch table.
+
+- Use `self` as the first method input. Additional inputs need names and types, for example `fn price(self, units: Int) -> Int`. Call it with `item.price(2)` or `item.price(units: 2)`. Give each requirement its own name.
+- The implementation is an ordinary function with explicit owned input and result types. Give it the declared labels after the receiver. A method cannot restrict the numeric domain of an input. A receiver's file supplies its methods. Make the functions public if the type is declared in a dependency.
+- Use `pub trait Priced` to export a trait. A client can use `from contracts import Priced` or `import contracts` with `fn total[T: contracts.Priced](x: T)`. Use dot calls on the bounded argument to select its methods.
+- `T: Priced + Named` combines two independent interfaces. Disjoint method names are required. A function can require up to sixteen traits per type parameter. Any missing method fails the call, including requirements the function never invokes.
+- Keep shared behaviour in bounded functions such as `total`. Bounds apply to generic functions. There are no runtime trait objects, default method bodies, implicit inheritance or dynamic dispatch.

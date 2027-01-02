@@ -261,9 +261,13 @@ fn module_visit(m,depth) -> Int {
                         namederror(id,"needs the same visibility and module for all overloads.")
                     }
                 }
+            } else if mem(137) != 83 and trait_header(mem(3)) {
+                advance()
+                let id = name()
+                module_bind(m,id,module_private(id),exported,2)
             } else if (token() == 314 or token() == 315) and mem(137) != 83 {
                 module_type(m,exported)
-            } else { fail("Start a declaration with 'fn', 'type' or 'enum'.") }
+            } else { fail("Start a declaration with 'fn', 'type', 'enum' or 'trait'.") }
         }
         module_body()
     }
@@ -318,7 +322,7 @@ fn module_tokens(m) {
     while p < mem(m+7) {
         poke(3,p)
         if level == 0 and word("pub") and mem(137) != 83 and
-           (mem(p+4) == 300 or mem(p+4) == 314 or mem(p+4) == 315 or (mem(p+4) == 270 and mem(p+8) == 300)) {
+           (trait_header(p+4) or mem(p+4) == 300 or mem(p+4) == 314 or mem(p+4) == 315 or (mem(p+4) == 270 and mem(p+8) == 300)) {
             p = p+4
             continue
         }

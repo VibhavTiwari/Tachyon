@@ -117,6 +117,13 @@ fn named_local(entry) {
         }
         if mem(mem(3)+8) == 40 or mem(mem(3)+8) == 91 {
             let method = mem(mem(3)+5)
+            if mem(147) != 0 and mem(mem(3)+8) == 40 {
+                let start = mem(3)
+                poke(3,start+8)
+                let required = trait_method(mem(entry+2),field_spelling(method))
+                poke(3,start)
+                if required != 0 { fail("A trait method takes ownership. Pass an owned value here.") }
+            }
             let f = mem(method+3)
             let bound = binding(method)
             if bound != 0 and mem(bound+5) == 4 { fail("This closure needs an owner. Read the borrowed value first.") }

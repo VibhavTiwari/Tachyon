@@ -1,0 +1,116 @@
+// case trait-cross-type pass 25\n15\n
+trait Priced { fn price(self) -> Int }
+type Book { cents: Int }
+enum Plan { Monthly, Weekly }
+fn price(x: Book) -> Int { x.cents }
+fn price(x: Plan) -> Int { match x { Monthly => 30, Weekly => 10 } }
+fn total[T: Priced](x:T) { x.price() + 5 }
+fn main() { print(Book(cents: 20).total()); total[Plan](Weekly) }
+
+// case trait-composition pass Paper!\n140\n
+trait Priced { fn price(self) -> Int }
+trait Named { fn label(self, sep:String) -> String }
+type Book { cents:Int, desc:String }
+fn price(x:Book) -> Int { x.cents }
+fn label(x:Book, sep:String) -> String { concat(x.desc,sep) }
+fn twice[T: Priced](item:T) { item.price()*2 }
+fn offer[T: Priced + Named](item:T) { print(item.label(sep: "!")); twice(item) }
+fn main() { offer(Book(cents: 70, desc:"Paper")) }
+
+// case trait-map pass 12\n
+trait Priced { fn price(self) -> Int }
+type Book { cents:Int }
+fn price(x:Book) -> Int { x.cents }
+fn doubled[T: Priced](x:T) { x.price()*2 }
+fn main() { [Book(cents:1),Book(cents:5)].map(doubled).sum() }
+
+// case trait-later-declaration pass 10\n
+fn twice[T: Priced](x:T) { x.price()*2 }
+trait Priced { fn price(self) -> Int }
+type Item { n:Int }
+fn price(x:Item) -> Int { x.n }
+fn main() { twice(Item(n:5)) }
+
+// case trait-unused-good pass 42\n
+trait Priced { fn price(self) -> Int }
+fn twice[T: Priced](x:T) { x.price()*2 }
+fn main() { 42 }
+
+// case trait-unused-bad reject
+trait Priced { fn price(self) -> Int }
+fn twice[T: Priced](x:T) -> Bool { x.price() }
+fn main() { 42 }
+
+// case trait-unused-requirement reject
+trait Priced { fn price(self) -> Int, fn label(self) -> String }
+type Item { n:Int }
+fn price(x:Item) -> Int { x.n }
+fn twice[T: Priced](x:T) { x.price()*2 }
+fn main() { twice(Item(n:5)) }
+
+// case trait-wrong-result reject
+trait Priced { fn price(self) -> Int }
+type Item { n:Int }
+fn price(x:Item) -> Bool { true }
+fn twice[T: Priced](x:T) { x.price() }
+fn main() { twice(Item(n:5)) }
+
+// case trait-unspecified-result reject
+trait Priced { fn price(self) -> Int }
+type Item { n:Int }
+fn price(x:Item) { x.n }
+fn twice[T: Priced](x:T) { x.price() }
+fn main() { twice(Item(n:5)) }
+
+// case trait-duplicate-method reject
+trait Priced { fn price(self) -> Int, fn price(self) -> Bool }
+fn main() { 0 }
+
+// case trait-ambiguous-requirements reject
+trait One { fn price(self) -> Int }
+trait Two { fn price(self) -> Int }
+fn twice[T: One + Two](x:T) { x.price() }
+fn main() { 0 }
+
+// case trait-stronger-precondition reject
+trait Priced { fn price(self, units:Int) -> Int }
+type Item { n:Int }
+fn price(x:Item, units:Int[1 to 5]) -> Int { x.n*units }
+fn total[T: Priced](x:T) { x.price(7) }
+fn main() { total(Item(n:5)) }
+
+// case trait-incorrect-label reject
+trait Priced { fn price(self, units:Int) -> Int }
+type Item { n:Int }
+fn price(x:Item, count:Int) -> Int { x.n*count }
+fn total[T: Priced](x:T) { x.price(7) }
+fn main() { total(Item(n:5)) }
+
+// case trait-owned-receiver reject
+trait Priced { fn price(self) -> Int }
+type Item { n:Int }
+fn price(x:Item) -> Int { x.n }
+fn total[T: Priced](read x:T) { x.price() }
+fn main() { let a = Item(n:5); total(a) }
+
+// case trait-cannot-be-a-value reject
+trait Priced { fn price(self) -> Int }
+fn total(x: Priced) { x.price() }
+fn main() { 0 }
+
+// case trait-missing-forwarded-bound reject
+trait Priced { fn price(self) -> Int }
+fn total[T: Priced](x:T) { x.price() }
+fn identity[T](x:T) { total(x) }
+fn main() { 0 }
+
+// case trait-empty reject
+trait Empty {}
+fn main() { 0 }
+
+// case trait-effect-rechecked reject
+trait Priced { fn price(self) -> Int }
+type Item { n:Int }
+fn price(x: Item) -> Int needs(output) { print(x.n); x.n }
+strict fn total[T: Priced](x:T) { x.price() }
+fn main() { total(Item(n:5)) }

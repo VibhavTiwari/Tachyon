@@ -178,6 +178,39 @@ fn exercise(tool: List[String], mode: String) -> Result[Int, String] {
     write_file("src/common.ty", common())
 }
 
+fn bounded_methods(tool: List[String]) -> Result[Int,String] {
+    let contracts = join_text([
+        "module contracts\npub trait Priced { fn price(self) -> Int }\n",
+        "pub fn twice[T: Priced](item: T) -> Int { item.price()*2 }\n"
+    ])
+    let library = join_text([
+        "module items\npub type Ticket { private cents: Int }\n",
+        "pub fn price(item: Ticket) -> Int { item.cents }\n",
+        "pub fn new(n: Int) -> Ticket { Ticket(cents: n) }\n"
+    ])
+    let entry = join_text([
+        "module app\nimport contracts as c\nfrom contracts import Priced as Billable\n",
+        "from items import new\nfn cost[T: Billable](x:T) -> Int { x.price() }\n",
+        "fn price(item: Int) -> Int { 0 }\n",
+        "fn main() { let x = new(40); c.twice(x) + cost(x) }\n"
+    ])
+    write_file("src/contracts.ty",contracts)?
+    write_file("src/app.ty",entry)?
+    for mode in ["--dev","--production"] {
+        write_file("src/items.ty",library)?
+        let cli = [".",mode,"--incremental","-o","ticket"]
+        command(invoke(tool,cli))?
+        check_output(["./ticket"],[],f"trait-client{mode}",0,"120\n")?
+        write_file("src/items.ty",library.split("pub fn price").join("fn price"))?
+        reject(tool,cli,f"private-impl{mode}",["needs a public implementation"])?
+        check_output(["./ticket"],[],f"prior-client{mode}",0,"120\n")?
+        write_file("src/items.ty",library.split("Int { item.cents }").join("Bool { true }"))?
+        reject(tool,cli,f"wrong-method{mode}",["needs an implementation"])?
+    }
+    write_file("src/app.ty",app())?
+    command(["/bin/rm","src/contracts.ty","src/items.ty"])
+}
+
 fn private_fields(tool: List[String]) -> Result[Int,String] {
     let library = join_text([
         "module wallet\npub type Balance { private amount: Int, label: String }\n",
@@ -346,6 +379,7 @@ fn run() -> Result[Int, String] {
     for mode in ["--dev", "--production"] { exercise(tool, mode)? }
     import_objects(tool)?
     private_fields(tool)?
+    bounded_methods(tool)?
     diagnostics(tool)?
     print("Project and user test checks passed.")
     Ok(0)

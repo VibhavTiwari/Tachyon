@@ -1,0 +1,196 @@
+// A trait describes callable shapes. An argument to a bounded function
+// supplies a direct target for every method, even methods the body omits.
+// The trait descriptor is a compile-time type name, never a runtime value.
+fn trait_header(p) -> Bool {
+    mem(p) == 270 and mem(p+4) == 270 and mem(p+8) == 123 and isname(mem(p+1),"trait")
+}
+
+fn trait_bounds(formal) {
+    var head = 0
+    var count = 0
+    while true {
+        let id = name()
+        let t = mem(id+4)
+        if kind(t) != 34 { namederror(id,"is not a trait. Declare its methods with 'trait Name { ... }'.") }
+        var b = head
+        while b != 0 {
+            if mem(b+1) == t { namederror(id,"already appears in this bound.") }
+            b = mem(b)
+        }
+        let link = alloc(2)
+        poke(link,head)
+        poke(link+1,t)
+        head = link
+        count = count+1
+        if not accept(43) { break }
+        if count >= 16 { fail("Combine at most sixteen traits on one input.") }
+    }
+    poke(formal+1,head)
+    0
+}
+
+fn trait_find(bounds,key) {
+    var b = bounds
+    var result = 0
+    while b != 0 {
+        var f = mem(mem(b+1)+1)
+        while f != 0 {
+            if mem(f+8) == key {
+                if result != 0 { namederror(key,"is required twice. Use distinct method names.") }
+                result = f
+            }
+            f = mem(f+7)
+        }
+        b = mem(b)
+    }
+    result
+}
+
+fn trait_declare() {
+    advance()
+    let t = mem(name()+4)
+    expect(123)
+    var count = 0
+    while token() != 125 {
+        if count >= 128 { fail("Split this trait into smaller interfaces.") }
+        expect(300)
+        let id = field_spelling(name())
+        var prior = mem(t+1)
+        while prior != 0 {
+            if mem(prior+8) == id { namederror(id,"already names a method of this trait.") }
+            prior = mem(prior+7)
+        }
+        let f = newfn()
+        poke(f+8,id)
+        expect(40)
+        if not word("self") { fail("Start a trait method with its receiver, like 'fn price(self) -> Int'.") }
+        poke(paramposition(f,0),field_spelling(name()))
+        var n = 1
+        while accept(44) {
+            if n >= 16 { fail("A method takes up to sixteen inputs including self.") }
+            let label = field_spelling(name())
+            for i in 0 until n {
+                if paramname(f,i) == label { namederror(label,"already names a method input.") }
+            }
+            expect(58)
+            poke(paramposition(f,n),label)
+            poke(paramposition(f,n)+1,type_value())
+            n = n+1
+        }
+        expect(41)
+        expect(262)
+        poke(f+3,n)
+        poke(f+4,readtype())
+        poke(f+7,mem(t+1))
+        poke(t+1,f)
+        count = count+1
+        if not accept(59) and not accept(44) and token() != 125 and not newline() {
+            fail("Put the next method on a new line. Define method bodies as ordinary functions.")
+        }
+    }
+    if count == 0 { fail("Declare at least one method in this trait.") }
+    expect(125)
+    0
+}
+
+// The implementation belongs to the receiver's file. A project package
+// cannot silently replace another package's implementation with a helper.
+fn trait_implementation(t,method) {
+    let key = mem(method+8)
+    var id = key
+    if mem(137) != 0 and mem(137) != 83 {
+        let base = if kind(t) == 31 and mem(t+6) != 0 { mem(t+6) } else { t }
+        let owner = module_at(mem(mem(base+10)+2))
+        let b = module_lookup(owner,key)
+        if b == 0 or mem(b+4) != 1 or mem(b+5) != owner or (owner != mem(132) and mem(b+3) == 0) {
+            namederror(key,"needs a public implementation in the file that declares the receiver.")
+        }
+        id = mem(b+2)
+    }
+    var f = mem(id+3)
+    var match_count = 0
+    var target = 0
+    while f != 0 {
+        if mem(f+3) == mem(method+3) and paramtype(f,0) == t and
+           mem(f+49) == mem(method+4) and mem(f+44) == 0 and range_inputs(f) == 0 and
+           mem(f+43) == 0 and mem(f+48) == 0 and mem(f+51) == 0 {
+            var i = 1
+            while i < mem(f+3) and paramtype(f,i) == paramtype(method,i) and parameter_label(f,i) == paramname(method,i) {
+                i = i+1
+            }
+            if i == mem(f+3) {
+                target = f
+                match_count = match_count+1
+            }
+        }
+        f = mem(f+50)
+    }
+    if match_count == 0 { namederror(key,"needs an implementation with this receiver, explicit types, labels and result.") }
+    if match_count > 1 { namederror(key,"matches more than one implementation. Give this receiver a unique method.") }
+    target
+}
+
+fn trait_check(formal,actual) {
+    let bounds = mem(formal+1)
+    var b = bounds
+    while b != 0 {
+        if kind(actual) != 31 and kind(actual) != 32 and kind(actual) != 33 {
+            fail("Use a record or an enum for this trait input.")
+        }
+        let t = mem(b+1)
+        if kind(actual) == 33 {
+            var p = mem(actual+1)
+            while p != 0 and mem(p+1) != t { p = mem(p) }
+            if p == 0 { namederror(mem(t+4),"must also be required by the calling type parameter.") }
+        }
+        var f = mem(t+1)
+        while f != 0 {
+            if trait_find(mem(b),mem(f+8)) != 0 { namederror(mem(f+8),"is required by two traits. Use distinct method names.") }
+            if kind(actual) != 33 { trait_implementation(actual,f) }
+            f = mem(f+7)
+        }
+        b = mem(b)
+    }
+    0
+}
+
+// Resolve in the current generic substitution, including closure bodies.
+// Keep the fast path for ordinary calls in the caller.
+fn trait_method(t,key) {
+    var arg = mem(147)
+    var result = 0
+    while arg != 0 {
+        if typ(arg) == t and mem(mem(arg+2)+1) != 0 {
+            let method = trait_find(mem(mem(arg+2)+1),key)
+            if method != 0 { result = method; break }
+        }
+        arg = mem(arg+5)
+    }
+    result
+}
+
+fn trait_call(method,receiver) -> Int {
+    let t = typ(receiver)
+    let abstract = kind(t) == 33
+    let target = if abstract { method } else { trait_implementation(t,method) }
+    var tail = receiver
+    expect(40)
+    for i in 1 until mem(method+3) {
+        if i > 1 { expect(44) }
+        if token() == 270 and mem(mem(3)+4) == 58 {
+            let label = field_spelling(name())
+            if label != paramname(method,i) { namederror(label,"does not match this method input.") }
+            expect(58)
+        }
+        let expected = paramtype(method,i)
+        let arg = expr(1,1,expected)
+        need(typ(arg),expected)
+        linknodes(tail,arg)
+        tail = arg
+    }
+    expect(41)
+    // An uninstantiated template is checked once with formal receivers.
+    // Its calls have signatures only. This tree is never linked.
+    if abstract { ir(12,method,receiver,0,0,mem(method+4)) }
+    else { checked_call(target,receiver) }
+}
