@@ -25,6 +25,7 @@ compiler/diagnostics.ty
 compiler/encoding.ty
 compiler/files.ty
 compiler/generic.ty
+compiler/guarantees.ty
 compiler/host.ty
 compiler/image.ty
 compiler/incremental.ty
@@ -76,6 +77,7 @@ docs/development.md
 docs/distributed.md
 docs/files.md
 docs/first-use.md
+docs/guarantees.md
 docs/json.md
 docs/l2.md
 docs/language.md
@@ -310,6 +312,7 @@ tests-native/gates/src/io.ty
 tests-native/gates/src/main.ty
 tests-native/gates/src/ownership.ty
 tests-native/gates/src/rewrites.ty
+tests-native/guarantees.cases
 tests-native/hooks.ty
 tests-native/host.ty
 tests-native/inference.cases

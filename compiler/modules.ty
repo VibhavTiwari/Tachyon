@@ -193,7 +193,7 @@ fn module_visit(m,depth) -> Int {
         } else {
             var exported = 0
             if word("pub") and mem(137) != 83 { exported = 1; advance() }
-            if word("macro") and mem(mem(3)+4) == 300 { advance() }
+            if (word("macro") or word("strict")) and mem(mem(3)+4) == 300 { advance() }
             if token() == 300 {
                 advance()
                 let id = name()
@@ -266,7 +266,7 @@ fn module_tokens(m) {
     var testing = false
     while p < mem(m+7) {
         poke(3,p)
-        if level == 0 and word("pub") and (mem(p+4) == 300 or (mem(p+4) == 270 and isname(mem(p+5),"macro") and mem(p+8) == 300)) { p = p+4; continue }
+        if level == 0 and word("pub") and (mem(p+4) == 300 or (mem(p+4) == 270 and (isname(mem(p+5),"macro") or isname(mem(p+5),"strict")) and mem(p+8) == 300)) { p = p+4; continue }
         if level == 0 and word("test") and mem(p+4) == 273 {
             if mem(137) != 84 {
                 poke(3,p+8)

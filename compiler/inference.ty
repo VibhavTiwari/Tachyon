@@ -48,6 +48,7 @@ fn inferred_target(base,head) -> Int {
                 poke(f+5,mem(base+5))
                 poke(f+8,module_private(mem(base+8)))
                 poke(f+43,mem(base+43))
+                poke(f+52,mem(base+52))
                 poke(f+47,mem(base+47))
                 for i in 0 until mem(base+3) {
                     let dest = paramposition(f,i)

@@ -1,0 +1,145 @@
+// case strict-chain pass 25\n
+strict fn square(x) { x * x }
+strict fn next(n) { (n + 1).square() }
+fn main() { next(4) }
+
+// case strict-generic pass 9\n
+strict fn keep[T](x: T) -> T { x }
+strict fn saved(n) { keep(n) }
+fn main() { saved(9) }
+
+// case strict-loop pass 10\n
+strict fn total(n) {
+    var sum = 0
+    for i in 1 to n { sum = sum + i }
+    sum
+}
+fn main() { total(4) }
+
+// case strict-heap reject
+strict fn pair(n) { [n, n] }
+fn main() { pair(1)[0] }
+
+// case strict-indirect-heap reject
+fn pair(n) needs() { [n, n] }
+strict fn head(n) { pair(n)[0] }
+fn main() { head(1) }
+
+// case strict-unused-branch reject
+strict fn reject_me() { if false { print(0) } }
+fn main() { 1 }
+
+// case strict-free-call reject
+fn read_value() { input[Int]() }
+strict fn get() { read_value() }
+fn main() { get() }
+
+// case effects-clock pass true\n
+permissions { clock }
+fn now() needs(clock) { monotonic_us() }
+fn main() needs(clock) { now() >= 0 }
+
+// case effects-grant-absent reject
+fn now() needs(clock) { monotonic_us() }
+fn main() { now() }
+
+// case effects-grant-empty reject
+permissions {}
+fn now() needs(clock) { monotonic_us() }
+fn main() { now() }
+
+// case effects-grant-insufficient reject
+permissions { clock }
+fn now() needs() { monotonic_us() }
+fn main() { now() }
+
+// case effects-indirect reject
+fn speak(x) needs(output) { print(x) }
+fn silent() needs() { 5.speak() }
+fn main() { silent() }
+
+// case effects-indirect-argument reject
+strict fn keep(x) { x }
+fn silent() needs() { keep(input()) }
+fn main() { silent() }
+
+// case effects-input-only pass 42\n
+// stdin 42
+fn read_value() needs(input) { input[Int]() }
+fn main() { read_value() }
+
+// case effects-prompt-output pass Age 42\n
+// stdin 42
+fn age() needs(input, output) { input[Int]("Age ") }
+fn main() { age() }
+
+// case effects-prompt-undeclared reject
+fn age() needs(input) { input[Int]("Age ") }
+fn main() { age() }
+
+// case effects-duplicate reject
+fn main() needs(clock, clock) { 42 }
+
+// case effects-unknown reject
+fn main() needs(magic) { 42 }
+
+// case effects-typed-reader pass 43\n
+// stdin 42
+fn next() -> Int needs(input) fails(String) {
+    let value = read_input[Int]()?
+    Ok(value + 1)
+}
+fn main() {
+    match next() {
+        Ok(n) => n
+        Err(reason) => 0
+    }
+}
+
+// case effects-typed-error pass -1\n
+fn check(x) -> Int needs() fails(String) {
+    if x > 0 { Ok(x) } else { Err("too small") }
+}
+fn main() {
+    match check(-2) {
+        Ok(n) => n
+        Err(reason) => -1
+    }
+}
+
+// case effects-error-mismatch reject
+fn check(x) -> Int fails(String) { Err(false) }
+fn main() { 0 }
+
+// case effects-error-unwrapped reject
+fn check(x) -> Int fails(String) { x }
+fn main() { 0 }
+
+// case effects-error-no-success reject
+fn check(x) fails(String) { x }
+fn main() { 0 }
+
+// case strict-overload-select pass 42\n
+strict fn choose(x: Int) { x + 1 }
+fn choose(x: Bool) needs(output) { print(x) }
+strict fn main() { choose(41) }
+
+// case strict-overload-deny reject
+strict fn choose(x: Int) { x + 1 }
+fn choose(x: Bool) needs(output) { print(x) }
+strict fn main() { choose(true) }
+
+// case strict-unsupported reject
+strict fn prefix(xs: List[Int]) { xs.slice(0, 1) }
+fn main() { 0 }
+
+// case strict-inferred-target pass true\n
+strict fn keep(x) { x }
+strict fn main() {
+    let n = keep(1)
+    keep(n == 1)
+}
+
+// case strict-generic-heap reject
+strict fn pair[T](x: T) { [x, x] }
+fn main() { pair(1)[0] }
