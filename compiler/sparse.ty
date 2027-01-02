@@ -1,0 +1,114 @@
+// Skip a run of empty workspace words. Only the first candidate is
+// checked eagerly. Never read beyond either the captured loop bound
+// or the workspace. A later out-of-bounds access still takes its turn
+// after the earlier nonzero entries (which may break, write or trap).
+fn sparse_guard(stmt,counter) -> Bool {
+    let test = if mem(stmt) == 5 { mem(stmt+1) } else { 0 }
+    let op = mem(test+1)
+    let a = mem(test+2)
+    let b = mem(test+3)
+    mem(stmt) == 5 and mem(stmt+3) == 0 and mem(guard_value(mem(stmt+2))) == 7 and
+        mem(test) == 9 and (op == 256 or op == 257 or op == 60 or op == 62 or op == 258 or op == 259) and
+        cg_simple(a) and cg_simple(b) and typ(a) == 1 and typ(b) == 1 and
+        not cg_range_slot(a,counter) and not cg_range_slot(b,counter)
+}
+
+// At most one optional break on loop-invariant reads between hits.
+// The body must otherwise do nothing at zero. Both bindings are fresh.
+fn sparse_match(first,counter) -> Bool {
+    if mem(first) != 3 or mem(first+3) != 0 { false }
+    else {
+        let sum = mem(first+2)
+        let read = mem(first+5)
+        let call = if read != 0 and mem(read) == 3 { mem(read+2) } else { 0 }
+        let arm = if call != 0 { mem(read+5) } else { 0 }
+        let test = if arm != 0 and mem(arm) == 5 { mem(arm+1) } else { 0 }
+        let value = mem(test+2)
+        let zero = mem(test+3)
+        let op = mem(test+1)
+        mem(sum) == 9 and mem(sum+1) == 43 and typ(sum) == 1 and
+            cg_simple(mem(sum+2)) and typ(mem(sum+2)) == 1 and not cg_range_slot(mem(sum+2),counter) and
+            cg_range_slot(mem(sum+3),counter) and call != 0 and mem(read) == 3 and mem(read+3) == 0 and
+            cg_byte_action(call,6) and cg_range_slot(mem(call+2),mem(first+1)) and
+            mem(arm) == 5 and mem(arm+3) == 0 and mem(arm+5) == 0 and mem(test) == 9 and
+            (op == 62 or op == 60 or op == 257) and cg_range_slot(value,mem(read+1)) and
+            mem(zero) == 1 and mem(zero+1) == 0
+    }
+}
+
+fn sparse_body(n,free) -> Bool {
+    let counter = mem(n+1)
+    let start = mem(n+2)
+    let step = mem(n+4)
+    let body = mem(n+7)
+    let head = mem(body+1)
+    if not machine_x86() or mem(11) != 112 or mem(157) > 15 or mem(start) != 1 or
+        mem(start+1) < 0 or mem(step) != 1 or mem(step+1) != 1 or mem(body) != 4 or head == 0 { false }
+    else {
+        let first = if sparse_guard(head,counter) { mem(head+5) } else { head }
+        if first == 0 or not sparse_match(first,counter) { false }
+        else {
+            if first != head { cg_discard(head,free+2) }
+            cg_expr(mem(first+2),free+2,0)
+            emit(3544448746) // x10 = capacity in words
+            r_cmp(0,10)
+            cg_test(2,rt("err_bounds"))
+            cg_load(1,31,free)
+            cg_load(9,31,counter)
+            r_sub(1,1,9)
+            if mem(n) == 18 { r_sub_imm(1,1,1) }
+            emit(2520)
+            // x1 <= final iteration - counter. Both sums are exact.
+            r_add(9,9,1)
+            cg_save(9,counter)
+            cg_save(0,mem(first+1))
+            let read = mem(first+5)
+            cg_save(2,mem(read+1))
+            cg_discard(mem(read+5),free+2)
+            true
+        }
+    }
+}
+
+// SSE2. x0 is the checked index and x1 the number of later iterations.
+// Keep one in-bounds candidate even at the end of an all-zero span.
+// Compare both 32-bit halves of each word before packing to a mask.
+// Only a nonzero mask reaches BSF. Re-read after every source update.
+fn x86_sparse_words() {
+    x86_3(77,41,231)     // sub r15,r12
+    x86_3(73,255,207)    // dec r15
+    x86_3(77,57,239)     // cmp r15,r13
+    x86_4(77,15,71,253)  // cmova r15,r13
+    x86_get(0,26)
+    x86_4(74,141,12,224) // lea rcx,[rax+r12*8]
+    x86_3(69,49,237)     // xor r13d,r13d
+    x86_4(102,15,239,228)
+    x86_4(73,131,255,8)  // group: cmp r15,8
+    x86_2(114,92)        // jb tail
+    x86_4(243,66,15,111); x86_2(4,233)
+    for i in 1 to 3 {
+        x86_4(243,66,15,111); x86_3(68+8*i,233,16*i)
+    }
+    for i in 0 until 4 { x86_4(102,15,118,196+8*i) }
+    x86_4(102,15,107,193)
+    x86_4(102,15,107,211)
+    x86_4(102,15,99,194)
+    x86_4(102,15,215,192)
+    x86_byte(53); x86_u32(65535)
+    x86_2(117,10)        // jne found
+    x86_4(73,131,197,8)
+    x86_4(73,131,239,8)
+    x86_2(235,174)       // jmp group
+    x86_3(15,188,192)    // found: bsf eax,eax
+    x86_2(209,232)       // shr eax,1
+    x86_3(73,1,197)
+    x86_2(235,18)        // jmp load
+    x86_3(73,255,197)    // next: inc r13
+    x86_3(73,255,207)
+    x86_4(74,131,60,233); x86_byte(0) // tail: cmp [rcx+r13*8],0
+    x86_2(117,5)
+    x86_3(77,133,255)
+    x86_2(117,238)       // jne next
+    x86_4(78,139,52,233) // load: mov r14,[rcx+r13*8]
+    x86_3(77,1,236)      // add r12,r13
+}

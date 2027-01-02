@@ -1,0 +1,95 @@
+// case sparse-full-blocks pass 21474836481\n
+fn scan(base,n) {
+    var total = 0
+    for i in 0 until n {
+        let slot = base+i
+        let v = mem(slot)
+        if v != 0 { total = total+v }
+    }
+    total
+}
+fn main() {
+    workspace(36)
+    poke(10,4294967296)
+    poke(17,-1)
+    poke(30,17179869184)
+    poke(35,2)
+    scan(3,33)
+}
+
+// case sparse-reload-written-next pass 9\n
+fn scan(base,n) {
+    var count = 0
+    for i in 0 until n {
+        let slot = base+i
+        let v = mem(slot)
+        if v > 0 {
+            count = count+1
+            if i < 16 { poke(slot+1,1) }
+        }
+    }
+    count
+}
+fn main() { workspace(17); poke(8,1); scan(0,17) }
+
+// case sparse-early-break pass 0\n9\n
+fn take(base,n,budget) {
+    var left = budget
+    for i in 0 to n {
+        if left == 0 { break }
+        let slot = base+i
+        let v = mem(slot)
+        if v > 0 { left = left-v }
+    }
+    left
+}
+fn main() { workspace(17); poke(16,1); print(take(0,100,1)); take(-1,-1,9) }
+
+// case sparse-index-guard pass 0\n
+fn gated(base,n) {
+    var count = 0
+    for i in 0 to n {
+        if i == 2 { break }
+        let slot = base+i
+        let v = mem(slot)
+        if v != 0 { count = count+1 }
+    }
+    count
+}
+fn main() { workspace(25); poke(22,1); gated(0,24) }
+
+// case sparse-later-bounds bounds
+fn scan(base,n) {
+    var total = 0
+    for i in 0 to n {
+        let slot = base+i
+        let v = mem(slot)
+        if v < 0 { total = total+v }
+    }
+    total
+}
+fn main() { workspace(17); scan(0,17) }
+
+// case sparse-before-bounds overflow
+fn scan(base,n) {
+    var total = 9223372036854775807
+    for i in 0 until n {
+        let slot = base+i
+        let v = mem(slot)
+        if v > 0 { total = total+v }
+    }
+    total
+}
+fn main() { workspace(34); poke(33,1); scan(0,99) }
+
+// case sparse-literal-head pass 17\n
+fn literals(n) {
+    for i in 0 until n { 9223372036854775807 }
+    for i in 0 until n {
+        let slot = 0+i
+        let v = mem(slot)
+        9223372036854775807
+    }
+    17
+}
+fn main() { workspace(1); literals(1) }

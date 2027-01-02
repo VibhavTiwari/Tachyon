@@ -81,6 +81,7 @@ compiler/rv.ty
 compiler/select.ty
 compiler/sha.ty
 compiler/sorting.ty
+compiler/sparse.ty
 compiler/strings.ty
 compiler/targets.ty
 compiler/tensors.ty
@@ -456,6 +457,7 @@ tests-native/retest.ty
 tests-native/safety.cases
 tests-native/scalar_choice.cases
 tests-native/security.ty
+tests-native/sparse.cases
 tests-native/stability.ty
 tests-native/system.cases
 tests-native/targets.ty
