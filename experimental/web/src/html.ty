@@ -1,0 +1,60 @@
+module html
+
+// Text data can only enter text nodes or double-quoted attributes.
+// Escape ampersands first, including those in pre-existing entities.
+fn encoded(value: String) -> String {
+    let body = value.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;")
+    body.split("\"").join("&quot;").split("'").join("&#39;")
+}
+
+fn choice(option: OptionButton) -> String {
+    let value = encoded(option.value)
+    let label = encoded(option.label)
+    let state = if option.active { "true" } else { "false" }
+    f"<button type=\"submit\" name=\"view\" value=\"{value}\" aria-pressed=\"{state}\">{label}</button>"
+}
+
+fn element(item: Component) -> String {
+    match item {
+        Heading(text) => f"<h1>{encoded(text)}</h1>"
+        Paragraph(text) => f"<p>{encoded(text)}</p>"
+        Disclosure(info) => {
+            let title = encoded(info.title)
+            let body = encoded(info.body)
+            f"<details><summary>{title}</summary><p>{body}</p></details>"
+        }
+        Filters(options) => {
+            var parts = ["<form method=\"get\" aria-label=\"Choose a view\">"]
+            for option in options { parts = parts.push(choice(option)) }
+            parts.push("</form>").join("")
+        }
+    }
+}
+
+fn styles() -> String {
+    [
+        "body{margin:0;background:#f5f7fa;color:#182738;font:1.1rem/1.6 system-ui,sans-serif}",
+        "main{max-width:40rem;margin:auto;padding:7vh 5vw;overflow-wrap:anywhere}",
+        "h1{font-size:clamp(2rem,6vw,3.25rem);letter-spacing:-.04em;line-height:1.1;margin:0}",
+        "p{color:#47596c}form{display:flex;flex-wrap:wrap;gap:.5rem;margin:2rem 0}",
+        "details,button{border:1px solid #becbd8;background:white;border-radius:.8rem}",
+        "button{color:inherit;cursor:pointer;font:inherit;padding:.5rem 1.1rem}",
+        "button[aria-pressed=true]{background:#114881;color:white;border-color:#114881}",
+        "details{margin:.75rem 0;padding:1rem 1.25rem}details p{margin-bottom:0}",
+        "summary{cursor:pointer;font-weight:600}summary::marker{color:#1b5c9e}",
+        ":focus-visible{outline:3px solid #b54708;outline-offset:3px}"
+    ].join("")
+}
+
+// All tag names, attributes, styles and form destinations are fixed.
+// The browser submits to the document's own URL.
+pub fn render_page(title: String, items: List[Component]) -> String {
+    var parts = [
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'\">",
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+        f"<title>{encoded(title)}</title><style>{styles()}</style></head><body><main>"
+    ]
+    for item in items { parts = parts.push(element(item)) }
+    parts.push("</main></body></html>").join("\n")
+}

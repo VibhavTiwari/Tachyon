@@ -1,0 +1,89 @@
+module main
+from html import render_page
+
+type OptionButton { value: String, label: String, active: Bool }
+type Detail { title: String, body: String }
+enum Component { Heading(String), Paragraph(String), Disclosure(Detail), Filters(List[OptionButton]) }
+
+enum View { Everything, Morning, Afternoon }
+type Session { info: Detail, morning: Bool }
+
+// Accept only the three complete queries emitted by the form.
+fn view(query: String) -> Result[View,String] {
+    if query == "" or query == "view=all" { return Ok(Everything) }
+    if query == "view=am" { return Ok(Morning) }
+    if query == "view=pm" { return Ok(Afternoon) }
+    Err("Choose all, morning or afternoon.")
+}
+
+fn agenda(state: View) -> String {
+    let am = match state { Morning => true, _ => false }
+    let pm = match state { Afternoon => true, _ => false }
+    let options = [
+        OptionButton(value: "all",label: "All day",active: not am and not pm),
+        OptionButton(value: "am",label: "Morning",active: am),
+        OptionButton(value: "pm",label: "Afternoon",active: pm)
+    ]
+    let sessions = [
+        Session(morning: true,info: Detail(title: "09:30   Sketch a language",body: "Bring one code example you wish was easier to read.")),
+        Session(morning: true,info: Detail(title: "11:00   Make a small compiler",body: "Turn a simple calculation into a binary you can run.")),
+        Session(morning: false,info: Detail(title: "14:00   Test the limits",body: "Try a large number and check that overflow stops the calculation.")),
+        Session(morning: false,info: Detail(title: "16:00   Questions & demos",body: "Show the group what you built and ask for feedback."))
+    ]
+    var items = [Heading("Compiler workshop"),Paragraph("Select a session to see what to bring."),Filters(options)]
+    for session in sessions {
+        if (session.morning and not pm) or (not session.morning and not am) {
+            items = items.push(Disclosure(session.info))
+        }
+    }
+    render_page("Compiler workshop",items)
+}
+
+fn main() {
+    let cgi = match get_env("GATEWAY_INTERFACE") { Ok(_) => true, Err(_) => false }
+    let query = if cgi { match get_env("QUERY_STRING") { Ok(q) => q, Err(_) => "" } }
+        else { match arg(0) { Ok(q) => q, Err(_) => "" } }
+    match view(query) {
+        Ok(state) => {
+            if cgi { print("Content-Type: text/html; charset=utf-8\n") }
+            print(agenda(state))
+            quit(0)
+        }
+        Err(error) => {
+            if cgi { print("Status: 400 Bad Request\nContent-Type: text/plain; charset=utf-8\n") }
+            print(error)
+            quit(if cgi { 0 } else { 1 })
+        }
+    }
+}
+
+test "only the submitted view is rendered" {
+    let all = agenda(Everything)
+    let early = agenda(Morning)
+    let late = agenda(Afternoon)
+    assert all.split("<details>").len() == 5
+    assert early.split("<details>").len() == 3
+    assert early.split("14:00").len() == 1
+    assert late.split("09:30").len() == 1
+    assert late.split("Questions &amp; demos").len() == 2
+    assert late.split("aria-pressed=\"true\"").len() == 2
+}
+
+test "query state is explicit and rejects extra inputs" {
+    for query in ["","view=all","view=am","view=pm"] {
+        assert match view(query) { Ok(_) => true, Err(_) => false }
+    }
+    for query in ["view=am&view=pm","view=<script>","view=%00","bad"] {
+        assert match view(query) { Ok(_) => false, Err(_) => true }
+    }
+}
+
+test "content remains text in titles, attributes, buttons and disclosures" {
+    let data = "</title><script>'\"&é"
+    let option = OptionButton(value: data,label: data,active: true)
+    let info = Detail(title: data,body: data)
+    let page = render_page(data,[Heading(data),Paragraph(data),Filters([option]),Disclosure(info)])
+    assert page.split("<script>").len() == 1
+    assert page.split("&lt;/title&gt;&lt;script&gt;&#39;&quot;&amp;é").len() == 8
+    assert page.split("</title>").len() == 2
+}

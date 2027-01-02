@@ -15,3 +15,33 @@ Each function in the file becomes a public export with the same name. Include a 
 The compiler type-checks the source, then emits WebAssembly from the checked expressions. The first target supports `Int`, `Bool`, direct calls, local variables, checked arithmetic, comparisons, short-circuit logic, early returns, `if`, `while` and `for` ranges. Overflow, division by zero and a zero range step trap. The host controls stack and execution limits. Apply a time budget to untrusted workloads.
 
 Use a single file with unique function names. Leave out generics, closures, collections, strings, I/O, `break` and `continue`. The tool rejects unsupported operations even in unused functions. Keep source and output under 64 MiB each. The `--production` flag builds the tool itself. This experimental target has one checked emission path.
+
+## Render a browser page
+
+Build and preview the workshop schedule. Open the resulting HTML files in a browser.
+
+```
+./bin/tachyon experimental/web --production -o build/agenda
+./build/agenda > build/agenda.html
+./build/agenda view=pm > build/afternoon.html
+```
+
+The browser opens and closes session details without scripts. A static file keeps the view chosen at build time. To make the filter buttons change the schedule, configure a CGI server to run the compiled `agenda` binary for this page. It detects `GATEWAY_INTERFACE`, reads `QUERY_STRING` and writes the response headers and body. No database or session cookie is needed. The selected view lives in the URL.
+
+| Request query | Result |
+| --- | --- |
+| Empty or `view=all` | All four sessions |
+| `view=am` | The two morning sessions |
+| `view=pm` | The two afternoon sessions |
+| Other values or repeated fields | HTTP 400 |
+
+In [the example](../experimental/web/src/main.ty), a `View` selects which components appear. The [renderer](../experimental/web/src/html.ty) accepts headings, paragraphs, expandable details and a GET form with labelled buttons. For example, in the same project you can write
+
+```tachyon
+fn preview() {
+    let session = Detail(title: "Q&A", body: "Bring your questions.")
+    render_page("Schedule", [Heading("Today"), Disclosure(session)])
+}
+```
+
+Pass ordinary UTF-8 strings. The renderer escapes text and attribute values, fixes the form destination to the current page and defines the styles itself. Its API does not accept raw markup, scripts, URLs or event attributes. This example renders HTML on the host. The WebAssembly target above handles separate calculations and has no DOM bindings.

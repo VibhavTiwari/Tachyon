@@ -282,6 +282,9 @@ experimental/training/batch.ty
 experimental/training/learn/dependencies.txt
 experimental/training/learn/src/learn.ty
 experimental/training/network/src/attention.ty
+experimental/web/Tachyon.toml
+experimental/web/src/html.ty
+experimental/web/src/main.ty
 libraries/requests/src/requests.ty
 tests-native/README.md
 tests-native/actor_isolation.ty
