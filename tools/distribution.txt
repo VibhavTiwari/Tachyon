@@ -1,4 +1,7 @@
 README.md
+benchmarks/application/orders.ty
+benchmarks/application/routes.ty
+benchmarks/application/speech.ty
 benchmarks/integer/coupled.ty
 benchmarks/integer/cubes.ty
 benchmarks/integer/modular.ty

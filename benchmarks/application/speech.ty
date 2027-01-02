@@ -1,0 +1,52 @@
+// 10 ms frames of signed, little-endian 16 kHz mono audio.
+// Return a fingerprint of the features and the activity decisions.
+fn receive(limit: Int) -> Int {
+    var size = 0
+    while size <= limit {
+        let n = readin(size,limit+1-size)
+        if n < 0 { quit(2) }
+        if n == 0 { return size }
+        size = size+n
+    }
+    quit(2)
+    0
+}
+
+fn analyse(bytes: Int) -> Int {
+    var previous = 0
+    var noise = 1024
+    var hold = 0
+    var score = 0
+    for frame in 0 until bytes step 320 {
+        var energy = 0
+        var crosses = 0
+        var peak = 0
+        for index in frame until frame+320 step 2 {
+            let word = octet(index)+256*octet(index+1)
+            let sample = if word < 32768 { word } else { word-65536 }
+            let high = sample-previous
+            energy = energy+high*high
+            let magnitude = if sample < 0 { 0-sample } else { sample }
+            if magnitude > peak { peak = magnitude }
+            if (sample < 0) != (previous < 0) { crosses = crosses+1 }
+            previous = sample
+        }
+        let power = energy/160
+        if power > 4*noise and crosses >= 4 and crosses < 140 {
+            hold = 7
+        } else {
+            if hold > 0 { hold = hold-1 }
+            if hold == 0 { noise = (31*noise+power)/32 }
+        }
+        let activity = if hold > 0 { 65537 } else { 0 }
+        score = score+power+peak*257+crosses*19+activity+noise
+    }
+    score
+}
+
+fn main() {
+    workspace(409601)
+    let size = receive(3276800)
+    if size%320 != 0 { quit(2) }
+    analyse(size)
+}
