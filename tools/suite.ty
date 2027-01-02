@@ -12,6 +12,7 @@ fn check(command: List[String]) {
 
 fn additions(temp: String) {
     for mode in ["--dev","--production"] {
+        check(["./bin/tachyon","test","benchmarks/arithmetic/bases.ty",mode])
         check(["./bin/tachyon","test","tools/dev-lsp.ty",mode])
         check(["./bin/tachyon","test","examples/speech",mode])
         check(["./bin/tachyon","run","examples/speech",mode,"--","examples/speech/pairs.tsv"])

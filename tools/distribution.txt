@@ -4,6 +4,7 @@ benchmarks/application/orders.ty
 benchmarks/application/pricing.ty
 benchmarks/application/routes.ty
 benchmarks/application/speech.ty
+benchmarks/arithmetic/bases.ty
 benchmarks/integer/coupled.ty
 benchmarks/integer/cubes.ty
 benchmarks/integer/modular.ty
