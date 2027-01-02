@@ -4,7 +4,7 @@ The [L2 review](l2.md) separates the features tested in both compiler modes from
 
 See [checked functions and values](#checked-functions-and-values), [type inference](#type-inference), [parallel work and data](#parallel-work-and-data) and [experimental contracts and services](#experimental-contracts-and-services) for the new examples.
 
-For applications, try the [responsive form and shared screen state](studio.md), the [WebAssembly target](web.md) and the [persistent price catalog](catalog.md). Run [incremental tests](retest.md) when changing a project.
+For applications, try [an offline web page or a native X11 window](studio.md), the [WebAssembly target](web.md), the [persistent price catalog](catalog.md), [binary key-value storage](keyvalue.md) and [three-voter agreement](quorum.md). Compare [arithmetic and matrix programs](runtime-comparison.md) and [larger application workloads](application-benchmarks.md). Run [incremental tests](retest.md) when changing a project.
 
 See the [core language rules](language.md), [constants and text](#constants-and-text), [sorting and taking items](#sorting-and-taking-items), [generics and borrows](#generics-borrows-and-closures) and [developer commands](development.md).
 
@@ -102,6 +102,30 @@ fn main() {
 ```
 
 A book stores its price. A plan calculates it. Both work with `total` because they supply the required method. The compiler selects that method before the program runs. Use `T: Priced + Named` to require two [traits](modules.md#give-different-types-a-common-interface).
+
+### Borrow two values of the same type
+
+```tachyon
+trait Equivalent { fn same(read self, read other: Self) -> Bool }
+type Point { x: Int }
+
+fn same(read a: Point, read other: Point) -> Bool { a.x == other.x }
+fn equal[T: Equivalent](read a: T, read b: T) -> Bool { a.same(b) }
+
+fn main() {
+    let a = Point(x: 3)
+    let b = Point(x: 4)
+    print(equal(a, a))
+    equal(a, b)
+}
+```
+
+```text
+true
+false
+```
+
+Lowercase `self` names the receiver. Capitalised `Self` means the receiver's type. Here the compiler checks that both inputs are points and lets the caller keep both. See [borrows and last uses](ownership.md).
 
 ### Run a named test
 
@@ -2919,6 +2943,21 @@ fn main() { half(42) }
 ```
 
 The compiler checks that the rule has a bounded cost and uses no heap allocations or collection copies. The running program checks the value before it enters `half`. Passing 41 fails the check. This enforces a condition on an integer. It does not prove the condition for every possible caller.
+
+### Check one argument against another
+
+```tachyon
+fn room(n: Int, max: Int) -> Bool budget(8) { n >= 0 and n <= max }
+fn even(n: Int) -> Bool budget(8) { n % 2 == 0 }
+fn reserve(max: Int, n: Int[1 to 32 where room(max) and even]) { n }
+fn main() { reserve(10, 6) }
+```
+
+```text
+6
+```
+
+The count must be between 1 and 32, fit the available space and be even. All arguments are evaluated before checking the rules. Passing 12 with ten places available fails at entry. Use [immutable limits](guarantees.md) so the condition cannot change after the check.
 
 ### Read a resource before handing it over
 
