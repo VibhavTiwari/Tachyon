@@ -240,7 +240,10 @@ fn seq_method(id, args, source, k) {
         native("rt_heap_pop", args, source, 0)
     } else if growable and (isname(id, "push") or isname(id, "append") or isname(id, "push_back")) {
         need(typ(second), itemtype(source))
-        if k == 20 and layout(source) == 0 {
+        if source == 15 {
+            require_runtime(75)
+            native("rt_byte_push",args,source,11)
+        } else if k == 20 and layout(source) == 0 {
             require_runtime(51)
             native("rt_push",args,source,11)
         } else { seq_native("rt_push", "rt_byte_push", args, source, 4) }

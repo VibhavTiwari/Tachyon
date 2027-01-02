@@ -112,3 +112,54 @@ fn byte_vectors(kind,scale) {
     cg_test(1,tail)
     cg_when(done,pos(),0)
 }
+
+// Every .byte.copy caller has already allocated a distinct destination.
+// Keep x9 and x10 as cursors so the x86 path has two register addresses.
+fn byte_copy_group(width) {
+    if machine_x86() { emit(if width == 64 {2407} else {2406}) }
+    else if width == 64 {
+        emit(2906653984) // ldp q0,q1,[x9]
+        emit(2906721570) // ldp q2,q3,[x9,#32]
+        emit(2902459712) // stp q0,q1,[x10]
+        emit(2902527298) // stp q2,q3,[x10,#32]
+    } else {
+        emit(1035993376) // ldr q0,[x9]
+        emit(1031799104) // str q0,[x10]
+    }
+    r_add_imm(9,9,width)
+    r_add_imm(10,10,width)
+    r_sub_imm(11,11,width)
+}
+
+fn x86_byte_copy(word) {
+    let count = if word == 2407 {4} else {1}
+    for v in 0 until count { x86_matrix_mem(243,111,v,9,v*16) } // movdqu
+    for v in 0 until count { x86_matrix_mem(243,127,v,10,v*16) }
+}
+
+fn byte_copy_blocks() {
+    r_mov_imm(7,16)
+    r_cmp(6,7)
+    r_b_cond(3,".byte.tail")
+    r_mov(9,4)
+    r_mov(10,5)
+    r_mov(11,6)
+    r_mov_imm(7,64)
+    r_label(".byte.large")
+    r_cmp(11,7)
+    r_b_cond(3,".byte.small")
+    byte_copy_group(64)
+    r_b(".byte.large")
+    r_label(".byte.small")
+    r_mov_imm(7,16)
+    r_label(".byte.block")
+    r_cmp(11,7)
+    r_b_cond(3,".byte.remainder")
+    byte_copy_group(16)
+    r_b(".byte.block")
+    r_label(".byte.remainder")
+    r_mov(4,9)
+    r_mov(5,10)
+    r_mov(6,11)
+    0
+}
