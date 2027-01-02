@@ -367,3 +367,39 @@ fn choose(n) {
     if n == 1 { p[0] + 1 } else { p[1] }
 }
 fn main() { print(choose(1)); print(choose(2)); choose(4) }
+
+// case scalar-wide-record-argument-order pass 9\n3\n5\n75\n
+type Event {
+    a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int
+}
+fn show(n) { print(n); n }
+fn main() {
+    var source = 7
+    let e = Event(i: show(9), b: source, a: show(3), c: 0, f: 0,
+        d: 1, g: 2, h: 3, e: show(5))
+    source = 8
+    e.b*10 + e.e
+}
+
+// case scalar-wide-record-whole-value-and-capture pass 28\n
+type Entry {
+    a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int
+}
+fn read(e: Entry) { e.a+e.i }
+fn main() {
+    let e = Entry(a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9)
+    let captured = fn(x) { x+e.i }
+    let alias = e
+    read(alias)+captured(e.i)
+}
+
+// case scalar-wide-record-missed-field-trap overflow 9\n
+type Data {
+    a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int
+}
+fn show(n) { print(n); n }
+fn main() {
+    let data = Data(i: show(9), a: 9223372036854775807+1, b: show(2), c: 3,
+        d: 4, e: 5, f: 6, g: 7, h: 8)
+    data.i
+}
