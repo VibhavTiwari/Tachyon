@@ -122,3 +122,18 @@ The tab-separated `FILE.minutes` history groups measurements by start time. At 8
 - The runner schedules a [stress round](../experimental/tasks/host/src/soak.ty) at the start of checks lasting at least one minute and every hour thereafter. Separate local workers keep two 8 MiB tensors live during three bursts from 16 clients, disconnect queued clients, retry rejected requests and swap native counter versions with messages in flight. A failed round fails the run. These controlled scenarios do not simulate every possible network or system failure.
 
 For a quick functional test, `./bin/tachyon run experimental/tasks/host --production -- . test` checks both compiler modes, replays the same 96 requests and two failures twice, then runs a one-second production check. `./bin/tachyon stress` runs just one stress round. See the [release checklist](compatibility.md#rehearsal-and-signing) before collecting evidence.
+
+## First successful result
+
+The [service scheduler](../experimental/services/src/scheduler.ty) exports `race_ok`. One worker runs each candidate. A failure leaves the other workers eligible. The first successful exit observed by the parent wins. Slots are scanned in input order when several results are ready. The parent cancels and waits for every remaining worker before returning a winner. A partial launch, deadline or missing completion marker fails the whole call. If all jobs fail, the error identifies the first observed failure.
+
+```tachyon
+let saved = Snapshot(count: 3, words: [6425153])
+let winner = race_ok([RecordedLines(saved), CountLines("backup.txt")], 250000)?
+print(winner.index)
+print(winner.value)
+```
+
+This example races two line counts with a 250,000-microsecond deadline. The returned index starts at zero. The saved bytes represent two lines. Use `from scheduler import race_ok` in the [service project](../experimental/services/src/main.ty). Run `./bin/tachyon test experimental/services --production` to check partial launches, timeouts and slot reuse.
+
+Submit 1 to 32 independent jobs, with up to 1,000,000 steps per computation and a deadline of 1 to 60,000,000 microseconds. Frame readers are rejected because cancellation cannot put input back. The scope uses the existing shared result area and worker slots starting at zero. Give it exclusive use of those slots. The deadline limits result acceptance. Waiting for cancelled workers can take longer.

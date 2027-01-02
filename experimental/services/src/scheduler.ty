@@ -171,9 +171,10 @@ fn perform(work: Work, task: Task, quantum: Int) -> Result[Int, String] {
 
 fn issue(slot: Int, ticket: Int, work: Work, task: Task, quantum: Int, crash: Bool) -> Bool {
     let base = slot * 2 + 1
-    shared_store(base + 1, 0)
     let pid = worker_fork(slot)
     if pid == 0 {
+        // A failed launch must leave an already occupied slot untouched.
+        shared_store(base + 1, 0)
         if crash { shared_store(base, -1); quit(23) }
         match perform(work, task, quantum) {
             Ok(value) => {
@@ -193,6 +194,68 @@ fn cancel_all(read live: List[Int]) -> Bool {
         if live.at(slot) >= 0 and worker_cancel(slot) == -1 { reaped = false }
     }
     reaped
+}
+
+// Only read a result after a clean child exit and its matching marker.
+// Scope-owned slots remain live until collected or synchronously cancelled.
+pub fn race_ok(jobs: List[Work], timeout_us: Int) -> Result[Winner,String] {
+    let width = jobs.len()
+    if width < 1 or width > 32 { return Err("Race 1 to 32 jobs.") }
+    let options = Plan(..plan(width), quantum: 1000000, deadline: timeout_us)
+    let tasks = prepare(jobs,options)?
+    for job in jobs {
+        match job {
+            Compute(loop) => {
+                if loop.steps > options.quantum { return Err("A race job must fit in one turn.") }
+            }
+            CountFrame(_) => { return Err("A losing reader could consume shared input.") }
+            _ => { 0 }
+        }
+    }
+    reserve(false)?
+    let start = monotonic_us()
+    if start < 0 or start > 9223372036854775807 - timeout_us { return Err("Clock unavailable.") }
+    let deadline = start + timeout_us
+    var live = fill(-1,[width]).flatten()
+    var status = ""
+    var first_failed = -1
+    var winner = -1
+    var pending = 0
+    for i in 0 until width {
+        let now = monotonic_us()
+        if now < start or now >= deadline { status = "Race expired."; break }
+        if not issue(i,i+1,jobs.at(i),tasks.at(i),options.quantum,false) {
+            status = "Could not launch every race worker."
+            break
+        }
+        live = live.update(i,i)
+        pending = pending + 1
+    }
+    while pending > 0 and status == "" and winner < 0 {
+        for i in 0 until width {
+            if live.at(i) < 0 { continue }
+            let code = worker_poll(i)
+            if code == -3 { continue }
+            if code == -1 { status = "Could not collect a race worker."; break }
+            live = live.update(i,-1)
+            pending = pending - 1
+            if code == 0 {
+                if shared_load(2*i+2) != i+1 { status = "Missing completion marker."; break }
+                winner = i
+                break
+            }
+            if first_failed < 0 { first_failed = i }
+        }
+        let now = monotonic_us()
+        if now < start or now >= deadline { status = "Race expired."; break }
+        if pending > 0 and winner < 0 and status == "" and now - start >= 1000 and deadline - now > 2000 {
+            lane_sleep(1)
+        }
+    }
+    if not cancel_all(live) { return Err("Could not confirm race cancellation.") }
+    if status != "" { return Err(status) }
+    if winner < 0 { return Err(f"All jobs failed. First observed failure at index {first_failed}.") }
+    Ok(Winner(index: winner, value: shared_load(2*winner+1)))
 }
 
 // A root owns the restart budgets. A short-lived branch supervisor
