@@ -738,3 +738,30 @@ fn main() {
 fn main() {
     fill(2,[16,16]).matmul(fill(9223372036854775807,[16,16])).at(15,15)
 }
+
+// case tensor-direct-indices-and-list-fallback pass 9\n6\n5\n4\n3\n
+strict fn pick(t: Tensor[Int], row, col) { t.at(row,col) }
+fn main() {
+    print(tensor(9).at())
+    print(pick(tensor([[3,4],[5,6]]).transpose(),1,1))
+    let six = [3,4,5,6].reshape(1,1,1,1,2,2)
+    print(six.at(0,0,0,0,1,0))
+    print(six.at([0,0,0,0,0,1]))
+    six.reshape(1,1,1,1,1,2,2).at(0,0,0,0,0,0,0)
+}
+
+// case tensor-direct-indices-argument-order pass 1\n0\nheld\n
+fn which(i) { print(i); i }
+fn main() {
+    let selected = tensor([["a","b"],["held","d"]]).at(which(1),which(0))
+    print(selected)
+}
+
+// case tensor-direct-indices-rank shape
+fn main() { tensor([[3]]).at(9) }
+
+// case tensor-direct-indices-last-axis bounds
+fn main() { fill(2,[1,1,1,1,1,1]).at(0,0,0,0,0,-1) }
+
+// case tensor-direct-indices-must-be-integers reject
+fn main() { tensor([[3]]).at(true,0) }

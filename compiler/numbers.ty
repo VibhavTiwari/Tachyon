@@ -35,7 +35,7 @@ fn equalshape(a, b) -> Bool {
     x == y
 }
 
-// Variadic axes and dynamic shapes share a single runtime representation.
+// Dynamic shapes and arbitrary-length index packs share a list layout.
 fn tensor_axes(values) {
     let axes = type2(20, 1, 0)
     if values != 0 and mem(values + 5) == 0 and typ(values) == axes {
@@ -265,7 +265,21 @@ fn tensor_operation(id, n) {
     let item = itemtype(typ(n))
     let rest = mem(n + 5)
     if isname(id, "at") {
-        native("rt_at", linknodes(n, tensor_axes(rest)), item, 1)
+        // Keep the receiver, rank and up to six scalar subscripts in
+        // native call arguments. A dynamic list or longer coordinate
+        // sequence uses the arbitrary-rank reader without any rank limit.
+        let rank = countargs(rest)
+        var direct = rank <= 6
+        var axis = rest
+        while direct and axis != 0 {
+            direct = typ(axis) == 1
+            axis = mem(axis+5)
+        }
+        if direct {
+            native("rt_tensor_index", linknodes(n,linknodes(num(rank),rest)), item, 1)
+        } else {
+            native("rt_at", linknodes(n, tensor_axes(rest)), item, 1)
+        }
     } else if isname(id, "dim") {
         tensor_arity(n, 2)
         need(typ(rest), 1)

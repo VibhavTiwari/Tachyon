@@ -749,6 +749,36 @@ fn tensor_dimensions() {
     r_ldr(0, 0, 48)
     r_ret()
 
+    // Variadic scalar indices in x2..x7. Check rank first, then each
+    // coordinate in source order. The checked shape product bounds all
+    // flat prefixes, or a zero axis rejects the access before a load.
+    // Delegate the actual read, including view maps, to the common code.
+    r_label("rt_tensor_index")
+    r_ldr(16,0,16)
+    r_cmp(16,1)
+    r_b_cond(1,"err_shape")
+    r_mov_imm(9,0)
+    r_cmp(1,31)
+    r_b_cond(0,".tensor.direct")
+    for axis in 0 until 6 {
+        r_ldr(16,0,48+axis*8)
+        r_cmp(2+axis,16)
+        r_b_cond(2,"err_bounds")
+        if axis == 0 { r_mov(9,2) }
+        else {
+            r_mul(9,9,16)
+            r_add(9,9,2+axis)
+        }
+        if axis < 5 {
+            r_sub_imm(1,1,1)
+            r_cmp(1,31)
+            r_b_cond(0,".tensor.direct")
+        }
+    }
+    r_label(".tensor.direct")
+    r_mov(1,9)
+    r_b(".tensor.cell")
+
     r_label("rt_at")
     r_ldr(2, 0, 16)
     r_ldr(3, 1, 0)
