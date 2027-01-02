@@ -111,6 +111,7 @@ fn main() {
     }
     check(["./bin/tachyon","run","tools/runtime-match.ty","--production","--",f"{temp}/runtime-controls"])
     check(["./bin/tachyon","run","tools/runtime-match.ty","--production","--","--matrix",f"{temp}/matrix-control"])
+    check(["./bin/tachyon","run","tools/application-match.ty","--production","--",f"{temp}/application-control"])
     check(["./bin/tachyon","hosts"])
     check(["./bin/tachyon","mobile","check"])
     for group in ["bootstrap","actor_isolation","cache","profile","security","budgets","loans","receipts","buffers","projects","inference","collections","orders","stability"] {
