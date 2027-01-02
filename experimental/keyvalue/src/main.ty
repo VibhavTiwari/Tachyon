@@ -1,0 +1,93 @@
+module main
+import kv
+
+fn run(dir: String, action: String) -> Result[Int,String] {
+    if action == "init" { return Ok(kv.create_store(dir)?.revision) }
+    let db = kv.open_store(dir)?
+    if action == "version" { return Ok(db.revision) }
+    if action == "seed" {
+        let batch = [
+            kv.store(kv.utf8("team/sound"),[4,0,255]),
+            kv.store(kv.utf8("team/camera"),[8])]
+        return Ok(kv.commit_store(dir,db.revision,batch)?.revision)
+    }
+    if action == "count" {
+        let found = kv.scan(db,kv.utf8(arg(2)?))?
+        return Ok(found.len())
+    }
+    Err("Choose init, version, seed or count.")
+}
+
+fn main() {
+    workspace(131073)
+    match arg(0) {
+        Ok(dir) => {
+            let action = match arg(1) { Ok(s) => s, Err(_) => "version" }
+            match run(dir,action) {
+                Ok(n) => print(n)
+                Err(problem) => { print(problem); quit(1) }
+            }
+        }
+        Err(_) => { print("Supply a private directory and an action."); quit(1) }
+    }
+}
+
+fn failed(result: Result[kv.Snapshot,String]) -> Bool {
+    match result { Ok(_) => false, Err(_) => true }
+}
+
+fn validate(dir: String) -> Result[Bool,String] {
+    let db = kv.create_store(dir)?
+    if db.revision != 0 or not failed(kv.create_store(dir)) { return Ok(false) }
+    let empty: List[Int] = []
+    let a = kv.utf8("store/")
+    let b = kv.utf8("store/one")
+    let c = kv.utf8("store/two")
+    let other = [0,255]
+    let batch = [kv.store(c,[3]),kv.store(b,[4,0,255]),kv.store(a,empty),kv.store(other,[6])]
+    let first = kv.commit_store(dir,0,batch)?
+    if first.revision != 1 or not failed(kv.commit_store(dir,0,batch)) { return Ok(false) }
+    if not failed(kv.commit_store(dir,1,[kv.erase(a),kv.erase([1])])) { return Ok(false) }
+    if not failed(kv.commit_store(dir,1,[kv.erase(b),kv.store(b,[4])])) { return Ok(false) }
+    if not failed(kv.commit_store(dir,1,[kv.store(a,[256])])) { return Ok(false) }
+    if not failed(kv.commit_store(dir,1,[kv.store(empty,[1])])) { return Ok(false) }
+    if not failed(kv.commit_store(dir,0-2,batch)) { return Ok(false) }
+    let after = kv.open_store(dir)?
+    let group = kv.scan(after,a)?
+    if after.revision != 1 or group.len() != 3 or group.at(0).value.len() != 0 or
+        group.at(1).value.at(2) != 255 or group.at(2).value.at(0) != 3 { return Ok(false) }
+    let second = kv.commit_store(dir,1,[kv.erase(c),kv.store(b,[7])])?
+    if kv.scan(second,empty)?.len() != 3 { return Ok(false) }
+    match kv.lookup(second,c) { Some(_) => { return Ok(false) }, None => 0 }
+    match kv.lookup(first,b) {
+        Some(bytes) => { if bytes.at(0) != 4 { return Ok(false) }; 0 }
+        None => { return Ok(false) }
+    }
+    let latest = kv.open_store(dir)?
+    if latest.revision != 2 { return Ok(false) }
+    match kv.lookup(latest,b) {
+        Some(bytes) => { if bytes.at(0) != 7 { return Ok(false) }; 0 }
+        None => { return Ok(false) }
+    }
+    if lane_lock(26,f"{dir}/write.lock") != 0 { return Err("Cannot lock test.") }
+    let busy = failed(kv.open_store(dir))
+    if lane_close(26) != 0 or not busy { return Ok(false) }
+    let path = f"{dir}/entries"
+    let size = lane_size(path)
+    setbyte(20,bxor(octet(20),1))
+    write_block(path,0,size)?
+    Ok(failed(kv.open_store(dir)) and failed(kv.commit_store(dir,2,batch)))
+}
+
+test "binary keys, sorted prefix reads, rollback, revision fences and corruption" {
+    if workspace_size() == 0 { workspace(131073) }
+    let dir = f"build/keyvalue-{process_id()}-{monotonic_us()}"
+    assert make_directory(dir)
+    let result = validate(dir)
+    assert run_process(["/bin/rm","-f",f"{dir}/entries",f"{dir}/write.lock"]) == 0
+    assert run_process(["/bin/rmdir",dir]) == 0
+    match result {
+        Ok(ok) => { assert ok }
+        Err(e) => { print(e); assert false }
+    }
+}
