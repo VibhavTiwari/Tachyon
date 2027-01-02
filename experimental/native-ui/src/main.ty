@@ -1,0 +1,101 @@
+module main
+from terminal import plain
+from terminal import actions
+from terminal import meter
+from terminal import panel
+
+permissions scoped {}
+
+type Goal { title: String, done: Int }
+enum Event { Add, Undo, Reset, Rename(String), Stop, Unknown }
+
+fn event(line: String) -> Event {
+    if not plain(line) { return Unknown }
+    if line == "+" { Add }
+    else if line == "-" { Undo }
+    else if line == "reset" { Reset }
+    else if line == "quit" { Stop }
+    else if textlen(line) > 5 and text_slice(line, 0, 5) == "name " {
+        let title = text_slice(line, 5, textlen(line)).trim()
+        if plain(title) { Rename(title) } else { Unknown }
+    } else { Unknown }
+}
+
+fn update(state: Goal, action: Event) -> Result[Option[Goal], String] {
+    match action {
+        Add => Ok(Some(Goal(..state, done: if state.done < 10 { state.done + 1 } else { 10 })))
+        Undo => Ok(Some(Goal(..state, done: if state.done > 0 { state.done - 1 } else { 0 })))
+        Reset => Ok(Some(Goal(..state, done: 0)))
+        Rename(title) => Ok(Some(Goal(..state, title: title)))
+        Stop => Ok(None)
+        Unknown => Err("Use a listed command. Names need printable ASCII letters, numbers or symbols.")
+    }
+}
+
+fn view(state: Goal) -> Result[String, String] {
+    let progress = meter(state.done, 10, 10)?
+    let help = actions(["+", "-", "reset", "name TEXT", "quit"])?
+    panel(state.title, [progress, help])
+}
+
+fn initial() { Goal(title: "Pages read", done: 0) }
+
+fn run() -> Result[Int, String] {
+    var state = initial()
+    while true {
+        print(view(state)?)
+        match read_input() {
+            Ok(line) => {
+                match update(state, event(line)) {
+                    Ok(next) => {
+                        match next {
+                            Some(value) => { state = value }
+                            None => { return Ok(0) }
+                        }
+                    }
+                    Err(reason) => print(reason)
+                }
+            }
+            Err(reason) => {
+                if reason == "eof" { return Ok(0) }
+                return Err("Cannot read the next command.")
+            }
+        }
+    }
+    Ok(0)
+}
+
+fn main() {
+    match run() {
+        Ok(status) => quit(status)
+        Err(reason) => { print(reason); quit(1) }
+    }
+}
+
+fn advance(state: Goal, text: String) -> Goal {
+    match update(state, event(text)) {
+        Ok(next) => match next { Some(value) => value, None => Goal(..state, done: -1) }
+        Err(_) => Goal(..state, done: -2)
+    }
+}
+
+test "events preserve state at both boundaries and distinguish quit from invalid input" {
+    var state = advance(initial(), "-")
+    assert state.done == 0
+    for i in 1 to 12 { state = advance(state, "+") }
+    assert state.done == 10
+    assert advance(state, "-").done == 9
+    assert advance(state, "reset").done == 0
+    assert advance(state, "quit").done == -1
+    assert advance(state, "name  ").done == -2
+    assert advance(state, "name \u001b[31m").done == -2
+    assert advance(state, "name €").done == -2
+}
+
+test "a renamed view renders a complete predictable frame" {
+    let state = advance(advance(initial(), "+"), "name  Laps")
+    match view(state) {
+        Ok(text) => { assert text == "[Laps]\n[#---------] 1/10\n+ | - | reset | name TEXT | quit" }
+        Err(_) => { assert false }
+    }
+}
