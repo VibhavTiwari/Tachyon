@@ -109,3 +109,11 @@ See [the six-program comparison](runtime-comparison.md) for inputs, per-workload
 The production compiler can keep up to five integer slots in registers across a straight-line loop. A range snapshots its start and end once. A while condition reads its current inputs at every test. In either case, the body can update several dependent values, leaving a later statement free to use the result of an earlier one. The compiler keeps the original overflow and division checks in evaluation order. Variables declared in the loop need no writeback.
 
 The [register pass](../compiler/loop_registers.ty) handles unit positive and negative range steps and simple integer comparisons in while loops. It accepts up to sixteen assignments with bounded arithmetic trees. Unsupported control flow, extra live values, calls, scheduled execution and unsupported targets use the ordinary lowering path. This is local register allocation. Values that span arbitrary calls and control-flow joins still use the function frame.
+
+### Summarise dependent updates
+
+For a forward range starting at zero, or a while loop with a final unit increment, Vulcan can summarise two dependent integer assignments. Consider a loop that adds each index to a total and then subtracts a running value from that total. The second update sees the new total.
+
+The [finite difference pass](../compiler/differences.ty) represents one iteration by a matrix on two values, a constant and the first three powers of the index. It tries one step and two steps. For a step matrix M it computes D = M − I and requires a power of D through degree five to vanish exactly. The binomial expansion then gives the final values in a bounded number of operations. A two-step summary has a separate odd tail.
+
+Before emitting this path the compiler bounds every source intermediate, including subexpressions that cancel later. Entry checks guard the initial values, counter and trip count. The original checked loop handles other inputs. Empty loops preserve both original values. A separate rule permits nonnegative updates reduced by the same power of two. Only the generated binomial calculation may shorten its counter by whole periods.
