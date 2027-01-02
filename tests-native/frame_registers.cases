@@ -161,3 +161,27 @@ fn checked(n) {
     a
 }
 fn main() { checked(4611686018427387904) }
+
+// case frame-reuse-nested pass 78\n
+fn choose(a,b,c) {
+    if a < b { return a+c }
+    a-b+c
+}
+fn run(x) {
+    let first = choose(x,8,2)
+    let second = choose(40,choose(9,2,4),first)
+    first+second+choose(31,7,x)
+}
+fn main() { run(7) }
+
+// case frame-reuse-arg-order pass 4\n9\n
+fn guard(a,b) {
+    if a < b { return a }
+    a+b
+}
+fn run(x) {
+    var a = x
+    print(guard(a,if x == 4 { a = 9; a } else { 5 }))
+    guard(a,10)
+}
+fn main() { run(4) }
