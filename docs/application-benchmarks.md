@@ -52,7 +52,7 @@ printf '17\n65\n' | ./build/pricing2048
 
 The last command prints `66115402`. Time only the third command when comparing compilation. Supply two decimal lines to the program, first the quote count from 1 through 8,192 and then a seed from 0 through 999,999. Every quote updates the seed with `(seed * 48271 + 1) % 1000000`. Use the new value as turnover. Each rule charges a different minimum plus an integer fee on positive excess over a threshold. These generated programs measure how a compiler handles dense, repetitive branches. They cannot predict build time for a project with dependencies, external libraries or incremental edits.
 
-## Measurements on Linux x86-64
+## Measurements before conditional helper inlining on Linux x86-64
 
 These are median CPU milliseconds per invocation. Smaller is faster. The test host reported an AMD EPYC 7763. We pinned clients to one logical CPU. The programs ran on a shared system with other builds in progress. Absolute times varied substantially between runs. Each table includes Tachyon measurements collected alongside the corresponding peers. Avoid ratios across tables.
 
@@ -94,3 +94,29 @@ To check how much load affected the apparent difference between the two Tachyon 
 For the 20,810-line Tachyon input with 4,161 functions, one clean build took 218.127 ms of CPU time. The earlier compiler took 130.786 ms. GCC and G++ took 17,787.199 and 29,735.306 ms. Each executable returned 132956226 for the 17-quote control with seed 65. The Rust build hit the 300-second elapsed-time limit under load. It has no comparable timing or runtime result.
 
 We then ran the four available binaries for 15 measured rounds each. The median CPU times were 50.210 ms for earlier Tachyon, 53.019 ms for the candidate, 4.432 ms for C and 6.064 ms for C++. The candidate executable matched the separately compiled binary byte for byte. The 2,048 and 4,096 rule runs experienced different host loads. Do not use these numbers to estimate scaling across program sizes.
+
+## Updated fee results after conditional helper inlining
+
+The compiler can now replace calls to eligible small conditional helpers with their bodies. This removes a call on each rule evaluation. The final Linux compiler's SHA-256 starts with `a48e26215c1319fe`. It reproduces the same binaries for the four file workloads. The earlier fee timings above describe a different compiler.
+
+We repeated the pricing comparison with the earlier release, the intermediate candidate and the updated compiler in the same rotation. Each cell is the median CPU time in milliseconds for 512 quotes, after three warmups and 15 measured runs. All 255 measured answers matched. The missing Rust executable remains excluded.
+
+| Rules | Earlier | Intermediate | Updated | C | C++ | Rust |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 512 | 3.974 | 7.733 | 3.162 | 4.581 | 6.775 | 5.289 |
+| 2,048 | 32.634 | 30.394 | 8.002 | 3.205 | 6.518 | 5.416 |
+| 4,096 | 59.872 | 66.231 | 19.405 | 5.492 | 8.192 | unavailable |
+
+The updated program took 71% less CPU time than the intermediate build at 4,096 rules. C and C++ still finished sooner at both larger sizes. The small program is especially sensitive to host load.
+
+### Clean builds in the same rotation
+
+We also rotated the three Tachyon compilers, discarding one warmup per cell and measuring nine builds. Each output matched its reference binary byte for byte. The table gives median CPU milliseconds. The 4,096-rule build took about 9% longer than the earlier release. These samples do not establish a consistent improvement in compilation speed.
+
+| Rules | Earlier | Intermediate | Updated |
+| ---: | ---: | ---: | ---: |
+| 512 | 16.983 | 18.695 | 16.734 |
+| 2,048 | 65.755 | 60.009 | 51.166 |
+| 4,096 | 107.049 | 119.378 | 116.204 |
+
+See the [integer and matrix comparison](runtime-comparison.md#repeated-comparisons) for shorter loops and specialised matrix controls.

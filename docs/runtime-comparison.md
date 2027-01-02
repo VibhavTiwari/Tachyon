@@ -62,3 +62,41 @@ One Linux run used the same host, compiler versions and optimisation levels as t
 | 256 | 18.846 | 18.238 | 30.658 | 32.540 | 27.962 | 16.211 | 15.091 | 14.218 |
 
 The checked peers check each multiply and add in the product and checksum for overflow. The bounded versions omit those checks. Their inputs guarantee safety here. The side is at most 512, the absolute values of the inputs are at most 8 and 9, and the weighted sum stays below 1.27 quadrillion in magnitude. Tachyon's production kernel checks bounds before selecting a fast path. Compare both sets of columns. The matrix timings changed little between the two Tachyon versions. These tests say nothing about floating-point kernels or GPU workloads.
+
+## Repeated comparisons
+
+The following measurements supersede the older loop and product results above. Earlier refers to [81bd8a5](https://github.com/VibhavTiwari/Tachyon/commit/81bd8a552acc4c1f2bf27e7984aacff97eba58f7). The compiler with Linux SHA-256 starting `a48e26215c1319fe` reproduces the measured Tachyon executables. The host was a shared Linux x86-64 machine reporting an AMD EPYC 7763. The tables show median child CPU milliseconds including process startup. Compare numbers within one row. Host load varied substantially even on a pinned CPU.
+
+### Integer loops
+
+Each run used two warmups and 31 timed rounds per program, rotating the first client. We changed the client order for the second run. All 1,860 measured executions agreed on their respective answers. GCC and G++ 14.2 used `-O3 -march=native` with checked arithmetic. Rust 1.85.1 used `-C opt-level=3 -C overflow-checks=yes -C target-cpu=native`.
+
+| Run | Program | Earlier | Tachyon | C | C++ | Rust |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | modular | 0.198 | 0.199 | 79.107 | 76.926 | 84.778 |
+| 1 | quadratic | 131.522 | 98.459 | 128.698 | 133.916 | 104.669 |
+| 1 | coupled | 42.734 | 0.227 | 52.779 | 43.677 | 36.622 |
+| 1 | walk | 10.216 | 0.213 | 11.883 | 11.134 | 10.104 |
+| 1 | cubes | 0.301 | 0.178 | 1.272 | 1.231 | 1.620 |
+| 1 | while | 5.891 | 0.191 | 5.021 | 5.584 | 5.697 |
+| 2 | modular | 0.226 | 0.172 | 49.009 | 48.227 | 54.532 |
+| 2 | quadratic | 54.855 | 40.270 | 50.850 | 50.938 | 51.718 |
+| 2 | coupled | 30.399 | 0.234 | 28.301 | 27.795 | 25.070 |
+| 2 | walk | 10.309 | 0.229 | 10.825 | 11.101 | 9.716 |
+| 2 | cubes | 0.295 | 0.159 | 1.140 | 1.150 | 1.539 |
+| 2 | while | 4.983 | 0.207 | 4.114 | 3.927 | 4.076 |
+
+Vulcan recognises certain recurrences and skips iterations when the bounds allow it. The peers compile the corresponding source loops. Handwritten mathematical shortcuts could change the ranking. At fractions of a millisecond startup is a large part of the measurement. The smallest lead in the first run was about 6% less CPU time on quadratic.
+
+### Integer products and specialised controls
+
+We added size 512 and two specialised implementations. The ordinary checked and bounded programs use the earlier flags and loop order from the matrix section. The specialised clients use narrow inputs, packed data and AVX2 instructions. All ten executables include preparation and checksum work. We checked all 520 answers against the independent formula. Each size includes two warmups per executable and eleven measured rounds in shuffled order.
+
+| Side | Earlier | Tachyon | C checked | C++ checked | Rust checked | C bounded | C++ bounded | Rust bounded | C specialised | C++ specialised |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 4.238 | 1.495 | 5.743 | 6.943 | 6.902 | 3.432 | 4.784 | 3.979 | 1.749 | 3.565 |
+| 193 | 10.058 | 2.450 | 11.880 | 11.820 | 10.310 | 7.686 | 7.459 | 7.660 | 1.624 | 3.728 |
+| 256 | 19.458 | 5.474 | 28.097 | 31.057 | 32.742 | 14.351 | 14.428 | 14.872 | 1.883 | 4.625 |
+| 512 | 143.885 | 24.354 | 213.447 | 213.431 | 222.413 | 98.392 | 96.781 | 99.471 | 5.804 | 8.700 |
+
+At size 512 the new kernel was 5.91 times as fast as earlier Tachyon. The specialised C implementation was 4.20 times as fast as the new kernel. The input bounds permit narrower arithmetic here. The results do not establish an advantage over tuned libraries. See [application measurements](application-benchmarks.md) for larger programs where the rankings change.
