@@ -187,6 +187,16 @@ Nested induction also proves `x + y = y + x` and `x * (y + z) = x * y + x * z`. 
 ./bin/tachyon run experimental/proofs/kernel --production -- search 'x * (y + z) = x * y + x * z'
 ```
 
+### Rearrange a sum
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- search 'a + b + c + d = c + a + d + b'
+```
+
+The search arranges both sides in a common order, treating products and successors as whole terms and preserving duplicates. It then proves each exchange and reassociation, including changes inside a larger sum. Replay checks the entire derivation. Equal-looking lists alone cannot establish an equality.
+
+This fallback considers at most six summands and sixteen expressions per side. The checker still enforces its ordinary step and text limits. Running out of space leaves the goal unresolved.
+
 ### Reuse a theorem
 
 The [mathematics library](../experimental/proofs/kernel/src/laws.ty) replays 20 named theorem schemas. The catalogue lists the name, parameter order and claim. Use `statement` to see the chosen instance and `lemma` to print the steps. Omit all arguments after the name for the general theorem.

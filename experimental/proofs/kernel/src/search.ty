@@ -353,6 +353,80 @@ fn solve(goal: String, names: List[String], fuel: Int) -> List[String] {
     []
 }
 
+// Flatten only addition. Products, successors and variables stay opaque.
+// Selecting one term at a time preserves duplicates. These paths propose
+// elementary equations, never facts. Each edge needs a separate derivation.
+fn summands(term: String) -> List[String] {
+    if textbyte(term,0) != 43 { return [term] }
+    let i = end_of(term,1,true)
+    var result = summands(text_slice(term,1,i))
+    for t in summands(text_slice(term,i,textlen(term))) { result = result.push(t) }
+    result
+}
+
+// Express the sum as a right-associated list in the requested order.
+// Each rotation reduces the selected term's depth by one. A swap first
+// moves its subtree to the left if needed. Keep one step per equation.
+fn sum_path(term: String, order: List[String]) -> List[String] {
+    var path = [term]
+    var prefix = ""
+    var rest = term
+    for wanted in order {
+        if not summands(rest).contains(wanted) { return [] }
+        while rest != wanted {
+            if textbyte(rest,0) != 43 or path.len() >= 16 { return [] }
+            let i = end_of(rest,1,true)
+            let x = text_slice(rest,1,i)
+            let y = text_slice(rest,i,textlen(rest))
+            if x == wanted {
+                prefix = f"{prefix}+{x}"
+                rest = y
+                break
+            }
+            if y == wanted or not summands(x).contains(wanted) {
+                rest = f"+{y}{x}"
+            } else {
+                if textbyte(x,0) != 43 { return [] }
+                let j = end_of(x,1,true)
+                let a = text_slice(x,1,j)
+                let b = text_slice(x,j,textlen(x))
+                if summands(a).contains(wanted) { rest = f"+{a}+{b}{y}" }
+                else { rest = f"++{b}{a}{y}" }
+            }
+            path = path.push(concat(prefix,rest))
+        }
+    }
+    path
+}
+
+fn reorder_sum(goal: String, names: List[String]) -> List[String] {
+    let a = first_part(goal)
+    let b = last_part(goal)
+    if textbyte(a,0) != 43 or textbyte(b,0) != 43 { return [] }
+    let order = summands(a)
+    if order.len() > 6 or summands(b).len() != order.len() { return [] }
+    var path = sum_path(a,order)
+    let reverse = sum_path(b,order)
+    if path.len() == 0 or reverse.len() == 0 or path.last() != reverse.last() { return [] }
+    if reverse.len() > 1 {
+        for i in reverse.len()-2 to 0 step -1 { path = path.push(reverse.at(i)) }
+    }
+    var proof: List[String] = []
+    for i in 1 until path.len() {
+        let edge = solve(f"={path.at(i-1)}{path.at(i)}",names,12)
+        if edge.len() == 0 { return [] }
+        proof = if i == 1 { edge } else { then_do(proof,edge,"trans") }
+        if proof.len() == 0 { return [] }
+    }
+    // Remove spaces around infix operators to stay within the transcript
+    // limit. The normal parser reads the same terms again during replay.
+    var compact: List[String] = []
+    for line in proof {
+        compact = compact.push(line.split(" + ").join("+").split(" * ").join("*").split(" = ").join("=").split(", ").join(","))
+    }
+    compact
+}
+
 // Search under temporary assumptions when forward chaining stalls. Fuel
 // is shared by siblings, so trying one side of a disjunction consumes the
 // same budget as the other. No proof step is accepted on search alone.
@@ -375,6 +449,10 @@ fn focus(goal: String, names: List[String], active: List[String], fuel: Int) -> 
     let tag = textbyte(goal,0)
     let direct = if tag == 61 { solve(goal,names,8) } else { close(goal,names) }
     if direct.len() > 0 { return attempt(direct,left) }
+    if tag == 61 {
+        let reordered = reorder_sum(goal,names)
+        if reordered.len() > 0 { return attempt(reordered,left) }
+    }
 
     if tag == 62 {
         let premise = first_part(goal)
@@ -628,4 +706,36 @@ test "construct a missing premise and split disjunctions inside the context" {
     let expr = canonical("(A and B -> C) -> A -> B -> C")
     assert focus(expr,[],[],1).steps.len() == 0
     assert focus(expr,[],[],48).steps.len() > 0
+}
+
+test "rearrange sums with duplicates and opaque summands using only existing rules" {
+    for goal in ["x + y + z = z + y + x",
+        "x + y + z = (z + x) + y",
+        "a + b + c = a + c + b",
+        "a + b + c + d = d + c + b + a",
+        "a + b + c + d = c + a + d + b",
+        "a + b + c + d = (b + a) + (c + d)",
+        "(p * q + succ(t)) + n = n + (p * q + succ(t))",
+        "x * y + a + b = a + b + x * y",
+        "succ(x) + n + 0 = n + 0 + succ(x)",
+        "x + x + y = x + y + x",
+        "a = 0 -> b + a + c = a + c + b",
+        "a+b+c+d+e+f = a+b+c+d+f+e"] {
+        match search(goal) {
+            Ok(script) => {
+                let lines = script.split("\n")
+                assert checked(goal,lines)
+                assert not checked(goal,lines.pop())
+                assert not checked(goal,lines.update(lines.len()/2,"hyp Z"))
+            }
+            Err(problem) => { print(goal); print(problem); assert false }
+        }
+    }
+    for goal in ["x+y+z=x+z+z",
+        "a+b+c+d=a+b+c",
+        "a+b+c+d=a+b+(c* d)",
+        "0+x+y=x+x+y",
+        "x+x+y=x+y+y"] {
+        match search(goal) { Ok(_) => { print(goal); assert false }, Err(_) => { assert true } }
+    }
 }
