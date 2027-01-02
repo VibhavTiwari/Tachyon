@@ -1,0 +1,60 @@
+// case list-segment-capacity-and-offsets pass 0\n
+fn main() {
+    var wrong = 0
+    for n in [0,1,4,5,12,13,63,511,512,513,1024,4093] {
+        var x: List[Int] = []
+        var y = [7,8,9]
+        let original = y
+        for i in 0 until n {
+            x = x.push((13*i+n)%23-11)
+            y = y.append((n-i)/(i+1))
+        }
+        if x.len() != n or y.len() != n+3 or original.sum() != 24 { return 1 }
+        for i in 0 until n {
+            if x.at(i) != (13*i+n)%23-11 or y.at(i+3) != (n-i)/(i+1) {
+                wrong = wrong+1
+            }
+        }
+    }
+    wrong
+}
+
+// case list-segment-two-empty-aliases pass 0\n
+fn main() {
+    var a: List[Int] = []
+    var b = a
+    let original = b
+    for i in 0 until 1025 {
+        a = a.push(i)
+        b = b.push(2*i)
+    }
+    if original.len() != 0 or a.len() != 1025 or b.len() != 1025 { return 1 }
+    for i in 0 until 1025 {
+        if a.at(i) != i or b.at(i) != i*2 { return 2 }
+    }
+    0
+}
+
+// case list-segment-repeat-and-rebind pass 0\n
+fn main() {
+    var x: List[Int] = []
+    for i in 0 until 999 {
+        x = x.push(i)
+        x = x.push(0-i)
+    }
+    let tail = x.slice(1,x.len())
+    for i in 0 until 31 { x = x.push(x.last()+1) }
+    if x.len() != 2029 or tail.len() != 1997 or tail.last() != -998 { return 1 }
+    x.last()+967
+}
+
+// case list-segment-check-before-other-trap overflow
+fn main() {
+    var a: List[Int] = []
+    var b: List[Int] = []
+    for i in 0 until 1025 {
+        a = a.push(i*4611686018427387904)
+        b = b.push(10/(i-2))
+    }
+    a.len()+b.len()
+}
