@@ -1,0 +1,170 @@
+// All voter requests are served by fresh OS processes compiled in the
+// opposite mode from their proposer. Every test root must be new.
+fn command(cmd: List[String], rc: Int, line: String, label: String) -> Result[Int,String] {
+    let result = run_files(cmd,"-",label,"")
+    if result != rc { return Err(f"{label} expected exit {rc}, received {result}.") }
+    if line == "" { return Ok(0) }
+    let file = open_file(label)?
+    let actual = read_line(file)?
+    if actual != line or lane_size(label) != textlen(line)+1 {
+        return Err(f"{label} expected {line}, received {actual}.")
+    }
+    Ok(0)
+}
+
+fn init(bin: String, dir: String, role: String, id: Int) -> Result[Int,String] {
+    if run_files([bin,"init",dir,role,"71",text_int(id)],"-","-","") != 0 {
+        return Err(f"Could not initialize {dir}.")
+    }
+    Ok(0)
+}
+
+fn replay(bin: String, peer: String, d: String) -> Result[Int,String] {
+    let a = f"{d}/1"
+    let b = f"{d}/2"
+    let c = f"{d}/3"
+    let p = f"{d}/p"
+    let r = f"{d}/r"
+    let down = f"{d}/offline"
+    for i in 1 to 3 { init(peer,f"{d}/{i}","voter",i)? }
+    init(bin,p,"proposer",1)?
+    init(bin,r,"proposer",2)?
+
+    // Stop a third proposer after only A accepted. B's promise, A's vote
+    // and its duplicate/conflicting messages all pass through fresh processes.
+    command([peer,"acceptor",a,"TQ1 2 71 1 3 0 4"],0,"TQ1 5 71 1 3 0 0","unprepared")?
+    command([peer,"acceptor",a,"TQ1 1 71 1 3 0 0"],0,"TQ1 3 71 1 3 0 0","prepare-a")?
+    command([peer,"acceptor",b,"TQ1 1 71 2 3 0 0"],0,"TQ1 3 71 2 3 0 0","prepare-b")?
+    for i in 1 to 2 {
+        command([peer,"acceptor",a,"TQ1 2 71 1 3 0 0"],0,"TQ1 4 71 1 3 3 0",f"accept-{i}")?
+    }
+    command([peer,"acceptor",a,"TQ1 2 71 1 3 0 5"],0,"TQ1 5 71 1 3 3 0","conflict")?
+    // P jumps over the old ballot. A and B now choose zero without C.
+    command([bin,"recover",p,peer,a,b,down],0,"0","recovered")?
+    command([peer,"acceptor",a,"TQ1 2 71 1 3 0 0"],0,"TQ1 5 71 1 3 4 0","stale")?
+    command([peer,"acceptor",a,"TQ1 1 72 1 6 0 0"],1,"","foreign")?
+    command([peer,"acceptor",a,"TQ1 1 71 2 6 0 0"],1,"","misrouted")?
+    command([peer,"acceptor",a,"TQ1 1 71 1 6 3 0"],1,"","bad-prior")?
+    command([peer,"acceptor",a,"TQ1 1 71 1 6 0 5"],1,"","bad-value")?
+    command([peer,"acceptor",a,"TQ1 3 71 1 6 0 0"],1,"","response")?
+    command([bin,"propose",r,"4294967295",peer,down,b,c],0,"0","other-majority")?
+    command([bin,"recover",p,peer,a,down,c],0,"0","third-majority")?
+    command([bin,"propose",p,"4",peer,a,a,a],1,"No prepare quorum.","repeated-route")?
+    command([bin,"recover",r,peer,down,b,down],1,"No prepare quorum.","two-offline")?
+    command([bin,"recover",r,"/bin/echo",a,b,c],1,"No prepare quorum.","garbage")?
+    if path_kind(down) != 0 { return Err("Missing voter was silently initialized.") }
+
+    // Even a valid snapshot for a different voter must fail identity checks.
+    if run_process(["/bin/cp",f"{b}/state",f"{a}/state"]) != 0 { return Err("Could not swap voters.") }
+    command([peer,"acceptor",a,"TQ1 1 71 1 80 0 0"],1,"","swapped")?
+    write_file(f"{b}/state","TQ1 6 71 2 0 0 0#0\n")?
+    command([peer,"acceptor",b,"TQ1 1 71 2 80 0 0"],1,"","corruption")?
+    command([bin,"recover",r,peer,a,b,c],1,"No prepare quorum.","two-broken")?
+    if run_process(["/bin/rm",f"{p}/state",f"{c}/state"]) != 0 { return Err("Cannot remove snapshots.") }
+    command([peer,"acceptor",c,"TQ1 1 71 3 80 0 0"],1,"","missing")?
+    command([peer,"init",c,"voter","71","3"],1,"","no-reinit")?
+    command([bin,"recover",p,peer,a,b,c],1,"Missing or invalid state.","lost-ballot")?
+    command([bin,"init",p,"proposer","71","1"],1,"","no-restart")?
+    Ok(0)
+}
+
+fn outcome(path: String, rc: Int, chosen: String) -> Result[Int,String] {
+    let file = open_file(path)?
+    let value = read_line(file)?
+    if rc == 0 and value == chosen { return Ok(0) }
+    if rc == 1 and (value == "No prepare quorum." or
+        value == "No acceptance quorum. Outcome uncertain. Retry recovery." or
+        value == "Repeated preemption. Retry recovery after competing proposals stop.") {
+        return Ok(0)
+    }
+    Err(f"Concurrent proposal in {path} exited {rc} with {value}. Final decision was {chosen}.")
+}
+
+fn race(bin: String, peer: String, d: String) -> Result[Int,String] {
+    let a = f"{d}/a"
+    let b = f"{d}/b"
+    let c = f"{d}/c"
+    let p = f"{d}/p"
+    let r = f"{d}/r"
+    init(peer,a,"voter",1)?
+    init(peer,b,"voter",2)?
+    init(peer,c,"voter",3)?
+    init(bin,p,"proposer",1)?
+    init(bin,r,"proposer",2)?
+    command([bin,"recover",r,peer,a,b,c],1,"No accepted value in this quorum.",f"{d}/empty")?
+    let left = [bin,"propose",p,"55",peer,a,b,c]
+    let right = [bin,"propose",r,"66",peer,a,b,c]
+    if spawn_files(left,"-",f"{d}/left","",1) <= 0 { return Err("Cannot launch the first proposer.") }
+    let second = run_files(right,"-",f"{d}/right","")
+    let first = worker_join(1)
+    // If both were preempted before choosing a value, a third candidate
+    // may win. Any result ever acknowledged must equal the final decision.
+    let finish = [bin,"propose",p,"77",peer,a,b,c]
+    if run_files(finish,"-",f"{d}/final","") != 0 { return Err("Progress failed after contention ended.") }
+    let file = open_file(f"{d}/final")?
+    let chosen = read_line(file)?
+    if chosen != "55" and chosen != "66" and chosen != "77" { return Err("Unproposed value won.") }
+    outcome(f"{d}/left",first,chosen)?
+    outcome(f"{d}/right",second,chosen)?
+    command([bin,"recover",r,peer,a,b,c],0,chosen,f"{d}/confirmed")?
+    Ok(0)
+}
+
+fn faults(bin: String, peer: String, adapter: String, d: String) -> Result[Int,String] {
+    let a = f"{d}/a"
+    let b = f"{d}/b"
+    let c = f"{d}/c"
+    let p = f"{d}/p-adapter"
+    init(peer,a,"voter",1)?
+    init(peer,b,"voter",2)?
+    init(peer,c,"voter",3)?
+    init(bin,p,"proposer",3)?
+    let drop = [bin,"propose",p,"4294967295",adapter,f"{peer}\t{a}\tdrop-acceptance",
+        f"{peer}\t{b}\tdrop-acceptance",f"{peer}\t{c}\tdrop-acceptance"]
+    command(drop,1,"No acceptance quorum. Outcome uncertain. Retry recovery.","lost-replies")?
+    command([bin,"recover",p,peer,a,b,c],0,"4294967295","after-loss")?
+    let slow = [bin,"recover",p,adapter,f"{peer}\t{a}\tstall",
+        f"{peer}\t{b}\ttrailing",f"{peer}\t{c}\tok"]
+    let start = monotonic_us()
+    command(slow,1,"No prepare quorum.","deadline")?
+    if monotonic_us()-start > 10000000 { return Err("A stalled voter blocked the quorum.") }
+    command([bin,"propose",p,"9",peer,a,b,c],0,"4294967295","after-stall")
+}
+
+fn tests(root: String, dir: String) -> Result[Int,String] {
+    if textlen(root) == 0 or textbyte(root,0) != 47 or textlen(dir) == 0 or textbyte(dir,0) != 47 or
+        not make_directory(dir) or not change_directory(dir) {
+        return Err("Supply an absolute checkout and a fresh test directory.")
+    }
+    for mode in ["dev","production"] {
+        let build = [f"{root}/bin/tachyon",f"{root}/experimental/quorum",f"--{mode}","-o",mode]
+        if run_process(build) != 0 { return Err("Cannot compile the quorum executable.") }
+    }
+    let proxy = f"{dir}/transport"
+    if run_process([f"{root}/bin/tachyon",f"{root}/tests-native/quorum_transport.ty","--production","-o",proxy]) != 0 {
+        return Err("Cannot compile the test transport.")
+    }
+    for mode in ["dev","production"] {
+        let bin = f"{dir}/{mode}"
+        let peer = if mode == "dev" { f"{dir}/production" } else { f"{dir}/dev" }
+        let d = f"{dir}/{mode}-nodes"
+        if not make_directory(d) or not change_directory(d) { return Err("Cannot create voter directory.") }
+        replay(bin,peer,d)?
+        if mode == "dev" { faults(bin,peer,proxy,d)? }
+        for i in 1 to 3 {
+            let group = f"{d}/race-{i}"
+            if not make_directory(group) { return Err("Cannot create race directory.") }
+            race(bin,peer,group)?
+        }
+    }
+    Ok(0)
+}
+
+fn ready() -> Result[Int,String] { tests(arg(0)?,arg(1)?) }
+
+fn main() {
+    match ready() {
+        Ok(_) => { print("Decisions agreed across competing proposers, fresh processes and isolated voters."); quit(0) }
+        Err(e) => { print(e); quit(1) }
+    }
+}
