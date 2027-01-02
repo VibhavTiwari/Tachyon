@@ -56,7 +56,7 @@ fn fixture(dir: String, name: String, index: Int) -> Result[Fixture,String] {
     } else if name == "speech" {
         size = speech(seed,if short { 37 } else { 10240 })
         answer = [178561636,59483199371,59484833537,59481667753].at(index)
-    } else if name == "routes" {
+    } else if name == "routes" or name == "frontier" {
         size = routes(seed,if short { 1 } else { 16 })
         answer = [470778814458,7536591933156,7545754009919,7562129121518].at(index)
     } else { return Err("Unknown workload.") }
@@ -162,10 +162,11 @@ fn pricing(dir: String, size: String, clients: List[Client]) -> Result[Int,Strin
 
 fn run() -> Result[Int,String] {
     let prices = arg(0)? == "--pricing"
-    let dir = arg(if prices { 2 } else { 0 })?
+    let frontier = arg(0)? == "--frontier"
+    let dir = arg(if prices { 2 } else if frontier { 1 } else { 0 })?
     if textbyte(dir,0) != 47 { return Err("Choose an absolute output directory.") }
     var clients = [Client(tag:"Tachyon",root:dir)]
-    var i = if prices { 3 } else { 1 }
+    var i = if prices { 3 } else if frontier { 2 } else { 1 }
     while true {
         match arg(i) {
             Ok(tag) => {
@@ -186,8 +187,11 @@ fn run() -> Result[Int,String] {
     workspace(524288)
     write_scratch(f"{dir}/empty","")?
     if clients.len() > 1 { print("workload,round,seed,input_bytes,compiler,empty_cpu_us,total_cpu_us,answer") }
-    for name in ["orders","speech","routes"] { compare(dir,name,clients)? }
-    if clients.len() == 1 { print("Order replay, audio frames and grid routes passed.") }
+    if frontier or clients.len() == 1 { compare(dir,"frontier",clients)? }
+    if not frontier {
+        for name in ["orders","speech","routes"] { compare(dir,name,clients)? }
+    }
+    if clients.len() == 1 { print("Application controls passed.") }
     Ok(0)
 }
 

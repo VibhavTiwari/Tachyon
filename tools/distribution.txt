@@ -1,4 +1,5 @@
 README.md
+benchmarks/application/frontier.ty
 benchmarks/application/orders.ty
 benchmarks/application/pricing.ty
 benchmarks/application/routes.ty
