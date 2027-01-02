@@ -212,6 +212,17 @@ fn cg_binary(op, right) {
             }
             if machine_x86() { emit(x86_quotient_word()) }
             else { emit(2596277536) } // sdiv x0, x9, x0
+        } else if known and divisor > 1 and band(divisor,divisor-1) == 0 and
+            mem(11) == 112 and cg_wide_ops() {
+            // Truncation is towards zero even for negative dividends.
+            // Bias by d-1 only for negative values. The bias cannot
+            // overflow, and all low bits are retained for INT_MIN.
+            cg_immediate(10,divisor-1)
+            emit(2474638347 + 9*32) // asr x11,x9,#63
+            emit(2315255808 + 10*65536 + 11*32 + 11) // and x11,x11,x10
+            r_add(0,9,11)
+            emit(2315255808 + 10*65536) // and x0,x0,x10
+            r_sub(0,0,11)
         } else if machine_x86() {
             if not known { emit(x86_remainder_word()) }
             else if divisor == -1 { cg_immediate(0, 0) }

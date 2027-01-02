@@ -92,3 +92,17 @@ fn main() {
     for i in 0 until 1 { x = x/y; y = i+1 }
     x
 }
+
+// case alloc-signed-remainders pass -7\n0\n7\n0\n-1\n
+fn mod8(x) { x % 8 }
+fn main() {
+    print(mod8(-15))
+    print(mod8(-9223372036854775808))
+    print(mod8(9223372036854775807))
+    print(mod8(-16))
+    mod8(-1)
+}
+
+// case alloc-held-signed-remainders pass -122\n
+fn calc(a,b) { ((a + b) % 64 + (a*a) % 16) - ((a-b) % 256 + (b*b)%32) }
+fn main() { calc(99,-53) }
