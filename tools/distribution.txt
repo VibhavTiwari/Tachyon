@@ -134,6 +134,7 @@ examples/tensor.ty
 examples/tickets.ty
 examples/typed_tensors.ty
 experimental/accelerators/cpu.ty
+experimental/accelerators/metal.ty
 experimental/accelerators/request.ty
 experimental/actors/Tachyon.toml
 experimental/actors/src/actors.ty

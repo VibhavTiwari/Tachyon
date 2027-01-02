@@ -1,0 +1,27 @@
+permissions { accelerator }
+
+// Consume the request reader's validated row-major wire format.
+fn limited(lo: Int, hi: Int) {
+    let v = input[Int]()
+    if v < lo or v > hi { quit(1) }
+    v
+}
+
+fn read_matrix(rows: Int, cols: Int) {
+    var cells: List[Float32] = []
+    for i in 0 until rows * cols {
+        cells = cells.push(Float32(Float64(limited(-1000000, 1000000)) / 1000.0))
+    }
+    cells.reshape(rows, cols)
+}
+
+fn main() {
+    if input() != "matmul" { quit(1) }
+    let rows = limited(1,64)
+    let inner = limited(1,64)
+    let a = read_matrix(rows,inner)
+    let cols = limited(1,64)
+    let b = read_matrix(inner,cols)
+    for cell in a.metal_matmul(b).flatten() { print(cell) }
+    quit(0)
+}
