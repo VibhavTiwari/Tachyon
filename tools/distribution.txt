@@ -372,6 +372,7 @@ tests-native/ownership_transfers.cases
 tests-native/package.ty
 tests-native/packed.cases
 tests-native/performance.cases
+tests-native/predicates.cases
 tests-native/prepare.ty
 tests-native/probes.ty
 tests-native/process.ty

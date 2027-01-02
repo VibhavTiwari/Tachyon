@@ -81,3 +81,15 @@ fn main() { send(false) }
 A `linear` local must pass directly to one owning parameter of a named function on each structured path out of its block. Here the early return and the normal result each call `finish` once. Omitting either call or adding a second call on the same path fails compilation. The checker also considers short-circuit conditions, `?`, `break` and `continue`.
 
 The compiler checks the handoff at the call site. It cannot guarantee that the receiving function completes or that a side effect reaches another system. A trap, `quit`, process termination or a loop that runs forever can prevent a handoff. Keep mandatory cleanup and durable delivery separate from this check.
+
+## Name the rule an integer must satisfy
+
+```tachyon
+fn valid(n: Int) -> Bool budget(15) { n > 0 and n % 2 == 0 }
+fn half(n: Int[where valid]) { n / 2 }
+fn main() { half(42) }
+```
+
+This prints 21. The compiler checks the predicate signature and its budget. Execution checks the value before entering the body. A false predicate stops the program. This also applies to an initial binding or a later assignment to a variable declared with the same annotation. Each input expression runs once. The check is present in both binary modes and in WebAssembly.
+
+Use a single named function with a plain Int input, explicit Bool result and a finite budget with zero allocations and copies. Arithmetic checks inside the rule still apply. Integer intervals also check direct literals during compilation. Named predicates run at the boundary and do not constitute a symbolic proof. Arithmetic results have the ordinary Int type.

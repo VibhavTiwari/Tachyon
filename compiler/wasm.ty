@@ -194,6 +194,11 @@ fn wasm_node(n,t,depth,stop_at,again_at) -> Int {
             arg = mem(arg+5)
         }
         wasm_byte(16); wasm_unsigned(mem(a))
+    } else if op == 13 and isname(a,"rt_predicate") {
+        wasm_node(b,t,depth+1,stop_at,again_at)
+        wasm_node(mem(b+5),t,depth+1,stop_at,again_at)
+        wasm_byte(80) // i64.eqz
+        wasm_trap_if()
     } else if op == 13 and isname(a,"rt_refine") {
         // Check at the binding site, including the exported function's
         // entry point. Keep the value once, even for a nested call.

@@ -70,7 +70,7 @@ fn function_contract(f,strict: Bool,expand: Bool) {
 // Check the resolved operations, including implicit calls such as typed
 // input. New runtime operations require an explicit classification.
 fn contract_builtin(id,args) {
-    if isname(id,"rt_refine") or isname(id,"rt_num_add") or isname(id,"rt_num_sub") or isname(id,"rt_num_mul") or
+    if isname(id,"rt_predicate") or isname(id,"rt_refine") or isname(id,"rt_num_add") or isname(id,"rt_num_sub") or isname(id,"rt_num_mul") or
        isname(id,"rt_num_div") or isname(id,"rt_num_mod") or isname(id,"rt_num_neg") or
        isname(id,"rt_num_cast") or isname(id,"rt_num_gt") or isname(id,"rt_num_lt") or
        isname(id,"rt_num_ge") or isname(id,"rt_num_le") or isname(id,"rt_num_eq") or
