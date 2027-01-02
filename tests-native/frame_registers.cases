@@ -136,3 +136,28 @@ fn main() { scale(6) }
 // case clamped-linear-negative-threshold overflow
 fn scale(x) { if x < -1 { 7 } else { 7+(x - -1)*2/7 } }
 fn main() { scale(9223372036854775807) }
+
+// case frame-update-rebind pass 7\n
+fn adjust(x) {
+    var total = 3
+    total = total + if x > 0 { total = 200; 4 } else { 1 }
+    total
+}
+fn main() { adjust(1) }
+
+// case frame-update-self pass 0\n
+fn twice(n) {
+    var a = n
+    a = a+a
+    a = a-a
+    a
+}
+fn main() { twice(-9) }
+
+// case frame-update-overflow overflow
+fn checked(n) {
+    var a = n
+    a = a+a
+    a
+}
+fn main() { checked(4611686018427387904) }
