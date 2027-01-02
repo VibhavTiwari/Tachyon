@@ -1,0 +1,108 @@
+// Each interval covers all statements that can read or write one private
+// scalar slot. Expression operands share a position, including both arms
+// of a value expression. This lets the backend choose their order freely.
+// Only functions accepted by frame_profile with no returning calls enter
+// this pass. A spill across a call must always have an unambiguous home.
+//
+// Map: current position, slot count, then (first, last, register) triples.
+fn live_touch(map,slot) {
+    let row = map+2+slot*3
+    if mem(row) == 0 { poke(row,mem(map)) }
+    poke(row+1,mem(map))
+    0
+}
+
+fn live_walk(map,n,statements: Bool) -> Int {
+    let op = mem(n)
+    let a = mem(n+1)
+    let b = mem(n+2)
+    let c = mem(n+3)
+    if op == 2 { live_touch(map,a) }
+    else if op == 3 {
+        live_touch(map,a)
+        live_walk(map,b,false)
+    } else if op == 4 {
+        var child = a
+        while child != 0 {
+            if statements { poke(map,mem(map)+1) }
+            live_walk(map,child,statements)
+            child = mem(child+5)
+        }
+    } else if op == 5 {
+        live_walk(map,a,false)
+        live_walk(map,b,statements)
+        if c != 0 { live_walk(map,c,statements) }
+    } else if op == 6 or op == 17 or op == 18 {
+        let start = mem(map)
+        if op == 6 {
+            live_walk(map,a,false)
+            live_walk(map,b,statements)
+        } else {
+            live_touch(map,a)
+            live_walk(map,b,false)
+            live_walk(map,c,false)
+            live_walk(map,mem(n+4),false)
+            live_walk(map,mem(n+7),statements)
+        }
+        // If an outer value reaches the loop, preserve it through the
+        // back edge. This includes the counter, condition and bounds.
+        // Declarations in the body are initialised afresh on each trip.
+        for i in 0 until mem(map+1) {
+            let row = map+2+i*3
+            if mem(row) <= start and mem(row+1) >= start { poke(row+1,mem(map)) }
+        }
+    } else if op == 9 {
+        live_walk(map,b,false)
+        live_walk(map,c,false)
+    } else if op == 10 or op == 11 or op == 23 { live_walk(map,a,false) }
+    else if op == 13 {
+        var arg = b
+        while arg != 0 {
+            live_walk(map,arg,false)
+            arg = mem(arg+5)
+        }
+    }
+    0
+}
+
+// Keep the weighted plan's five most valuable assignments. Fill the
+// holes between them in descending order of the remaining access costs.
+// Bounded to small functions so the quadratic search stays inexpensive.
+fn live_colour(p,body,locals,params) {
+    let map = alloc(2+3*locals)
+    poke(map,1)
+    poke(map+1,locals)
+    for i in 0 until params { live_touch(map,i) }
+    live_walk(map,body,true)
+    for j in 0 until 5 {
+        let home = mem(p+3+j)
+        if home != 0 { poke(map+4+(home-1)*3,13+j) }
+    }
+    for stepno in 0 until locals {
+        var next = -1
+        var weight = 1
+        for slot in 0 until locals {
+            let score = mem(p+8+slot)
+            if score > weight { next = slot; weight = score }
+        }
+        if next < 0 { break }
+        poke(p+8+next,0)
+        let row = map+2+next*3
+        var busy = 0
+        for other in 0 until locals {
+            let peer = map+2+other*3
+            let reg = mem(peer+2)
+            if reg != 0 and mem(peer) <= mem(row+1) and mem(row) <= mem(peer+1) {
+                busy = bor(busy,shl(1,reg))
+            }
+        }
+        for reg in 13 until 18 {
+            if band(busy,shl(1,reg)) == 0 {
+                poke(row+2,reg)
+                break
+            }
+        }
+    }
+    for i in 0 until locals { poke(p+8+i,mem(map+4+i*3)) }
+    0
+}

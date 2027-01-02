@@ -1,0 +1,57 @@
+// case intervals-shared-locals pass 104\n
+fn sum(n: Int) {
+    var score = 0
+    for i in 0 until n {
+        let a = i+1
+        let b = a+a
+        let c = b*2
+        let x = c+a
+        score = score+x
+        let d = i+3
+        let e = d*2
+        let f = e+d
+        score = score+f
+    }
+    score
+}
+fn main() { sum(4) }
+
+// case intervals-while-outer pass 105\n
+fn count(n: Int) {
+    var left = n
+    var total = 0
+    while left > 0 {
+        total = total+n
+        left = left-1
+        for j in 0 until 3 {
+            let a = j+1
+            let b = a+j
+            let c = b+j
+            let d = c+j
+            if d == 5 { continue }
+            total = total+d
+        }
+    }
+    total+9
+}
+fn main() { count(6) }
+
+// case intervals-branches pass 38\n
+fn count(n: Int) {
+    var sum = 0
+    for i in 0 until n {
+        let bias = n-1
+        if i < 2 {
+            let x = i+1
+            let y = x*2
+            sum = sum+y
+        } else {
+            let a = i-1
+            let b = a*2
+            sum = sum+b
+        }
+        sum = sum+bias
+    }
+    sum
+}
+fn main() { count(5) }

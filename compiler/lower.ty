@@ -1974,7 +1974,7 @@ fn lower(body, locals, params, self) -> Int {
         emit(3596551104)
     } else {
         if leaf and frame_slot_count_ok(locals) and cg_wide_ops() {
-            poke(105,frame_select(body,locals))
+            poke(105,frame_select(body,locals,params))
         }
         let size = cg_frame(body, locals, params, self)
         poke(105,0)
