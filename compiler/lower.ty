@@ -1477,42 +1477,53 @@ fn cg_checked_range(n, free) -> Int {
     cg_save(0, free)
     let step = mem(n + 4)
     let constant = mem(step) == 1 and mem(step + 1) != 0
-    cg_expr(step, free + 1, 0)
-    cg_save(0, free + 1)
+    let stride = mem(step+1)
+    let exact = constant and mem(11) == 112 and mem(157) <= 15 and cg_wide_ops() and loop_exact_step(n,stride)
+    if not exact {
+        cg_expr(step, free + 1, 0)
+        cg_save(0, free + 1)
+    }
     if not constant {
         cg_compare(0, 31)
         cg_test(0, rt("err_step"))
     }
+    let cached = if exact { frame_register(counter) } else { 0 }
+    let reg = if cached == 0 { 9 } else { cached }
     let start = pos()
-    cg_load(9, 31, counter)
+    if cached == 0 { cg_load(reg, 31, counter) }
     cg_load(10, 31, free)
     var over = 0
     var under = 0
     if constant {
-        cg_compare(9, 10)
+        cg_compare(reg, 10)
         if mem(step + 1) > 0 { over = emit(0) } else { under = emit(0) }
     } else {
         cg_load(11, 31, free + 1)
         cg_compare(11, 31)
         let negative = emit(0)
-        cg_compare(9, 10)
+        cg_compare(reg, 10)
         over = emit(0)
         let body = emit(0)
         cg_when(negative, pos(), 11)
-        cg_compare(9, 10)
+        cg_compare(reg, 10)
         under = emit(0)
         cg_end(body)
     }
     cg_loop_start()
     cg_discard(mem(n + 7), free + 2)
     cg_resolve(3)
-    cg_load(9, 31, counter)
-    cg_load(10, 31, free + 1)
-    emit(2869559593) // adds x9, x9, x10
-    let overflow = emit(0)
-    cg_save(9, counter)
+    if cached == 0 { cg_load(reg, 31, counter) }
+    var overflow = 0
+    if exact {
+        if stride > 0 { r_add_imm(reg,reg,stride) } else { r_sub_imm(reg,reg,-stride) }
+    } else {
+        cg_load(10, 31, free + 1)
+        r_adds(9,9,10)
+        overflow = emit(0)
+    }
+    if cached == 0 { cg_save(reg,counter) }
     cg_jump(start)
-    cg_when(overflow, pos(), 6)
+    if overflow != 0 { cg_when(overflow, pos(), 6) }
     if over != 0 { cg_when(over, pos(), if inclusive { 12 } else { 10 }) }
     if under != 0 { cg_when(under, pos(), if inclusive { 11 } else { 13 }) }
     cg_resolve(2)

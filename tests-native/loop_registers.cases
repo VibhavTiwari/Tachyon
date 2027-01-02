@@ -217,3 +217,43 @@ fn series(n,seed) {
     x
 }
 fn main() { series(1,9223372036854775807) }
+
+// case exclusive-exact-stride pass 3\n3\n
+fn up(x) {
+    var count = 0
+    for i in x until x+12 step 4 {
+        count = count+1
+        if i == x { continue }
+    }
+    count
+}
+fn down(x) {
+    var count = 0
+    for i in x until x-12 step -4 {
+        count = count+1
+        if i == x { continue }
+    }
+    count
+}
+fn main() { print(up(9223372036854775795)); down(-9223372036854775796) }
+
+// case exclusive-ragged-stride pass 1\n1\n
+fn up(x) {
+    var count = 0
+    for i in x until x+3 step 4 { count = count+1 }
+    count
+}
+fn down(x) {
+    var count = 0
+    for i in x until x-3 step -4 { count = count+1 }
+    count
+}
+fn main() { print(up(9223372036854775804)); down(-9223372036854775805) }
+
+// case exclusive-checked-endpoint overflow
+fn up(x) {
+    var count = 0
+    for i in x until x+12 step 4 { count = count+1 }
+    count
+}
+fn main() { up(9223372036854775796) }
