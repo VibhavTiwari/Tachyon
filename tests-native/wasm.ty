@@ -1,13 +1,16 @@
 // Keep ordinary tests independent of a browser or third-party Wasm engine.
-fn has_guard(size: Int, slot: Int, low: Int, high: Int) -> Bool {
-    // local.tee, signed comparison with each end, i32.or, trap, reload.
-    let code = [34,slot,66,low,83,32,slot,66,high,85,114,4,64,0,11,32,slot]
+fn contains_bytes(size: Int, code: List[Int]) -> Bool {
     for start in 0 to size-code.len() {
         var i = 0
         while i < code.len() and octet(start+i) == code.at(i) { i = i+1 }
         if i == code.len() { return true }
     }
     false
+}
+
+fn has_guard(size: Int, slot: Int, low: Int, high: Int) -> Bool {
+    // local.tee, signed comparison with each end, i32.or, trap, reload.
+    contains_bytes(size,[34,slot,66,low,83,32,slot,66,high,85,114,4,64,0,11,32,slot])
 }
 
 fn check() -> Result[Int,String] {
@@ -24,7 +27,7 @@ fn check() -> Result[Int,String] {
     if run_process(app) != 0 { return Err("Constant function rejected.") }
     let bad = ["fn main() { input[Int]() }","fn main() { 1.0 }","fn main() { \"abc\" }",
         "fn unused(x: Int) { print(x); x } fn main() { 1 }","fn main() { true + 1 }",
-        "fn main() { while true { break }; 0 }",
+        "fn main() { break; 0 }","fn main() { continue; 0 }",
         "fn month(x: Int[1 to 12]) { x } fn main() { month(13) }"]
     for code in bad {
         write_scratch(src,code)?
@@ -48,6 +51,20 @@ fn check() -> Result[Int,String] {
     let body = "fn calc(x: Int, y: Int, z: Bool) { if z and x > 0 { return (x*y-x)/y }; -x%y }\n"
     write_scratch(src,concat(body,"fn main() { var n = 0; while n < 4 { n = n+1 }; calc(n,2,true) }"))?
     if run_process(app) != 0 { return Err("Checked arithmetic rejected.") }
+    let exits = "fn exits(n) { var t = 0; for i in 0 until n { if i == 1 { continue }; if i == 4 { break }; t = t+i }; t }"
+    let bits = "fn pack(x,y) { bxor(band(shl(x,y),7),bor(shr(y,x),3)) }"
+    let test = "fn main() { for i in 1 to 6 { while i>0 and if i>3 { continue; true } else { false } { break } }; exits(8) }"
+    write_scratch(src,[exits,bits,test].join("\n"))?
+    if run_process(app) != 0 { return Err("Rejected loop exits or bit operations.") }
+    let length = read_block(open_file(dest)?,0,1024)
+    // br 1 skips the range body. br 3 also skips its step and loop.
+    // br 4 exits the enclosing body from the RHS of the while test.
+    for label in [1,3,4] {
+        if not contains_bytes(length,[4,126,12,label]) { return Err("Wrong loop label.") }
+    }
+    if not contains_bytes(length,[32,0,32,1,134,66,7,131,32,1,32,0,136,66,3,132,133]) {
+        return Err("Missing shifts or bit operations.")
+    }
     let month = "strict fn month(x: Int[1 to 12]) { x }\n"
     let assign = "fn change(x: Int) { var n: Int[-3 to 3] = 0; n = x; n }\n"
     write_scratch(src,concat(month,concat(assign,"fn main() { month(change(2)) }")))?
