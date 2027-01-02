@@ -26,6 +26,7 @@ bootstrap/tachyon-linux-x86_64.sha256
 compiler/assertions.ty
 compiler/blocks.ty
 compiler/borrows.ty
+compiler/byte_vectors.ty
 compiler/calls.ty
 compiler/channels.ty
 compiler/closures.ty
@@ -365,6 +366,7 @@ tests-native/backend.cases
 tests-native/bootstrap.ty
 tests-native/budgets.ty
 tests-native/buffers.ty
+tests-native/byte_vectors.cases
 tests-native/cache.ty
 tests-native/collections.cases
 tests-native/collections.ty

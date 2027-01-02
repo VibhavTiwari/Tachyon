@@ -1,52 +1,20 @@
-// Production can reduce packed bytes sixteen at a time on ARM64 and x86-64. The
-// widening horizontal sum cannot exceed 16 * 255 = 4080. Bytes are
-// nonnegative, so the checked scalar add traps exactly when a prefix of
-// the original loop would have overflowed. Read only complete vectors.
-fn byte_reduction(accumulator) { scaled_bytes(accumulator,1) }
+// Packed views supply their exact byte count and data address.
+// Keep x6 intact for an owning temporary across the reduction.
+fn byte_reduction(accumulator) { packed_bytes(accumulator,1,0) }
 
-// abs(scale) <= 2^31-1, so the widened subtotal times the scale fits
-// a signed 64-bit register. Every contribution has the same sign. An
-// overflowing prefix therefore cannot be hidden by the rest of the group.
-fn byte_add(scale) {
-    if scale != 1 and scale != -1 { r_mul(5,5,10) }
-    if scale < 0 { r_subs(0,0,5) } else { r_adds(0,0,5) }
-    cg_test(6,rt("err_overflow"))
-}
-fn scaled_bytes(accumulator,scale) {
-    r_ldr(3, 0, 0)
-    r_ldr(4, 0, 8)
-    if accumulator < 0 { cg_immediate(0, 0) }
-    else { cg_load(0, 31, accumulator) }
-    if scale != 1 and scale != -1 { cg_immediate(10,if scale < 0 {-scale} else {scale}) }
-    cg_immediate(9, 16)
-    let test = pos()
-    r_cmp(3, 9)
-    let small = emit(0)
-    emit(1035993216) // ldr q0, [x4]
-    emit(1848653824) // uaddlv h0, v0.16b
-    emit(235027461) // umov w5, v0.h[0]
-    byte_add(scale)
-    r_add_imm(4, 4, 16)
-    r_sub_imm(3, 3, 16)
-    cg_jump(test)
-    cg_when(small, pos(), 3)
-    r_cmp(3, 31)
-    let done = emit(0)
-    let tail = pos()
-    r_ldrb(5, 4, 0)
-    byte_add(scale)
-    r_add_imm(4, 4, 1)
-    r_sub_imm(3, 3, 1)
-    r_cmp(3, 31)
-    cg_test(1, tail)
-    cg_when(done, pos(), 0)
+fn packed_bytes(accumulator,scale,kind) {
+    r_ldr(1,0,0)
+    r_ldr(2,0,8)
+    if accumulator < 0 { cg_immediate(0,0) }
+    else { cg_load(0,31,accumulator) }
+    byte_vectors(kind,scale)
 }
 
 fn byte_slot(n,slot) { mem(n) == 2 and mem(n+1) == slot and typ(n) == 1 }
 
 // The source can share storage with other views. This exact update has
 // no stores into the source, no calls and no floating-point operations.
-fn byte_scale(n,slot) {
+fn byte_scale(n,slot,square: Bool) {
     let update = mem(mem(n+3)+1)
     let add = mem(update+2)
     let left = mem(add+2)
@@ -58,11 +26,12 @@ fn byte_scale(n,slot) {
     else if sign > 0 and byte_slot(right,slot) { term = left }
     var weight = 0
     if term != 0 {
-        if byte_slot(term,item) { weight = 1 }
+        if byte_slot(term,item) and not square { weight = 1 }
         else if mem(term) == 9 and mem(term+1) == 42 and typ(term) == 1 {
             let a = mem(term+2)
             let b = mem(term+3)
-            if byte_slot(a,item) and mem(b) == 1 { weight = mem(b+1) }
+            if square { if byte_slot(a,item) and byte_slot(b,item) { weight = 1 } }
+            else if byte_slot(a,item) and mem(b) == 1 { weight = mem(b+1) }
             else if byte_slot(b,item) and mem(a) == 1 { weight = mem(a+1) }
         }
     }
@@ -70,13 +39,14 @@ fn byte_scale(n,slot) {
 }
 fn byte_accumulator(n) {
     var slot = -1
-    if mem(106) != 0 and cg_wide_ops() and mem(n) == 19 and mem(n + 4) == 1 {
+    if mem(157) <= 15 and mem(106) != 0 and cg_wide_ops() and mem(n) == 19 and mem(n + 4) == 1 {
         let body = mem(n + 3)
         let update = mem(body + 1)
         if mem(body) == 4 and mem(update) == 3 and mem(update + 3) == 1 and mem(update + 5) == 0 {
             let add = mem(update + 2)
             let acc = mem(update + 1)
-            if mem(add) == 9 and typ(add) == 1 and byte_scale(n,acc) != 0 { slot = acc }
+            if acc != mem(n+1) and mem(add) == 9 and typ(add) == 1 and
+                (byte_scale(n,acc,false) != 0 or byte_scale(n,acc,true) != 0) { slot = acc }
         }
     }
     slot
@@ -91,7 +61,9 @@ fn cg_reduce(n, slot, free) {
         cg_expr(source, free, 0)
         cg_move(6, 0)
     }
-    scaled_bytes(slot,byte_scale(n,slot))
+    let scale = byte_scale(n,slot,false)
+    if scale == 0 { packed_bytes(slot,byte_scale(n,slot,true),1) }
+    else { packed_bytes(slot,scale,0) }
     cg_save(0, slot)
     if not borrow {
         cg_move(0, 6)
