@@ -41,3 +41,34 @@ The answer is 51. `import items` lets you use `items.Item`, `items.Choice`, `ite
 - Imports precede permissions and other declarations. Pick one name per namespace or alias. Cycles, missing members and ambiguous bindings fail before code generation.
 
 Run the example with `./bin/tachyon run PATH_TO_PROJECT --production`. No module lookup runs in the finished program.
+
+## Use composition and hide data
+
+A record can hold another record. Let a module own its invariants by marking the protected fields `private`.
+
+```tachyon
+module wallet
+
+pub type Balance { private amount: Int, label: String }
+
+pub fn initial() { Balance(amount: 7, label: "Opening balance") }
+pub fn read_amount(x: Balance) { x.amount }
+```
+
+In the entry file, an account contains a balance. The label can change without exposing the amount.
+
+```tachyon
+module main
+import wallet as w
+
+type Account { balance: w.Balance }
+
+fn main() {
+    let b = w.Balance(..w.initial(), label: "Savings")
+    let account = Account(balance: b)
+    print(account.balance.label)
+    w.read_amount(account.balance)
+}
+```
+
+The program prints `Savings` and `7`. Outside the defining module the compiler rejects direct reads, named construction and updates of `amount`. A copy with a public label change retains the original amount. These checks also apply to generic records. All fields of a dependency's unexported record are hidden by default. A private field needs a project module. This controls source access, with no runtime access check.
