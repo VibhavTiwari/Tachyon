@@ -1,0 +1,38 @@
+// Generate a complete program with 64 distinct fee schedules per group.
+// Build this generator once, before starting a compiler measurement.
+fn main() {
+    let count = input[Int]()
+    if count < 64 or count > 8192 or count%64 != 0 { quit(2) }
+    for i in 0 until count {
+        let threshold = (i+29)*7919%750000+50000
+        let minimum = (i+191)*313%999+1
+        let rate = (i+31)*701%137+1
+        print(f"fn fee{i}(x: Int) -> Int {{")
+        print(f"    if x < {threshold} {{ {minimum} }}")
+        print(f"    else {{ {minimum} + (x-{threshold})*{rate}/10000 }}")
+        print("}")
+    }
+    for group in 0 until count/64 {
+        print(f"fn group{group}(x: Int) -> Int {{")
+        print("    var total = 0")
+        for i in group*64 until group*64+64 {
+            print(f"    total = total + fee{i}(x)")
+        }
+        print("    total")
+        print("}")
+    }
+    print("fn main() {")
+    print("    let rounds = input[Int]()")
+    print("    var x = input[Int]()")
+    print("    if rounds < 1 or rounds > 8192 or x < 0 or x >= 1000000 { quit(2) }")
+    print("    var result = 0")
+    print("    for index in 0 until rounds {")
+    print("        x = (x*48271+1)%1000000")
+    for i in 0 until count/64 {
+        print(f"        result = result + group{i}(x)")
+    }
+    print("    }")
+    print("    result")
+    print("}")
+    quit(0)
+}
