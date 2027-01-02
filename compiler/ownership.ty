@@ -186,7 +186,13 @@ fn scalar_candidate(n, rhs, head) {
     if pack != 0 {
         var value = mem(pack+1)
         var count = 0
-        while value != 0 and count < 8 {
+        // A named record already owns a distinct slot for each field.
+        // Extend the search only for flat integer snapshots. Tuples
+        // still obey the original limit on extra stack slots.
+        var integers = k == 31
+        while value != 0 and count < 32 {
+            if typ(value) != 1 { integers = false }
+            if count >= 8 and not integers { break }
             if not numeric(typ(value)) and typ(value) != 2 { break }
             if k == 31 and mem(value) != 1 {
                 // A spread or a value from outside the constructor might
