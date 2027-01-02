@@ -1426,6 +1426,7 @@ fn tensor_panel() {
     r_mov(14,3)
     r_mov(17,0)
     if mem(40) == 2 { tensor_panel_four_rows() }
+    if machine_arm() { neon_panel_rows() }
     r_label(".panel.row")
     r_mov(10,17)
     r_add_imm(9,31,0)
@@ -1457,7 +1458,7 @@ fn tensor_panel() {
     r_sub_imm(12,12,1)
     r_cmp(12,31)
     r_b_cond(1,".panel.row")
-    if mem(40) == 2 { r_label(".panel.rows.done") }
+    if mem(40) == 2 or machine_arm() { r_label(".panel.rows.done") }
     r_cmp(7,31)
     r_b_cond(0,".panel.advance")
     r_add_imm(0,0,960)

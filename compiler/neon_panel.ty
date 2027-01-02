@@ -1,0 +1,65 @@
+// Four adjacent rows share each packed line of 16 signed halfwords.
+// v16..31 hold the sums. v4 and v5 are the two halves of B, v6 is a
+// broadcast of one cell from A. x15 already saves the return address,
+// so x30 is a temporary row pointer. No calls or extra stack storage.
+fn neon_panel_line() {
+    r_bits(1035993380)       // ldr q4,[x9]
+    r_bits(1035994405)       // ldr q5,[x9,#16]
+    r_mov(30,10)
+    for row in 0 until 4 {
+        r_bits(1296091078)   // ld1r {v6.8h},[x30]
+        for half in 0 until 2 {
+            let accum = 16+4*row+half*2
+            r_bits(241598592+32*half+accum)   // smlal
+            r_bits(1315340417+32*half+accum)  // smlal2
+        }
+        if row < 3 { r_add(30,30,19) }
+    }
+    r_add_imm(10,10,8)
+    r_add_imm(9,9,32)
+}
+
+// The caller proves the full dot product fits a signed dword even
+// when all terms have the same sign. A partial sum is therefore also
+// exact. Keep odd terms and up to three trailing rows on safe paths.
+fn neon_panel_rows() {
+    r_label(".panel.neon")
+    r_mov_imm(11,4)
+    r_cmp(12,11)
+    r_b_cond(3,".panel.row")
+    r_cmp(0,5)
+    r_b_cond(1,".panel.neon.load")
+    for v in 16 until 32 { r_bits(1847598080+v*65569) }
+    r_b(".panel.neon.start")
+    r_label(".panel.neon.load")
+    r_mov(30,14)
+    for row in 0 until 4 {
+        for v in 0 until 4 { tensor_panel_dwords(16+row*4+v,30,v*32) }
+        if row < 3 { r_add(30,30,4) }
+    }
+    r_label(".panel.neon.start")
+    r_mov(10,17)
+    r_add_imm(9,31,0)
+    r_add(11,1,1)
+    r_add(11,11,2)
+    r_label(".panel.neon.line")
+    neon_panel_line()
+    r_sub_imm(11,11,1)
+    r_cmp(11,31)
+    r_b_cond(1,".panel.neon.line")
+    for row in 0 until 4 {
+        for v in 0 until 4 {
+            let src = 16+4*row+v
+            r_bits(253797380+src*32)  // sxtl v4.2d,vN.2s
+            r_bits(1327539205+src*32) // sxtl2 v5.2d,vN.4s
+            r_bits(1031799236+v*2048)
+            r_bits(1031800261+v*2048)
+        }
+        r_add(17,17,19)
+        r_add(14,14,4)
+    }
+    r_sub_imm(12,12,4)
+    r_cmp(12,31)
+    r_b_cond(1,".panel.neon")
+    r_b(".panel.rows.done")
+}

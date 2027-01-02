@@ -62,6 +62,7 @@ compiler/machine.ty
 compiler/main.ty
 compiler/metal.ty
 compiler/modules.ty
+compiler/neon_panel.ty
 compiler/numbers.ty
 compiler/octet_pair.ty
 compiler/ownership.ty

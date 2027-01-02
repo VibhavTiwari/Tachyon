@@ -847,3 +847,22 @@ fn main() {
     for i in 0 until 4 { x = x+a.at(i,0) }
     x
 }
+
+// case panel-four-rows-three-tails pass 1\n
+fn main() {
+    var a: List[Int] = []
+    var b: List[Int] = []
+    for i in 0 until 19*241 { a = a.push(i%17-8) }
+    for j in 0 until 241*33 { b = b.push(j%13-6) }
+    let c = a.reshape(19,241).matmul(b.reshape(241,33))
+    for row in 0 until 19 {
+        for col in 0 until 33 {
+            var expected = 0
+            for k in 0 until 241 {
+                expected = expected+a.at(row*241+k)*b.at(k*33+col)
+            }
+            if c.at(row,col) != expected { return 0 }
+        }
+    }
+    1
+}
