@@ -237,6 +237,7 @@ fn lex() {
     let reader_id = mem(table+257)
     var i = mem(2)
     let first = if mem(137) == 83 { mem(136) } else { alloc((mem(12) - i + 3) * 4) }
+    let reserved = mem(1)
     poke(15,first)
     var p = first
     var nl = 0
@@ -318,6 +319,11 @@ fn lex() {
             i = i + (if op >= 256 {2} else {1})
         }
         p = p + 4
+    }
+    // Preserve the terminator and two lookahead slots. The shared compiler
+    // token stream may still fill its tail in a subsequent module.
+    if mem(130) != 0 and mem(137) != 83 and reserved-p >= 4108 {
+        inc_gap(p+12,reserved)
     }
     poke(p+2,i)
     if field_depth > 0 { fail("Close this field with '}'.") }
