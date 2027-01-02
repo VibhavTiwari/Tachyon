@@ -6,7 +6,7 @@ from elf import displacement
 from elf import unknown
 from elf import diagnostic
 
-// The checker recognises one linked instruction layout. All variable
+// The checker recognises exact linked instruction sequences. All variable
 // offsets are decoded from the file, bounded, and followed as data.
 fn byte_at(i: Int) { octet(base()+i) }
 
@@ -76,11 +76,20 @@ fn writer(at: Int, end: Int) -> Bool {
         return false
     }
     // Retry partial writes and EINTR. Finish only through the error exit.
-    if not pattern(at+94,end,"0f8330000000488b4d784939cc0f8e310000004c01e64c29e70f8583ffffff") or
+    // TEST r12,r12 replaces a zero-slot load and CMP. Its four-byte
+    // saving changes both retry jumps and the exit sequence position.
+    // Accept only complete layouts, never a mix of their displacements.
+    var exit_at = at+168
+    if pattern(at+94,end,"0f832c0000004d85e40f8e310000004c01e64c29e70f8587ffffff") {
+        if not pattern(at+121,end,"bb020000004939d80f841700000041bc00000000ff6570bb040000004939dc0f8462ffffff41bc01000000") {
+            return false
+        }
+        exit_at = at+164
+    } else if not pattern(at+94,end,"0f8330000000488b4d784939cc0f8e310000004c01e64c29e70f8583ffffff") or
         not pattern(at+125,end,"bb020000004939d80f841700000041bc00000000ff6570bb040000004939dc0f845effffff41bc01000000") {
         return false
     }
-    pattern(at+168,end,"41b901000000") and pattern(at+174,end,args) and pattern(at+207,end,"b83c0000000f05")
+    pattern(exit_at,end,"41b901000000") and pattern(exit_at+6,end,args) and pattern(exit_at+39,end,"b83c0000000f05")
 }
 
 fn trap(pc: Int, end: Int, size: Int, stack: Bool) -> Bool {

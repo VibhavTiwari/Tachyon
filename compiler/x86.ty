@@ -371,7 +371,14 @@ fn x86_binary(code,d,n,m,shift) {
 fn x86_math(w,d,n,m) {
     let high = band(w,4292870144)
     let op = band(w,4292934656)
-    if high == 2332033024 or high == 2868903936 or high == 3405774848 or high == 3942645760 {
+    if high == 3942645760 and d == 31 and m == 31 {
+        // CMP xN,xzr and TEST reg,reg give identical ZF and SF. Both
+        // clear OF and the x86 borrow flag CF, including for Int.min.
+        // No translated condition observes AF. Avoid loading the zero
+        // slot and leave the compared register intact.
+        let reg = x86_read(n,0)
+        x86_rr(133,reg,reg)
+    } else if high == 2332033024 or high == 2868903936 or high == 3405774848 or high == 3942645760 {
         let code = if high == 2332033024 or high == 2868903936 {1} else {41}
         x86_binary(code,d,n,m,band(shr(w,10),63))
         if high == 2868903936 { x86_byte(245) }

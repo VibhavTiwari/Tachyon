@@ -51,18 +51,41 @@ fn guard_clone(n,base) -> Int {
     } else { ir(op,guard_clone(a,base),0,0,0,t) }
 }
 
+// Separate expansions have disjoint temporary lifetimes unless one
+// occurs inside the other's arguments. Reuse homes only when every
+// initializer is a stable Int expression with no nested bindings.
+// The guarded body itself has already passed guard_fits. It never
+// assigns a local or inlines another call. Keep the same expansion cap.
+fn guard_slots(ctx,head) {
+    let f = mem(ctx-2)
+    let count = countargs(head)
+    poke(ctx-7,mem(ctx-7)+count)
+    var arg = head
+    while arg != 0 and typ(arg) == 1 and frame_stable(arg,12) { arg = mem(arg+5) }
+    if arg == 0 and mem(ctx-6) >= count { mem(ctx-5) }
+    else {
+        let base = mem(f+2)
+        poke(f+2,base+count)
+        if arg == 0 {
+            poke(ctx-5,base)
+            poke(ctx-6,count)
+        }
+        base
+    }
+}
+
 fn guard_expand(n,ctx,first,early) {
     let t = typ(n)
-    let f = mem(ctx-2)
-    let base = mem(f+2)
+    let base = guard_slots(ctx,mem(n+2))
+    var slot = base
     let block = ir(4,0,0,0,0,t)
     var link = block+1
     var arg = mem(n+2)
     while arg != 0 {
         let next = mem(arg+5)
         poke(arg+5,0)
-        let stmt = ir(3,mem(f+2),arg,0,0,0)
-        poke(f+2,mem(f+2)+1)
+        let stmt = ir(3,slot,arg,0,0,0)
+        slot = slot+1
         poke(link,stmt)
         link = stmt+5
         arg = next
@@ -86,7 +109,7 @@ fn guard_inline(n,f,ctx) -> Bool {
     let arity = mem(f+3)
     let caller = mem(ctx-2)
     if mem(body) != 4 or mem(f+43) != 0 or mem(f+26) == 0 or mem(f+2) != arity or
-        arity < 1 or arity > 4 or mem(caller+2)+arity > mem(ctx-3) or mem(157) > 15 { false }
+        arity < 1 or arity > 4 or mem(ctx-7)+arity > 32 or mem(caller+2)+arity > mem(ctx-3) or mem(157) > 15 { false }
     else {
         let first = mem(body+1)
         let arm = if mem(first) == 5 { mem(first+2) } else { 0 }

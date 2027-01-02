@@ -279,7 +279,8 @@ fn optimize() {
         let f = mem(entry)
         poke(pending, mem(entry + 1))
         let room = if mem(f+2) < 2016 { 32 } else { 0 }
-        let ctx = alloc(5 + mem(f + 2) + room)+4
+        // -5..-7 hold the scalar inline scratch base, width and budget.
+        let ctx = alloc(8 + mem(f + 2) + room)+7
         poke(ctx-2,f)
         poke(ctx-3,mem(f+2)+room)
         poke(ctx, pending)
