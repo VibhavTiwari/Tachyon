@@ -123,3 +123,39 @@ test "samples never imply proof and failures replay with a minimal input" {
         assert match report.verdict { Unknown => true, _ => false }
     }
 }
+
+// Repeated successors exercise the edge budget without shortening the
+// shortest path to the last state. Allocate the index list just once.
+fn ring(n: Int, width: Int) -> Graph {
+    var ids = fill(0,[n]).flatten()
+    for i in 0 until n { ids = ids.update(i,i) }
+    let rows = ids.map(fn(i) { fill((i+1)%n,[width]).flatten() })
+    Graph(start: 0,edges: rows,safe: ids.map(fn(i) { true }),terminal: ids.map(fn(i) { false }))
+}
+
+test "state and edge limits admit the exact maximum and reject one more" {
+    let n = 65536
+    let g = ring(n,16)
+    let full = explore(g,n)
+    assert match full.verdict { Proved => true, _ => false }
+    assert full.checked == n
+    let broken = Graph(..g,safe: g.safe.update(n-1,false))
+    assert match explore(broken,n-1).verdict { Bounded => true, _ => false }
+    let failure = explore(broken,n)
+    assert failure.witness.len() == n and replay(broken,failure)
+    for i in 0 until n { assert failure.witness.at(i) == i }
+
+    let extra = Graph(..g,edges: g.edges.update(0,g.edges.first().push(0)))
+    assert match explore(extra,n).verdict { Unknown => true, _ => false }
+    assert match explore(ring(n+1,1),n+1).verdict { Unknown => true, _ => false }
+}
+
+test "largest seed and trial count still distinguish samples from failures" {
+    let pass = sample(2147483646,65536,8)
+    assert match pass.verdict { Sampled => true, _ => false }
+    // The first 65,536 draws include 8,142 excluded zero inputs.
+    assert pass.checked == 65536-8142
+    let fail = sample(2147483646,65536,65536)
+    assert replay_sample(fail)
+    assert fail.witness.last() == 9
+}
