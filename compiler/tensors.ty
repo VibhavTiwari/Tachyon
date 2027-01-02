@@ -1293,7 +1293,7 @@ fn tensor_panel_store() {
 // so separate 120-term block sums and their merges fit in signed dwords.
 fn tensor_panel_probe() {
     r_bits(1823) // restore the cached mask or probe when negative
-    r_b_cond(5,".panel.columns")
+    r_b_cond(5,".panel.dispatch")
     r_bits(1809) // CPUID leaf 7 available
     r_b_cond(3,".panel.cache")
     r_bits(1810) // OSXSAVE and AVX
@@ -1393,7 +1393,7 @@ fn tensor_panel() {
     r_ldr(6,6,8)
     r_mov(3,14)
 
-    if mem(40) == 2 { tensor_panel_probe() }
+    if mem(40) == 2 { tensor_panel_probe(); tensor_packed_dispatch() }
     r_label(".panel.columns")
     r_asr(7,19,3)
     r_mov(0,5)

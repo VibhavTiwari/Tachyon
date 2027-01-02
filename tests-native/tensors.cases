@@ -888,3 +888,45 @@ fn main() {
     }
     wrong
 }
+
+// case tensor-packed-both-tails-and-reuse pass 0\n
+fn main() {
+    var wrong = 0
+    for n in [32,33,63,64,65] {
+        let m = n+32
+        let k = n
+        var x: List[Int] = []
+        var y: List[Int] = []
+        for i in 0 until m*k { x = x.push((i*73+613)%65536-32768) }
+        for i in 0 until k*n { y = y.push((i*83+17)%301-150) }
+        let a = x.reshape(m,k)
+        let b = y.reshape(k,n)
+        let c = a.matmul(b)
+        let d = a.matmul(b)
+        for row in 0 until m {
+            for col in 0 until n {
+                var expected = 0
+                for i in 0 until k {
+                    expected = expected + x.at(row*k+i)*y.at(i*n+col)
+                }
+                if c.at(row,col) != expected or d.at(row,col) != expected { wrong = wrong+1 }
+            }
+        }
+    }
+    wrong
+}
+
+// case tensor-packed-prefix-one-too-wide pass 2147483648\n
+fn main() {
+    // Inputs fit signed words. A signed dword sum would overflow.
+    let a = fill(-32768,[64,16])
+    let b = fill(-4096,[16,32])
+    a.matmul(b).at(63,31)
+}
+
+// case tensor-packed-fallback-overflow overflow
+fn main() {
+    let a = fill(9223372036854775807,[64,16])
+    let b = fill(2,[16,32])
+    a.matmul(b).at(63,31)
+}

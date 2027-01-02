@@ -1,0 +1,242 @@
+// After the standard input and dot-product bounds, a dense M x N result
+// can hold M*N dword sums followed by packed A and one 32-column B panel.
+// K' is K rounded up to even. When M >= 64, N >= 32 and 16 <= K <= N,
+// the two panels need 2*(M+32)*K' <= 3*M*(N+1) <= 4*M*N bytes.
+// The output is private until expanded, so no extra allocation is needed.
+// Keep RSI (result), R8 (return address), RBP and RSP live throughout.
+fn tensor_packed_dispatch() {
+    r_label(".panel.dispatch")
+    r_bits(1814) // use SSE2 until the AVX state check succeeds
+    r_b_cond(0,".panel.columns")
+    r_bits(1825) // VNNI, AVX512F/BW, AVX2 and the full OS save state
+    r_b_cond(0,".panel.columns")
+    r_mov_imm(16,32)
+    r_cmp(8,16)
+    r_b_cond(3,".panel.columns")
+    r_ldr(17,13,48)
+    r_mov_imm(16,64)
+    r_cmp(17,16)
+    r_b_cond(3,".panel.columns")
+    r_cmp(7,8)
+    r_b_cond(8,".panel.columns")
+    r_bits(1830)
+    r_label(".packed.row")
+    r_bits(1831)
+    r_label(".packed.words")
+    r_bits(1832)
+    r_b_cond(3,".packed.words")
+    r_bits(1833) // final eight, overlapping if needed
+    r_b_cond(0,".packed.next")
+    r_bits(1834) // odd K, pad with a single zero word
+    r_label(".packed.next")
+    r_bits(1835)
+    r_b_cond(1,".packed.row")
+    r_bits(1836)
+    r_label(".packed.cols")
+    r_bits(1837)
+    r_label(".packed.pairs")
+    r_bits(1838)
+    r_b_cond(12,".packed.pairs")
+    r_bits(1839)
+    r_label(".packed.tile")
+    r_bits(1840)
+    r_label(".packed.dot")
+    r_bits(1841)
+    r_b_cond(3,".packed.dot")
+    r_bits(1842)
+    r_b_cond(0,".packed.advance")
+    r_bits(1843)
+    r_b_cond(2,".packed.tile")
+    r_bits(1844) // recompute the last eight valid rows from zero
+    r_b(".packed.tile")
+    r_label(".packed.advance")
+    r_bits(1845)
+    r_b_cond(0,".packed.widen")
+    r_bits(1846) // likewise for the last 32 valid columns
+    r_b(".packed.cols")
+    r_label(".packed.widen")
+    r_bits(1847)
+    r_label(".packed.lanes")
+    r_bits(1848)
+    r_b_cond(2,".packed.lanes")
+    r_bits(1849)
+    r_b_cond(0,".packed.end")
+    r_label(".packed.prefix")
+    r_bits(1850)
+    r_b_cond(1,".packed.prefix")
+    r_label(".packed.end")
+    r_bits(1822)
+    r_b(".panel.done")
+}
+
+// A is packed once, two signed words per broadcast. R9 is the packed row
+// stride. RDI advances to the start of the B scratch panel after packing.
+fn x86_pack_left(w) {
+    if w == 1830 {
+        x86_get(12,3) // C
+        x86_get(3,6) // B
+        x86_get(1,5) // A
+        x86_get(13,8) // remaining columns
+        x86_3(72,139,6) // mov rax,[rsi]
+        x86_4(73,141,60,132) // lea rdi,[r12+rax*4]
+        x86_4(76,139,94,48) // mov r11,[rsi+48]
+        x86_get(2,19)
+        x86_4(72,193,234,3) // shr rdx,3
+        x86_4(76,141,74,1) // lea r9,[rdx+1]
+        x86_4(73,131,225,254) // and r9,-2
+        x86_3(77,1,201) // add r9,r9
+        x86_4(72,131,234,8) // sub rdx,8
+    } else if w == 1831 {
+        x86_2(49,192) // xor eax,eax
+    } else if w == 1832 or w == 1833 {
+        let index = if w == 1832 {0} else {16}
+        x86_4(98,241,254,72); x86_3(111,4,193+index) // vmovdqu64 zmm0,[rcx+index*8]
+        x86_4(98,242,126,72); x86_3(52,4,71+index) // vpmovqw [rdi+index*2],zmm0
+        if w == 1832 {
+            x86_4(72,131,192,8)
+            x86_3(72,57,208) // cmp rax,rdx
+        } else { x86_3(246,194,1) } // test dl,1
+    } else if w == 1834 {
+        x86_4(102,66,199,68); x86_4(15,254,0,0) // mov word [rdi+r9-2],0
+    } else {
+        x86_4(72,3,77,24) // add rcx,[rbp+24]
+        x86_3(76,1,207) // add rdi,r9
+        x86_3(73,255,203) // dec r11
+    }
+    0
+}
+
+// Pack 32 columns in consecutive pairs of K rows. For an unpaired final
+// row reuse its address. The final A multiplier is already zero.
+fn x86_pack_right(w) {
+    if w == 1836 {
+        x86_byte(186); x86_u32(65535)
+        x86_4(197,249,110,242) // vmovd xmm6,edx
+        x86_4(196,226,125,88); x86_byte(246) // vpbroadcastd ymm6,xmm6
+    } else if w == 1837 {
+        x86_spill(137,12,7) // save C panel base in the retired K slot
+        x86_rr(137,11,7)
+        x86_rr(137,0,3)
+        x86_get(1,4)
+        x86_get(14,19)
+        x86_4(73,193,238,3) // shr r14,3
+    } else if w == 1838 {
+        x86_4(72,141,20,8) // lea rdx,[rax+rcx]
+        x86_4(73,131,254,1)
+        x86_4(72,15,68,208) // cmove rdx,rax
+        for i in 0 until 4 {
+            x86_4(98,241,254,72); x86_3(111,64,i) // vmovdqu64 zmm0,[rax+i*64]
+            x86_4(98,241,254,72); x86_3(111,74,i) // vmovdqu64 zmm1,[rdx+i*64]
+            x86_4(98,242,126,72); x86_2(53,192) // vpmovqd ymm0,zmm0
+            x86_4(98,242,126,72); x86_2(53,201) // vpmovqd ymm1,zmm1
+            x86_4(197,253,219,198) // vpand ymm0,ymm0,ymm6
+            x86_4(197,245,114,241); x86_byte(16) // vpslld ymm1,ymm1,16
+            x86_4(197,253,235,193)
+            x86_4(196,193,126,127); x86_2(67,i*32) // vmovdqu [r11+i*32],ymm0
+        }
+        x86_3(73,129,195); x86_u32(128)
+        x86_4(72,141,4,72) // lea rax,[rax+rcx*2]
+        x86_4(73,131,238,2) // sub r14,2
+    } else {
+        x86_rr(137,0,11) // end of B panel
+        x86_4(76,139,118,48) // mov r14,[rsi+48]
+        x86_3(76,139,22) // mov r10,[rsi]
+        x86_get(2,3)
+        x86_4(78,141,20,146) // lea r10,[rdx+r10*4]
+    }
+    0
+}
+
+// Each pair of B vectors is reused across eight rows. Each broadcast
+// of an A pair feeds both halves of its row. All 256 sums stay in
+// ZMM8..23 until the entire dot product is complete.
+fn x86_packed_tile(w) {
+    if w == 1840 {
+        x86_4(79,141,28,74) // lea r11,[r10+2*r9]
+        x86_4(79,141,60,138) // lea r15,[r10+4*r9]
+        x86_4(75,141,20,79) // lea rdx,[r15+2*r9]
+        x86_rr(137,1,7)
+        for i in 0 until 8 {
+            x86_4(98,81,61-8*i,72); x86_2(239,192+9*i) // vpxord ZMM8..15
+            x86_4(98,161,125-8*i,64); x86_2(239,192+9*i) // ZMM16..23
+        }
+    } else if w == 1841 {
+        x86_4(98,241,254,72); x86_2(111,1) // vmovdqu64 zmm0,[rcx]
+        x86_4(98,241,254,72); x86_3(111,73,1) // [rcx+64]
+        for pair in 0 until 4 {
+            let base = if pair == 0 {2} else if pair == 1 {3} else if pair == 2 {7} else {2}
+            let rex = if pair == 3 {0} else {1}
+            let high = if pair < 2 {114} else {226}
+            for row in 0 until 2 {
+                let cell = band(pair,1)*32+row*16
+                x86_4(98,242-32*rex-64*row,125,72)
+                if row == 0 { x86_2(88,16+base) } // vpbroadcastd zmm2,[base]
+                else { x86_3(88,28,8+base) } // vpbroadcastd zmm3,[base+r9]
+                for half in 0 until 2 {
+                    x86_4(98,high,125-8*half,72)
+                    x86_2(82,194+cell+8*half+row) // vpdpwssd
+                }
+            }
+            x86_4(72+rex,131,192+base,4)
+        }
+        x86_3(72,129,193); x86_u32(128)
+        x86_3(72,57,193) // cmp rcx,rax
+    } else {
+        x86_4(78,141,20,10) // lea r10,[rdx+r9]
+        x86_get(1,4)
+        x86_3(72,209,233) // shr rcx,1
+        for row in 0 until 8 {
+            let ext = if row < 4 {81} else {193}
+            let slot = band(row,3)*16
+            x86_4(98,ext,254,72); x86_3(127,4+slot,36) // vmovdqu64 [r12],zmmN
+            x86_4(98,ext,254,72); x86_4(127,76+slot,36,1) // [r12+64]
+            x86_rr(1,12,1)
+        }
+        x86_4(73,131,238,8) // sub r14,8
+    }
+    0
+}
+
+fn x86_packed(w) {
+    if w <= 1835 { x86_pack_left(w) }
+    else if w <= 1839 { x86_pack_right(w) }
+    else if w <= 1842 { x86_packed_tile(w) }
+    else if w == 1843 { x86_4(73,131,254,8) } // cmp r14,8
+    else if w == 1844 {
+        x86_byte(186); x86_u32(8)
+        x86_rr(41,2,14)
+        x86_4(72,15,175,202) // imul rcx,rdx
+        x86_4(73,15,175,209) // imul rdx,r9
+        x86_rr(41,12,1) // rewind C
+        x86_rr(41,10,2) // rewind A
+        x86_2(65,190); x86_u32(8)
+    } else if w == 1845 {
+        x86_get(12,7)
+        x86_4(73,131,237,32)
+    } else if w == 1846 {
+        x86_byte(185); x86_u32(32)
+        x86_3(73,57,205)
+        x86_4(73,15,66,205) // cmovb rcx,r13
+        x86_byte(186); x86_u32(32)
+        x86_3(73,57,213)
+        x86_4(76,15,66,234) // cmovb r13,rdx
+        x86_4(72,141,28,203) // lea rbx,[rbx+rcx*8]
+        x86_4(77,141,36,140) // lea r12,[r12+rcx*4]
+    } else if w == 1847 {
+        x86_3(72,139,6)
+        x86_get(1,3)
+    } else if w == 1848 {
+        // Expand backwards. Load an entire group before overwriting any
+        // overlapping source. Lower compact indices remain untouched.
+        x86_4(72,131,232,8)
+        x86_4(98,242,125,72); x86_3(37,4,129) // vpmovsxdq zmm0,[rcx+rax*4]
+        x86_4(98,241,254,72); x86_3(127,4,193) // vmovdqu64 [rcx+rax*8],zmm0
+        x86_4(72,131,248,8)
+    } else if w == 1849 { x86_3(72,133,192) }
+    else {
+        x86_4(72,99,84,129); x86_byte(252)
+        x86_4(72,137,84,193); x86_byte(248)
+        x86_3(72,255,200)
+    }
+    0
+}
