@@ -1,0 +1,84 @@
+// Replay four-byte orders in arrival order. Each side is a 32-level
+// ladder, starting at the best price. Quantities are in lots.
+fn receive(limit: Int) -> Int {
+    var size = 0
+    while size <= limit {
+        let n = readin(size,limit+1-size)
+        if n < 0 { quit(2) }
+        if n == 0 { return size }
+        size = size+n
+    }
+    quit(2)
+    0
+}
+
+fn replay(bytes: Int, book: Int) -> Int {
+    var traded = 0
+    var cancelled = 0
+    for offset in 0 until bytes step 4 {
+        let symbol = octet(offset)
+        let event = octet(offset+1)
+        let level = octet(offset+2)
+        let lots = octet(offset+3)+1
+        if level >= 32 or event >= 6 { quit(2) }
+        let side = band(event,1)
+        let ladder = symbol*2+side
+        // Store one occupancy bit per level beside the 32 quantities.
+        let start = book+ladder*33
+        let occupied = start+32
+        var active = mem(occupied)
+        if event < 2 {
+            let slot = start+level
+            poke(slot,mem(slot)+lots)
+            active = bor(active,shl(1,level))
+        } else if event < 4 {
+            let slot = start+level
+            let size = mem(slot)
+            let cut = if size < lots { size } else { lots }
+            poke(slot,size-cut)
+            if size <= lots { active = band(active,bxor(shl(1,level),4294967295)) }
+            cancelled = cancelled+cut
+        } else {
+            var left = lots
+            let limit = shl(1,level)
+            while active != 0 {
+                // The lowest occupied level always matches first.
+                let bit = band(active,0-active)
+                if bit > limit { break }
+                let depth = mem(book+16896+band(shr(bit*125613361,27),31))
+                let slot = start+depth
+                let size = mem(slot)
+                let fill = if size < left { size } else { left }
+                let price = if side == 0 { 99999-depth } else { 100000+depth }
+                traded = traded+price*fill
+                poke(slot,size-fill)
+                if size <= left { active = active-bit }
+                left = left-fill
+                if left == 0 { break }
+            }
+        }
+        poke(occupied,active)
+    }
+    var score = traded + cancelled*17
+    for k in 0 until 512 {
+        for j in 0 until 32 {
+            score = score+(k*32+j+1)*mem(book+k*33+j)
+        }
+    }
+    score
+}
+
+fn main() {
+    let book = 524289
+    // Reserve 512 ladders of 33 words and a 32-word index after the input.
+    // The high five bits of a 32-bit de Bruijn product uniquely identify
+    // each power of two. The full product here fits a checked Int.
+    workspace(book+16928)
+    for depth in 0 until 32 {
+        let bit = shl(1,depth)
+        poke(book+16896+band(shr(bit*125613361,27),31),depth)
+    }
+    let size = receive(4194304)
+    if size%4 != 0 { quit(2) }
+    replay(size,book)
+}
