@@ -150,8 +150,28 @@ fn scan_text(start, token, formatted: Bool) {
 }
 
 fn lexnumber(start, token) {
-    var i = start
-    while digit(octet(i)) { i = i + 1 }
+    // Eighteen decimal digits always fit a signed Int. Read and decode
+    // the common prefix once. Beyond it keep checking the exact lower
+    // limit, but defer integer errors until the exponent and fraction
+    // tests rule out a decimal literal.
+    var i = start+1
+    var v = 48-octet(start)
+    var c = octet(i)
+    let limit = start+18
+    while c >= 48 and c <= 57 and i < limit {
+        v = v*10-(c-48)
+        i = i+1
+        c = octet(i)
+    }
+    var overflow = false
+    while c >= 48 and c <= 57 {
+        let d = c-48
+        if v < -922337203685477580 or (v == -922337203685477580 and d > 8) {
+            overflow = true
+        } else { v = v*10-d }
+        i = i+1
+        c = octet(i)
+    }
     let end = i
     if octet(i) == 46 and digit(octet(i+1)) {
         i = i + 1
@@ -167,14 +187,7 @@ fn lexnumber(start, token) {
         poke(token,272)
         poke(token+1,decimalbits(start,i))
     } else {
-        var v = 0
-        for j in start until end {
-            let d = octet(j) - 48
-            if v < -922337203685477580 or (v == -922337203685477580 and d > 8) {
-                fail("This whole number is outside the 64-bit range.")
-            }
-            v = v * 10 - d
-        }
+        if overflow { fail("This whole number is outside the 64-bit range.") }
         if v == -9223372036854775808 {
             poke(token,274)
             poke(token+1,v)
@@ -192,13 +205,27 @@ fn lexnumber(start, token) {
 fn lex_table() {
     if mem(18) == 0 {
         keywords()
-        let table = alloc(259)
+        // The second region holds precedence by decoded token kind.
+        // Set it up before expanding file-local constant expressions.
+        let table = alloc(580)
         for i in 65 to 90 { poke(table+i,1); poke(table+i+32,1) }
         poke(table+95,1)
         for i in 48 to 57 { poke(table+i,2) }
         poke(table+256,symbol("input"))
         poke(table+257,symbol("read_input"))
         poke(table+258,symbol("const"))
+        poke(table+259,symbol("trait"))
+        let ranks = table+260
+        poke(ranks+261,1)
+        poke(ranks+260,2)
+        poke(ranks+60,3)
+        poke(ranks+62,3)
+        for k in 256 to 259 { poke(ranks+k,3) }
+        poke(ranks+43,4)
+        poke(ranks+45,4)
+        poke(ranks+42,5)
+        poke(ranks+47,5)
+        poke(ranks+37,5)
         poke(18,table)
     }
     mem(18)
@@ -209,13 +236,14 @@ fn lex() {
     let input_id = mem(table+256)
     let reader_id = mem(table+257)
     var i = mem(2)
-    let first = alloc((mem(12) - i + 3) * 4)
+    let first = if mem(137) == 83 { mem(136) } else { alloc((mem(12) - i + 3) * 4) }
     poke(15,first)
     var p = first
     var nl = 0
     var field_depth = 0
     var constants = false
     let const_id = mem(table+258)
+    let trait_id = mem(table+259)
     while i < mem(12) {
         let c = octet(i)
         let d = octet(i+1)
@@ -265,6 +293,7 @@ fn lex() {
             let id = intern_hashed(start,i-start,h)
             if id == const_id { constants = true }
             let key = mem(id + 6)
+            if key == 314 or key == 315 or id == trait_id { poke(143,1) }
             poke(p, if key == 0 { 270 } else { key })
             poke(p+1,id)
         } else if mem(table+c) == 2 {
@@ -294,7 +323,16 @@ fn lex() {
     if field_depth > 0 { fail("Close this field with '}'.") }
     poke(13,p)
     poke(3,first)
-    if constants { constant_tokens(first) }
+    if constants {
+        constant_tokens(first)
+        // Compaction leaves the old tail behind. In a shared stream the
+        // next module reuses it and needs the same zeroed slots as alloc.
+        if mem(137) == 83 {
+            for j in mem(13)+4 until p+4 { poke(j,0) }
+            poke(mem(13)+1,0)
+            poke(mem(13)+3,0)
+        }
+    }
     0
 }
 fn token() { mem(mem(3)) }

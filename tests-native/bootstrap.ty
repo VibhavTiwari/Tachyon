@@ -10,9 +10,27 @@ fn refuse(cmd: List[String]) -> Result[Int,String] {
     Ok(0)
 }
 
+// A compiler module must finish its own declarations and expand its
+// file-local constants before the next file starts, even if it is empty.
+fn compiler_modules(dir: String) -> Result[Int,String] {
+    let prefix = "c\u0000S\n"
+    let stop = "\u0000\u0000"
+    let first = "0000000027a\nconst V = 5\nfn five() { V }"
+    let input = f"{dir}/modules"
+    let compiler = ["./build/tachyon"]
+    write_file(input,f"{prefix}{first}{stop}0000000000b\n{stop}0000000020c\nfn main() {{ five() }}{stop}")?
+    if run_files(compiler,input,"-","") != 0 { return Err("Could not join compiler modules.") }
+    write_file(input,f"{prefix}{first}{stop}0000000015b\nfn main() {{ V }}{stop}")?
+    if run_files(compiler,input,"-","-") != 1 { return Err("A constant escaped its source file.") }
+    write_file(input,f"{prefix}0000000013a\nfn five() {{ 5{stop}0000000022b\n}} fn main() {{ five() }}{stop}")?
+    if run_files(compiler,input,"-","-") != 1 { return Err("A brace crossed a module boundary.") }
+    Ok(0)
+}
+
 fn run() -> Result[Int,String] {
     let dir = arg(0)?
     if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Use a fresh test directory.") }
+    compiler_modules(dir)?
     for target in ["linux-x86_64","macos-arm64"] {
         let binary = f"{dir}/{target}"
         call(["./bin/tachyon","bootstrap/driver.ty","--target",target,"--production","-o",binary])?

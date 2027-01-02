@@ -226,6 +226,13 @@ fn need(actual, expected) {
 // another record to refer to a type declared later in the file.
 fn predeclare() {
     type_builtins()
+    // Word 143 is sticky across all source files. Any spelling of
+    // type, enum or trait takes the complete forward-declaration pass.
+    if mem(143) != 0 { predeclare_types() }
+    0
+}
+
+fn predeclare_types() {
     let saved = mem(3)
     var p = mem(15)
     var depth = 0
