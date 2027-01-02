@@ -1,5 +1,6 @@
 README.md
 benchmarks/application/orders.ty
+benchmarks/application/pricing.ty
 benchmarks/application/routes.ty
 benchmarks/application/speech.ty
 benchmarks/integer/coupled.ty
