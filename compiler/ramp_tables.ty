@@ -90,7 +90,7 @@ fn ramp_scalar(rows,divisor) {
 }
 
 // For 0 <= p < 2^30, s = 31 + floor(log2 d) and m = ceil(2^s/d),
-// p*(m*d - 2^s) < p*d < 2^s. Multiplying by m and shifting right
+// p*(m*d - 2^s) <= p*d < 2^s. Multiplying by m and shifting right
 // by s therefore gives floor(p/d) exactly. m <= 2^31 and s <= 61.
 // The guard bounds every product p. At most 256 quotients are added,
 // so the whole unsigned subtotal fits comfortably in a signed word.
@@ -111,14 +111,25 @@ fn ramp_emit(table,slot,source,bias,rows,divisor,limit) {
     let large = emit(0)
     cg_immediate(10,multiplier)
     cg_immediate(11,rows/8)
-    emit(2460)
+    if machine_x86() { emit(2460) }
+    else {
+        emit(1308888356) // dup v4.4s,w9
+        emit(1308888387) // dup v3.4s,w10
+        emit(1325401093) // movi v5.4s,#0
+    }
     let start = pos()
-    emit(2462+shift-31)
-    r_add_imm(2,2,64)
+    if machine_x86() {
+        emit(2462+shift-31)
+        r_add_imm(2,2,64)
+    } else { neon_ramp(shift) }
     r_sub_imm(11,11,1)
     r_cmp(11,31)
     cg_test(1,start)
-    emit(2461)
+    if machine_x86() { emit(2461) }
+    else {
+        emit(1592899749) // addp d5,v5.2d
+        emit(2657484960) // fmov x0,d5
+    }
     ramp_add()
     let done = emit(0)
     cg_when(large,pos(),12)
@@ -126,6 +137,23 @@ fn ramp_emit(table,slot,source,bias,rows,divisor,limit) {
     cg_end(done)
     cg_when(negative,pos(),11)
     cg_save(1,slot)
+}
+
+// LD2 separates thresholds and factors on load. No saturating
+// operations, floating-point rounding or changes to FPSR are needed.
+// Multiply the clamped difference in 32 bits, then widen before scaling.
+fn neon_ramp(shift) {
+    for batch in 0 until 2 {
+        emit(1289717824) // ld2 {v0.4s,v1.4s},[x2],#32
+        emit(1856005250) // umax v2.4s,v4.4s,v0.4s
+        emit(1856013378) // sub v2.4s,v2.4s,v0.4s
+        emit(1319214146) // mul v2.4s,v2.4s,v1.4s
+        emit(782483520)  // umull v0.2d,v2.2s,v3.2s
+        emit(1856225345) // umull2 v1.2d,v2.4s,v3.4s
+        emit(1862276101+(128-shift)*65536) // usra v5.2d,v0.2d,#shift
+        emit(1862276133+(128-shift)*65536) // usra v5.2d,v1.2d,#shift
+    }
+    0
 }
 
 // Baseline SSE2. x9 and x10 hold the input and the reciprocal. Each
