@@ -63,3 +63,21 @@ A step is one operation in the compiler's resolved expression tree. For `square`
 The compiler counts both branches and charges each call the full declared budget of its target in addition to the call and argument evaluation. It rejects unbudgeted callees, loops, recursion and unsupported operations in budgeted bodies. Each specialisation is checked independently.
 
 Steps measure work in this compiler's representation. They do not bound machine instructions, time, bytes, or the internal work of a primitive such as copying a long list. There are no runtime counters.
+
+## One consuming call per path
+
+```tachyon
+fn finish(ticket) { ticket + 1 }
+
+fn send(enabled: Bool) {
+    linear ticket = 3
+    if enabled { return finish(ticket) }
+    finish(ticket) + 3
+}
+
+fn main() { send(false) }
+```
+
+A `linear` local must pass directly to one owning parameter of a named function on each structured path out of its block. Here the early return and the normal result each call `finish` once. Omitting either call or adding a second call on the same path fails compilation. The checker also considers short-circuit conditions, `?`, `break` and `continue`.
+
+The compiler checks the handoff at the call site. It cannot guarantee that the receiving function completes or that a side effect reaches another system. A trap, `quit`, process termination or a loop that runs forever can prevent a handoff. Keep mandatory cleanup and durable delivery separate from this check.
