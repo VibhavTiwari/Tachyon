@@ -1,6 +1,8 @@
 module main
 from models import explore
 from models import replay
+from properties import sample
+from properties import replay_sample
 
 enum Verdict { Proved, Violated, Bounded, Sampled, Unknown }
 type Report {
@@ -101,5 +103,23 @@ test "every three-state graph agrees with an independent bit-set closure" {
                 assert report.witness.len() == length
             }
         }
+    }
+}
+
+test "samples never imply proof and failures replay with a minimal input" {
+    let ok = sample(8,32,8)
+    assert match ok.verdict { Sampled => true, _ => false }
+    assert ok.checked > 0 and ok.checked < 32
+    let bad = sample(1,32,128)
+    assert replay_sample(bad)
+    assert bad.witness.last() == 9
+    assert not replay_sample(Report(..bad,witness: bad.witness.update(5,10)))
+    assert not replay_sample(Report(..bad,witness: bad.witness.update(0,0)))
+    assert not replay_sample(Report(..bad,checked: 0))
+    assert not replay_sample(Report(..bad,witness: []))
+    assert not replay_sample(ok)
+    for report in [sample(1,32,1),sample(0,32,8),sample(2147483647,32,8),
+        sample(1,0,8),sample(1,65537,8),sample(1,32,0),sample(1,32,65537)] {
+        assert match report.verdict { Unknown => true, _ => false }
     }
 }
