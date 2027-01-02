@@ -209,7 +209,7 @@ fn lex() {
     let input_id = mem(table+256)
     let reader_id = mem(table+257)
     var i = mem(2)
-    let first = alloc((mem(12) - i + 3) * 4)
+    let first = if mem(137) == 83 { mem(136) } else { alloc((mem(12) - i + 3) * 4) }
     poke(15,first)
     var p = first
     var nl = 0
@@ -294,7 +294,16 @@ fn lex() {
     if field_depth > 0 { fail("Close this field with '}'.") }
     poke(13,p)
     poke(3,first)
-    if constants { constant_tokens(first) }
+    if constants {
+        constant_tokens(first)
+        // Compaction leaves the old tail behind. In a shared stream the
+        // next module reuses it and needs the same zeroed slots as alloc.
+        if mem(137) == 83 {
+            for j in mem(13)+4 until p+4 { poke(j,0) }
+            poke(mem(13)+1,0)
+            poke(mem(13)+3,0)
+        }
+    }
     0
 }
 fn token() { mem(mem(3)) }
