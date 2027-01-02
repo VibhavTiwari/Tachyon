@@ -807,3 +807,43 @@ fn main() {
     print(a.matmul(fill(511,[128,32])).at(31,15))
     a.matmul(fill(-512,[128,32])).at(29,31)
 }
+
+// case tensor-direct-loop-plain-and-mapped pass 91\n86\n86\n
+fn weight(t: Tensor[Int], rows, cols) {
+    var total = 0
+    for i in 0 until rows {
+        for j in 0 until cols { total = total + t.at(i,j)*(i*cols+j+1) }
+    }
+    total
+}
+fn main() {
+    let a = [1,2,3,4,5,6].reshape(2,3)
+    let b = a.transpose()
+    print(weight(a,2,3))
+    print(weight(b,3,2))
+    weight(b.reshape(2,3),2,3)
+}
+
+// case tensor-direct-loop-check-rank-first shape
+fn main() {
+    let a = tensor([1,2,3])
+    var x = 0
+    for i in 0 until 2 { x = x+a.at(i,-1) }
+    x
+}
+
+// case tensor-direct-loop-negative-row bounds
+fn main() {
+    let a = tensor([[3,4]])
+    var x = 0
+    for i in 0 until 2 { x = x+a.at(-1,i) }
+    x
+}
+
+// case tensor-direct-loop-empty-column bounds
+fn main() {
+    let a = fill(2,[4,0])
+    var x = 0
+    for i in 0 until 4 { x = x+a.at(i,0) }
+    x
+}

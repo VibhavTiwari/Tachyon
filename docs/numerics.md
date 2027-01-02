@@ -115,6 +115,8 @@ For a flat list with word-sized elements, `tensor(values)` retains the list and 
 
 The compiler passes up to six scalar indices directly to the runtime. For example, a `strict fn` can read `t.at(row, col)` without allocating a list. The reader checks rank and then bounds before accessing a cell. It preserves view mappings, narrow cell loads and ownership of a selected object. Longer index sequences and dynamic lists such as `t.at(indices)` still use the general path.
 
+In production loops the compiler can inline a two-coordinate `Int` read. The shape and both indices must pass their usual checks. Only a contiguous word-sized tensor without a mapping can take the direct load. A transposed or remapped tensor returns to the shared reader after the bounds checks.
+
 ## Elementwise addition
 
 Production x86-64 and Arm64 builds add eight contiguous `Float32` or four contiguous `Float64` elements at a time. Both inputs must have identical shapes and plain row-major storage. Each lane keeps its original precision. A nonfinite result fails the operation before that group is written. Remaining elements, views with index maps and development builds use the checked scalar loop. Programs without a reachable floating-point tensor addition omit these kernels.

@@ -492,6 +492,39 @@ fn cg_append_space() {
     done
 }
 
+// A rank-two read has the receiver, rank and two scalar coordinates
+// already in x0..x3. Test the shape and both unsigned bounds before
+// computing a flat index. Packed cells and mapped views still enter the
+// shared reader at .tensor.direct with the same checked x9 index.
+fn cg_matrix_read() {
+    r_ldr(10,0,16)
+    r_cmp(10,1)
+    cg_test(1,rt("err_shape"))
+    r_ldr(10,0,48)
+    r_cmp(2,10)
+    cg_test(2,rt("err_bounds"))
+    r_ldr(10,0,56)
+    r_cmp(3,10)
+    cg_test(2,rt("err_bounds"))
+    r_mul(9,2,10)
+    r_add(9,9,3)
+    r_ldr(10,0,24)
+    r_sub_imm(10,10,8)
+    r_ldr(11,0,32)
+    r_bits(2852847946) // orr x10,x10,x11
+    r_ldr(11,0,40)
+    r_bits(2852847946)
+    r_cmp(10,31)
+    let mapped = emit(0)
+    r_ldr(11,0,8)
+    r_bits(2332626281) // add x9,x11,x9,lsl #3
+    r_ldr(0,9,0)
+    let done = emit(0)
+    cg_when(mapped,pos(),1)
+    cg_call_native(rt(".tensor.direct"))
+    cg_end(done)
+}
+
 fn cg_call(n, free, tail, update, stop, replacement) {
     let native = mem(n) == 13
     let target = if native { native_target(mem(n + 1)) } else { mem(n + 1) }
@@ -584,6 +617,10 @@ fn cg_call(n, free, tail, update, stop, replacement) {
             skip = cg_update(update, mem(n + 3), target, borrowed)
         } else if action != 0 {
             cg_inline(action)
+        } else if count == 4 and mem(n+3) == 1 and mem(n+6) == 1 and
+            mem(11) == 112 and mem(104) != 0 and cg_wide_ops() and
+            target == optionalrt("rt_tensor_index") {
+            cg_matrix_read()
         } else {
             cg_call_native(target)
             let origin = if staged == 0 and cg_owned(first) { mem(first + 1) } else { free }
