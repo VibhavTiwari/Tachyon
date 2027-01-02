@@ -1,0 +1,131 @@
+module main
+from catalog import load_prices
+from catalog import send_query
+from catalog import answer
+from catalog import read_reply
+
+type Price { item: Int, cents: Int }
+type Catalog { prices: Map[Int,Int] }
+enum Quote { Missing, Found(Int) }
+
+// The example drives both ends of a real loopback connection in order.
+// Slots 21, 22 and 23 belong to this executable.
+fn connect() -> Result[Int,String] {
+    let port = lane_listen(21,0)
+    if port <= 0 or lane_connect(22,port) != 0 or lane_ready(21,1000) != 1 or lane_accept(21,23) != 0 {
+        return Err("Could not open catalog connection.")
+    }
+    Ok(port)
+}
+
+fn close_all() {
+    for i in 21 to 23 { lane_close(i) }
+    0
+}
+
+fn exchange(catalog: Catalog, item: Int) -> Result[Quote,String] {
+    connect()?
+    send_query(22,item,1000)?
+    answer(catalog,23,1000)?
+    read_reply(22,item,1000)
+}
+
+fn lookup(catalog: Catalog, item: Int) -> Result[Int,String] {
+    let reply = exchange(catalog,item)
+    close_all()
+    match reply? {
+        Missing => Ok(-1)
+        Found(price) => Ok(price)
+    }
+}
+
+fn example() -> Result[Int,String] {
+    let catalog = load_prices([Price(item:1,cents:75),Price(item:8,cents:240)])?
+    let price = lookup(catalog,8)?
+    print(f"Item 8 costs {price} cents.")
+    Ok(0)
+}
+
+fn main() {
+    workspace(2)
+    match example() {
+        Ok(code) => quit(code)
+        Err(message) => { print(message); quit(1) }
+    }
+}
+
+fn invalid(rows: List[Price]) -> Bool {
+    match load_prices(rows) { Ok(_) => false, Err(_) => true }
+}
+
+fn exercise() -> Result[Int,String] {
+    let rows = [Price(item:1,cents:0),Price(item:4294967295,cents:4294967295)]
+    let catalog = load_prices(rows)?
+    if lookup(catalog,1)? != 0 or lookup(catalog,4294967295)? != 4294967295 or lookup(catalog,2)? != -1 {
+        return Err("Wrong catalog reply.")
+    }
+    Ok(0)
+}
+
+test "prices allow zero, enforce unsigned bounds and reject repeated keys" {
+    let item = Price(item:1,cents:0)
+    assert invalid([item,item])
+    assert invalid([Price(item:0,cents:1)])
+    assert invalid([Price(item:4294967296,cents:1)])
+    assert invalid([Price(item:1,cents:-1)])
+    assert invalid([Price(item:1,cents:4294967296)])
+    var rows: List[Price] = []
+    for i in 1 to 4096 { rows = rows.push(Price(item:i,cents:i)) }
+    assert not invalid(rows)
+    assert invalid(rows.push(Price(item:4097,cents:0)))
+}
+
+
+// Send controlled fragments, including short packets and a peer which
+// never sends the body. A broken test connection must fail the test.
+fn inject(bytes: List[Int], request: Bool, finish: Bool) -> Result[Int,String] {
+    let catalog = load_prices([Price(item:1,cents:7)])?
+    connect()?
+    for i in 0 until bytes.len() {
+        setbyte(0,bytes.at(i))
+        if lane_send(22,0,1) != 1 { return Err("Could not send the fixture.") }
+    }
+    if finish and lane_shutdown(22) != 0 { return Err("Fixture shutdown failed.") }
+    if request {
+        match answer(catalog,23,50) {
+            Ok(_) => Err("Accepted an invalid request.")
+            Err(reason) => {
+                if not finish and reason != "Catalog read timed out." and reason != "Catalog deadline expired." {
+                    return Err("Unexpected timeout diagnostic.")
+                }
+                Ok(0)
+            }
+        }
+    } else {
+        match read_reply(23,1,1000) {
+            Ok(_) => Err("Accepted an invalid response.")
+            Err(_) => Ok(0)
+        }
+    }
+}
+
+fn rejected(data: List[Int], request: Bool, finish: Bool) -> Bool {
+    let result = inject(data,request,finish)
+    close_all()
+    match result { Ok(_) => true, Err(_) => false }
+}
+
+test "loopback prices, absent keys, slot reuse, malformed frames and timeout" {
+    workspace(2)
+    assert match exercise() { Ok(_) => true, Err(_) => false }
+    assert rejected([255],true,true)
+    assert rejected([5,1,0],true,true)
+    assert rejected([5,7,0,0,0,1],true,true)
+    assert rejected([5,1,0,0,0,0],true,true)
+    assert rejected([5,1,0,0,0,1,0],true,true)
+    assert rejected([5],true,false)
+    assert rejected([5,2,0,0,0,1],false,true)
+    assert rejected([9,3,0,0,0,1,0,0,0,7],false,true)
+    assert rejected([9,2,0,0,0,2,0,0,0,7],false,true)
+    assert rejected([5,3,0,0,0,2],false,true)
+}
