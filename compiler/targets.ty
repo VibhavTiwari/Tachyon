@@ -1,6 +1,6 @@
 // The first byte selects the build mode and target. Uppercase adds stats.
 // 0 macOS ARM64, 1 Linux ARM64, 2 Linux x86-64, 3 Android ARM64,
-// 4 Linux RV64, 5 iOS ARM64 object, 6 Windows x86-64.
+// 4 Linux RV64, 5 iOS ARM64 object, 6 Windows x86-64, 7 scalar WebAssembly.
 fn targetmode(mode) {
     let m = bor(mode,32)
     if m == 108 or m == 109 { poke(40,1) }
@@ -9,6 +9,7 @@ fn targetmode(mode) {
     else if m == 114 or m == 115 { poke(40,4) }
     else if m == 105 or m == 106 { poke(40,5) }
     else if m == 103 or m == 104 { poke(40,6) }
+    else if mode == 119 { poke(40,7) }
     else if m != 100 and m != 112 and m != 99 { fail("Unknown compiler mode or target.") }
     let production = m == 112 or m == 109 or m == 121 or m == 98 or m == 115 or m == 106 or m == 104
     poke(11, if production {112} else if m == 99 {99} else {100})
