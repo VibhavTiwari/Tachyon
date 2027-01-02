@@ -125,3 +125,7 @@ For a polynomial such as `x = (x*x+i)%d`, the compiler checks nonnegative coeffi
 ### Allocate scalar locals across a function
 
 For a scalar function that outgrows the five-register leaf path, [the frame allocator](../compiler/registers.ty) weights reads and writes by loop nesting. A selected local keeps one location across branches and loop backedges. It uses a stack home across function calls. The estimate charges for both the save and restore before choosing a register. Five locals can stay in registers at once. Managed values, scheduler checkpoints and unsupported runtime operations retain conventional frames. This pass works per function. It does not compute interference across the entire call graph.
+
+### Inline small guarded helpers
+
+Vulcan can turn one early return followed by scalar work into a conditional expression inside the caller. It evaluates every argument once, from left to right, before testing the guard. Each inlined argument has its own slot. The pass allows at most four parameters, 32 helper nodes and 32 new slots per caller. It rejects managed arguments, additional returns, user calls in the helper and unsupported effects. The expanded expression participates in incremental compilation.

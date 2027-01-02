@@ -1,0 +1,115 @@
+// Inline small guarded helpers. A leading early return becomes the
+// value of one branch, so it can never exit the caller. The inputs
+// are evaluated exactly once into fresh slots in their original order.
+// Only integer/Boolean expressions and checked workspace operations
+// are accepted. No loops, recursive edges or escaping values.
+fn guard_primitive(id) -> Bool {
+    isname(id,"rt_octet") or isname(id,"rt_setbyte") or isname(id,"rt_poke") or
+        isname(id,"rt_mem") or isname(id,"rt_band") or isname(id,"rt_bor") or isname(id,"rt_bxor")
+}
+
+fn guard_fits(n,arity,budget) -> Bool {
+    let op = mem(n)
+    let a = mem(n+1)
+    let b = mem(n+2)
+    poke(budget,mem(budget)-1)
+    if mem(budget) < 0 or (typ(n) != 1 and typ(n) != 2) { false }
+    else if op == 1 { true }
+    else if op == 2 { a >= 0 and a < arity }
+    else if op == 9 { guard_fits(b,arity,budget) and guard_fits(mem(n+3),arity,budget) }
+    else if op == 10 or op == 11 { guard_fits(a,arity,budget) }
+    else if op == 13 and guard_primitive(a) {
+        var arg = b
+        while arg != 0 {
+            if not guard_fits(arg,arity,budget) { break }
+            arg = mem(arg+5)
+        }
+        arg == 0
+    } else { false }
+}
+
+fn guard_clone(n,base) -> Int {
+    let op = mem(n)
+    let a = mem(n+1)
+    let b = mem(n+2)
+    let c = mem(n+3)
+    let t = typ(n)
+    if op == 1 { ir(op,a,0,0,0,t) }
+    else if op == 2 { ir(op,base+a,0,0,0,t) }
+    else if op == 9 { ir(op,a,guard_clone(b,base),guard_clone(c,base),0,t) }
+    else if op == 13 {
+        let copy = ir(op,a,0,c,mem(n+4),t)
+        var link = copy+2
+        var arg = b
+        while arg != 0 {
+            let value = guard_clone(arg,base)
+            poke(link,value)
+            link = value+5
+            arg = mem(arg+5)
+        }
+        copy
+    } else { ir(op,guard_clone(a,base),0,0,0,t) }
+}
+
+fn guard_expand(n,ctx,first,early) {
+    let t = typ(n)
+    let f = mem(ctx-2)
+    let base = mem(f+2)
+    let block = ir(4,0,0,0,0,t)
+    var link = block+1
+    var arg = mem(n+2)
+    while arg != 0 {
+        let next = mem(arg+5)
+        poke(arg+5,0)
+        let stmt = ir(3,mem(f+2),arg,0,0,0)
+        poke(f+2,mem(f+2)+1)
+        poke(link,stmt)
+        link = stmt+5
+        arg = next
+    }
+    let rest = ir(4,0,0,0,0,t)
+    let result = ir(5,guard_clone(mem(first+1),base),guard_clone(early,base),rest,0,t)
+    poke(link,result)
+    link = rest+1
+    var step = mem(first+5)
+    while step != 0 {
+        let copy = guard_clone(step,base)
+        poke(link,copy)
+        link = copy+5
+        step = mem(step+5)
+    }
+    v_replace(n,block)
+}
+
+fn guard_inline(n,f,ctx) -> Bool {
+    let body = mem(f+1)
+    let arity = mem(f+3)
+    let caller = mem(ctx-2)
+    if mem(body) != 4 or mem(f+43) != 0 or mem(f+26) == 0 or mem(f+2) != arity or
+        arity < 1 or arity > 4 or mem(caller+2)+arity > mem(ctx-3) or mem(157) > 15 { false }
+    else {
+        let first = mem(body+1)
+        let arm = if mem(first) == 5 { mem(first+2) } else { 0 }
+        let ret = if mem(arm) == 4 { mem(arm+1) } else { arm }
+        if mem(first) != 5 or mem(first+3) != 0 or mem(first+5) == 0 or mem(ret) != 23 or mem(ret+5) != 0 { false }
+        else {
+            let budget = alloc(1)
+            poke(budget,32)
+            let early = mem(ret+1)
+            var ok = typ(early) == typ(n) and guard_fits(early,arity,budget) and guard_fits(mem(first+1),arity,budget)
+            var arg = mem(n+2)
+            var count = 0
+            while ok and arg != 0 {
+                ok = typ(arg) == 1 or typ(arg) == 2
+                arg = mem(arg+5)
+                count = count+1
+            }
+            var step = mem(first+5)
+            while ok and step != 0 {
+                ok = guard_fits(step,arity,budget) and (mem(step+5) != 0 or typ(step) == typ(n))
+                step = mem(step+5)
+            }
+            if ok and count == arity { guard_expand(n,ctx,first,early); true } else { false }
+        }
+    }
+}

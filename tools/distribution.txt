@@ -43,6 +43,7 @@ compiler/image.ty
 compiler/incremental.ty
 compiler/index.ty
 compiler/inference.ty
+compiler/inline_guard.ty
 compiler/input.ty
 compiler/ios.ty
 compiler/isolated.ty
@@ -375,6 +376,7 @@ tests-native/gates/src/main.ty
 tests-native/gates/src/ownership.ty
 tests-native/gates/src/rewrites.ty
 tests-native/guarantees.cases
+tests-native/guarded_calls.cases
 tests-native/hooks.ty
 tests-native/host.ty
 tests-native/inference.cases
