@@ -2519,7 +2519,7 @@ fn runtime() {
         if band(groups,shl(1,i)) != 0 { poke(28+i,1) }
     }
     // A numeric argument needs the saved argv but never dynamic text.
-    if band(groups,shl(1,48)) != 0 { poke(34,1); poke(37,mem(37)+2) }
+    if worker_host() and band(groups,shl(1,48)) != 0 { poke(34,1); poke(37,mem(37)+2) }
     if band(groups,524288) != 0 { poke(157,1) }
     if band(groups,1048576) != 0 { poke(157,2) }
     if band(groups,2097152) != 0 { poke(157,mem(157)+4) }

@@ -35,6 +35,11 @@ fn worker_slots(dir: String) -> Result[Int,String] {
     write_file(source,"fn main() { worker_slot_arg() }\n")?
     call(["./bin/tachyon",source,"--production","-o",exe])?
     refuse(["./bin/tachyon",source,"--stdio-only","-o",f"{dir}/denied"])?
+    // The serial Windows compiler kit can include the selector, but
+    // must not depend on Unix argv or bypass the stream-only policy.
+    let portable = ["./bin/tachyon",source,"--target","windows-x86_64","--production"]
+    call(portable.push("-o").push(f"{dir}/slot.exe"))?
+    refuse(portable.push("--stdio-only").push("-o").push(f"{dir}/denied.exe"))?
     var i = 0
     for value in ["1","9","10","16","0","01","17","100","2x","-1",""] {
         let output = f"{dir}/slot-{i}"
