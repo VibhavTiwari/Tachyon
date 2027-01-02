@@ -31,7 +31,7 @@ fn additions(temp: String) {
         for project in ["services","numerics","json"] {
             check(["./bin/tachyon","test",f"experimental/{project}",mode])
         }
-        for project in ["simulation","native-ui","web","catalog","studio"] {
+        for project in ["simulation","native-ui","web","catalog","studio","keyvalue"] {
             check(["./bin/tachyon","test",f"experimental/{project}",mode])
         }
         check(["./bin/tachyon","test","experimental/verify",mode,"--stdio-only"])

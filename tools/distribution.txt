@@ -102,6 +102,7 @@ docs/files.md
 docs/first-use.md
 docs/guarantees.md
 docs/json.md
+docs/keyvalue.md
 docs/l2.md
 docs/language.md
 docs/live.md
