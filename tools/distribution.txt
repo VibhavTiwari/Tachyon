@@ -81,6 +81,7 @@ compiler/runtime.ty
 compiler/rv.ty
 compiler/select.ty
 compiler/sha.ty
+compiler/signed_stream.ty
 compiler/sorting.ty
 compiler/sparse.ty
 compiler/strings.ty
@@ -459,6 +460,7 @@ tests-native/retest.ty
 tests-native/safety.cases
 tests-native/scalar_choice.cases
 tests-native/security.ty
+tests-native/signed_stream.cases
 tests-native/sparse.cases
 tests-native/stability.ty
 tests-native/system.cases

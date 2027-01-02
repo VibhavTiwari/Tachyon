@@ -1,0 +1,261 @@
+// Reduce a sequence of signed little-endian 16-bit values. Match pure
+// local bindings and independent reductions in any order. A plan stores
+// slot+1 for the word, value, index, preceding value, squared differences,
+// sign changes, absolute peak and two temporary values. Every role must
+// have its own slot, including the loop-local temporaries.
+fn stream_claim(p,role,slot) -> Bool {
+    var ok = mem(p+role) == 0
+    for i in 0 until 9 {
+        if mem(p+i) == slot+1 { ok = false }
+    }
+    if ok { poke(p+role,slot+1) }
+    ok
+}
+
+fn stream_let(s) -> Bool {
+    s != 0 and mem(s) == 3 and mem(s+3) == 0 and mem(s+4) == 0 and typ(mem(s+2)) == 1
+}
+
+fn stream_set(s) -> Bool {
+    s != 0 and mem(s) == 3 and mem(s+3) == 1 and typ(mem(s+2)) == 1
+}
+
+fn stream_op(n,op) -> Bool { n != 0 and mem(n) == 9 and mem(n+1) == op }
+fn stream_num(n,v) -> Bool { n != 0 and mem(n) == 1 and typ(n) == 1 and mem(n+1) == v }
+
+// Accept only the exact two's-complement conversion, never a narrowing
+// of an arbitrary integer. A helper with extra statements must fall back.
+fn stream_decode(n,slot) -> Bool {
+    if mem(n) != 5 { false }
+    else {
+        let t = mem(n+1)
+        let yes = guard_value(mem(n+2))
+        let no = guard_value(mem(n+3))
+        stream_op(t,60) and byte_slot(mem(t+2),slot) and stream_num(mem(t+3),32768) and
+            byte_slot(yes,slot) and stream_op(no,45) and byte_slot(mem(no+2),slot) and
+            stream_num(mem(no+3),65536)
+    }
+}
+
+fn stream_previous(p,x) -> Bool {
+    mem(x) == 2 and typ(x) == 1 and
+        (mem(p+3) == mem(x+1)+1 or stream_claim(p,3,mem(x+1)))
+}
+
+fn stream_acc(p,role,s) -> Bool {
+    if not stream_set(s) { false }
+    else {
+        let add = mem(s+2)
+        stream_op(add,43) and byte_slot(mem(add+2),mem(s+1)) and stream_claim(p,role,mem(s+1))
+    }
+}
+
+fn stream_square(p,s,x) -> Bool {
+    let diff = mem(s+2)
+    let update = mem(s+5)
+    if not stream_op(diff,45) or not byte_slot(mem(diff+2),x) or
+        not stream_previous(p,mem(diff+3)) or not stream_claim(p,7,mem(s+1)) or
+        not stream_acc(p,4,update) { false }
+    else {
+        let mul = mem(mem(update+2)+3)
+        stream_op(mul,42) and byte_slot(mem(mul+2),mem(s+1)) and byte_slot(mem(mul+3),mem(s+1))
+    }
+}
+
+fn stream_peak(p,s,x) -> Bool {
+    let abs = mem(s+2)
+    let branch = mem(s+5)
+    if mem(abs) != 5 or not cg_sign_test(mem(abs+1)) or not byte_slot(mem(mem(abs+1)+2),x) or
+        not byte_slot(guard_value(mem(abs+3)),x) or not stream_claim(p,8,mem(s+1)) or
+        branch == 0 or mem(branch) != 5 or mem(branch+3) != 0 { false }
+    else {
+        let neg = guard_value(mem(abs+2))
+        let gt = mem(branch+1)
+        let set = guard_value(mem(branch+2))
+        stream_op(neg,45) and stream_num(mem(neg+2),0) and byte_slot(mem(neg+3),x) and
+            stream_op(gt,62) and byte_slot(mem(gt+2),mem(s+1)) and stream_set(set) and
+            byte_slot(mem(set+2),mem(s+1)) and byte_slot(mem(gt+3),mem(set+1)) and
+            stream_claim(p,6,mem(set+1))
+    }
+}
+
+fn stream_crossings(p,s,x) -> Bool {
+    let test = mem(s+1)
+    if mem(s+3) != 0 or not stream_op(test,257) { false }
+    else {
+        let left = mem(test+2)
+        let right = mem(test+3)
+        let set = guard_value(mem(s+2))
+        cg_sign_test(left) and cg_sign_test(right) and byte_slot(mem(left+2),x) and
+            stream_previous(p,mem(right+2)) and stream_acc(p,5,set) and stream_num(mem(mem(set+2)+3),1)
+    }
+}
+
+fn stream_plan(p,word,value,index) -> Bool {
+    let x = mem(value+1)
+    var ok = stream_claim(p,0,mem(word+1)) and stream_claim(p,1,x) and stream_claim(p,2,index)
+    var s = mem(value+5)
+    while ok and s != 0 {
+        if stream_let(s) {
+            let term = mem(s+2)
+            ok = if mem(term) == 5 { stream_peak(p,s,x) } else { stream_square(p,s,x) }
+            if ok { s = mem(s+5) }
+        } else if mem(s) == 5 {
+            ok = stream_crossings(p,s,x)
+        } else { break }
+        s = mem(s+5)
+    }
+    // A lagged reduction requires writing the current value back
+    // exactly once and only after every read of the prior value.
+    if not ok { false }
+    else if mem(p+3) == 0 { s == 0 and mem(p+6) != 0 }
+    else {
+        stream_set(s) and mem(s+1)+1 == mem(p+3) and byte_slot(mem(s+2),x) and mem(s+5) == 0
+    }
+}
+
+fn signed_stream(n,free) {
+    let body = mem(n+7)
+    if mem(body) != 4 { 0 }
+    else {
+        let first = mem(body+1)
+        if not stream_let(first) { 0 }
+        else {
+            let rhs = mem(first+2)
+            let second = mem(first+5)
+            if not stream_op(rhs,43) or not octet_pair_shape(mem(rhs+2),mem(rhs+3)) or
+                not byte_slot(mem(mem(rhs+2)+2),mem(n+1)) or not stream_let(second) or
+                not stream_decode(mem(second+2),mem(first+1)) { 0 }
+            else {
+                let p = alloc(9)
+                if stream_plan(p,first,second,mem(n+1)) { stream_emit(p,free) } else { 0 }
+            }
+        }
+    }
+}
+
+// x2 and x1 hold the saved endpoints. They have already been evaluated
+// in source order. If the range is empty, short, outside the workspace
+// or too long, continue into the original scalar loop with all slots
+// untouched. These unsigned comparisons also reject negative endpoints.
+fn stream_emit(p,free) {
+    let energy = mem(p+4) != 0
+    let crossings = mem(p+5) != 0
+    let peak = mem(p+6) != 0
+    let mask = (if energy {1} else {0})+(if crossings {2} else {0})+(if peak {4} else {0})
+    cg_load(2,31,mem(p+2)-1)
+    cg_load(1,31,free)
+    r_cmp(2,1)
+    let empty = emit(0)
+    r_cmp(1,23)
+    let bounds = emit(0)
+    r_sub(1,1,2)
+    cg_immediate(10,2147483648)
+    r_cmp(1,10)
+    let long = emit(0)
+    cg_immediate(10,-16)
+    emit(2315255808+10*65536+32+1) // and x1,x1,x10
+    r_cmp(1,31)
+    let short = emit(0)
+    var wide = 0
+    if mem(p+3) != 0 {
+        cg_load(9,31,mem(p+3)-1)
+        cg_immediate(10,32768)
+        r_add(0,9,10)
+        cg_immediate(10,65535)
+        r_cmp(0,10)
+        wide = emit(0)
+    }
+    // At most 2^30 samples. Even the largest possible difference
+    // (65535) squared and repeated that often has a sum below 2^62.
+    // Advance only to the end of the complete vectors. The scalar
+    // loop handles the tail, including a truncated final word.
+    r_add(0,2,1)
+    cg_save(0,mem(p+2)-1)
+    r_add(2,26,2)
+    neon_stream_init(mask)
+    let again = pos()
+    neon_stream_step(mask)
+    r_sub_imm(1,1,16)
+    r_add_imm(2,2,16)
+    r_cmp(1,31)
+    cg_test(1,again)
+    neon_stream_end(mask)
+    // The two sums are monotonic. Checked additions after the loop
+    // preserve every overflow, including an overflow on the first input.
+    if energy { stream_add(mem(p+4)-1,10) }
+    if crossings { stream_add(mem(p+5)-1,11) }
+    if mem(p+3) != 0 { cg_save(9,mem(p+3)-1) }
+    if peak {
+        cg_load(0,31,mem(p+6)-1)
+        cg_move(9,1)
+        cg_compare(9,0)
+        cg_pick(12)
+        cg_save(0,mem(p+6)-1)
+    }
+    cg_when(empty,pos(),2)
+    cg_when(bounds,pos(),8)
+    cg_when(long,pos(),8)
+    cg_when(short,pos(),0)
+    if wide != 0 { cg_when(wide,pos(),8) }
+    0
+}
+
+fn stream_add(slot,reg) {
+    cg_load(0,31,slot)
+    r_adds(0,0,reg)
+    cg_test(6,rt("err_overflow"))
+    cg_save(0,slot)
+}
+
+// NEON. Keep absolute values unsigned so abs(-32768) remains 32768.
+// SABD returns all 16 bits of the distance between two signed words.
+fn neon_stream_init(mask) {
+    if band(mask,3) != 0 { emit(1310596385) } // ins v1.h[7],w9
+    if band(mask,1) != 0 { emit(1862329348) } // movi v4.2d,#0
+    if band(mask,2) != 0 { emit(1325401093) } // movi v5.4s,#0
+    if band(mask,4) != 0 { emit(1325433862) } // movi v6.8h,#0
+    0
+}
+
+fn neon_stream_step(mask) {
+    emit(1035993152) // ldr q0,[x2]
+    if band(mask,3) != 0 {
+        emit(1845522466) // ext v2.16b,v1.16b,v0.16b,#14
+        emit(1319115777) // mov v1.16b,v0.16b
+    }
+    if band(mask,2) != 0 {
+        emit(1847729155) // eor v3.16b,v0.16b,v2.16b
+        emit(1863386211) // ushr v3.8h,v3.8h,#15
+        emit(1851811941) // uadalp v5.4s,v3.8h
+    }
+    if band(mask,4) != 0 {
+        emit(1314961411) // abs v3.8h,v0.8h
+        emit(1852007622) // umax v6.8h,v6.8h,v3.8h
+    }
+    if band(mask,1) != 0 {
+        emit(1315075075) // sabd v3.8h,v0.8h,v2.8h
+        emit(778289248)  // umull v0.4s,v3.4h,v3.4h
+        emit(1852031075) // umull2 v3.4s,v3.8h,v3.8h
+        emit(1856006148) // uadalp v4.2d,v0.4s
+        emit(1856006244) // uadalp v4.2d,v3.4s
+    }
+    0
+}
+
+fn neon_stream_end(mask) {
+    if band(mask,3) != 0 { emit(1310600233) } // smov x9,v1.h[7]
+    if band(mask,1) != 0 {
+        emit(1592899716) // addp d4,v4.2d
+        emit(2657484938) // fmov x10,d4
+    }
+    if band(mask,2) != 0 {
+        emit(1320269989) // addv s5,v5.4s
+        emit(505807019)  // fmov w11,s5
+    }
+    if band(mask,4) != 0 {
+        emit(1852876998) // umaxv h6,v6.8h
+        emit(235027649)  // umov w1,v6.h[0]
+    }
+    0
+}

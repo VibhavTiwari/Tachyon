@@ -2,7 +2,7 @@
 // expressions twice. The low byte must be read first. Once it succeeds
 // the unsigned index is less than the nonnegative byte capacity, so the
 // next index is representable. Check it before the unaligned halfword load.
-fn cg_octet_pair(low,high) -> Bool {
+fn octet_pair_shape(low,high) -> Bool {
     if mem(low) != 13 or mem(high) != 9 or mem(high+1) != 42 or
         cg_intrinsic(native_target(mem(low+1))) != 8 { false }
     else {
@@ -17,19 +17,23 @@ fn cg_octet_pair(low,high) -> Bool {
             let next = mem(load+2)
             let base = mem(next+2)
             let delta = mem(next+3)
-            if mem(next) != 9 or mem(next+1) != 43 or mem(base) != 2 or
-                mem(base+1) != mem(first+1) or mem(delta) != 1 or mem(delta+1) != 1 { false }
-            else {
-                cg_direct(first,0)
-                r_cmp(0,23)
-                cg_test(2,rt("err_bounds"))
-                r_add_imm(10,0,1)
-                r_cmp(10,23)
-                cg_test(2,rt("err_bounds"))
-                emit(2019584832) // ldrh w0,[x26,x0]
-                true
-            }
+            mem(next) == 9 and mem(next+1) == 43 and mem(base) == 2 and
+                mem(base+1) == mem(first+1) and mem(delta) == 1 and mem(delta+1) == 1
         }
+    }
+}
+
+fn cg_octet_pair(low,high) -> Bool {
+    if not octet_pair_shape(low,high) { false }
+    else {
+        cg_direct(mem(low+2),0)
+        r_cmp(0,23)
+        cg_test(2,rt("err_bounds"))
+        r_add_imm(10,0,1)
+        r_cmp(10,23)
+        cg_test(2,rt("err_bounds"))
+        emit(2019584832) // ldrh w0,[x26,x0]
+        true
     }
 }
 
