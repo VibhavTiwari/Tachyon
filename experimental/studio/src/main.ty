@@ -4,6 +4,7 @@ from board import apply
 from board import request
 from board import screen
 from browser import page
+from offline import standalone
 from preview import serve
 from raster import hit
 from raster import paint
@@ -55,6 +56,16 @@ fn main() {
     let cgi = match get_env("GATEWAY_INTERFACE") { Ok(_) => true, Err(_) => false }
     let query = if cgi { match get_env("QUERY_STRING") { Ok(q) => q, Err(_) => "" } }
         else { match arg(0) { Ok(q) => q, Err(_) => "" } }
+    if not cgi and query == "offline" {
+        match arg(1) {
+            Ok(_) => { print("Run offline without a query or additional arguments."); quit(1) }
+            Err(reason) => { if reason != "argument" { quit(1) } }
+        }
+        match standalone(shoot()) {
+            Ok(html) => { print(html); quit(0) }
+            Err(reason) => { print(reason); quit(1) }
+        }
+    }
     if not cgi and query == "frame" {
         match snapshot(shoot()) { Ok(_) => quit(0), Err(_) => quit(1) }
     }
@@ -172,4 +183,32 @@ test "bitmap output resets reserved bytes and covers all sixteen rows" {
     assert octet(0) == 66 and octet(1) == 77 and octet(10) == 54
     assert octet(18) == 32 and octet(19) == 3 and octet(28) == 32
     assert octet(57) == 0 and octet(size-1) == 0
+}
+
+test "offline boards validate input and generate one control per item" {
+    let demo = shoot()
+    assert match standalone(Board(..demo,items:[])) { Ok(_) => false, Err(_) => true }
+    var items: List[Item] = []
+    for i in 1 to 16 {
+        items = items.push(Item(title:"</style><script>",category:"&",minutes:1440))
+    }
+    let full = Board(..demo,items:items)
+    match standalone(full) {
+        Ok(html) => {
+            assert html.split("type=\"checkbox\"").len() == 17
+            assert html.split("type=\"radio\"").len() == 4
+            assert html.split("type=\"reset\"").len() == 2
+            assert html.split("form:has(#item").len() == 17
+            assert html.split("--left:calc(23040 - ").len() == 2
+            assert html.split("&lt;/style&gt;&lt;script&gt;").len() == 17
+            for text in ["<script","href=","src=","method=","type=\"submit\""] {
+                assert html.split(text).len() == 1
+            }
+            assert textlen(html) < 20000
+        }
+        Err(_) => { assert false }
+    }
+    let extra = Board(..full,items:items.push(items.first()))
+    assert match standalone(extra) { Ok(_) => false, Err(_) => true }
+    assert match draw("offline") { Ok(_) => false, Err(_) => true }
 }

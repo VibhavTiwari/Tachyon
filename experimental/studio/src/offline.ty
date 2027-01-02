@@ -1,0 +1,81 @@
+module offline
+from board import begin, screen
+from browser import encoded, styles, skyline
+
+// Each checked input adds one count and one duration to the same summary.
+// Hidden rows remain in the form, so filters never change these totals.
+fn totals(view: View) -> String {
+    var rules: List[String] = []
+    var count: List[String] = []
+    var minutes: List[String] = []
+    for row in view.visible {
+        let k = row.key
+        rules = rules.push(f"form:has(#item{k}:checked){{--c{k}:1;--m{k}:{row.item.minutes}}}")
+        count = count.push(f"var(--c{k},0)")
+        minutes = minutes.push(f"var(--m{k},0)")
+    }
+    let n = count.join(" + ")
+    let elapsed = minutes.join(" - ")
+    rules.push(f"form{{--done:calc({n});--left:calc({view.total} - {elapsed});--count:{view.count}}}").join("")
+}
+
+fn sheet(view: View) -> String {
+    [
+        styles(),
+        "input{accent-color:#176453;cursor:pointer}label{cursor:pointer}",
+        "li label{display:flex;align-items:center;gap:1.25rem;background:white;border:1px solid #d8ddd8;border-radius:1rem;padding:1.1rem 1.35rem}",
+        "li label:hover{border-color:#528177}li input{margin:0;width:1.55rem;height:1.55rem;flex:none}",
+        "li input:focus-visible{outline:3px solid #9e4212;outline-offset:4px}",
+        "li input:checked+span strong{text-decoration:line-through;color:#53665f}li label>span{min-width:0}",
+        "nav .filters,.score,.track,.empty{display:none}nav{justify-content:flex-end}",
+        "@supports selector(form:has(:checked)){",totals(view),
+        ".fallback{display:none}nav{justify-content:space-between}nav .filters,.score{display:flex}",
+        ".filters label{position:relative}.filters input{position:absolute;width:1px;height:1px;clip-path:inset(50%)}",
+        ".filters span{display:block;padding:.65rem .95rem;border-radius:1.5rem;min-height:2.8rem}",
+        ".filters input:focus-visible+span{outline:3px solid #9e4212;outline-offset:3px}",
+        ".filters label:hover span{background:#e1e8df}.filters input:checked+span{background:#163c38;color:white}",
+        ".score{counter-reset:done var(--done) left var(--left);font-variant-numeric:tabular-nums}",
+        ".score strong::before{content:counter(done)}.score span::before{content:counter(left)}",
+        ".track{display:block;overflow:hidden;height:.55rem;border-radius:1rem;margin-top:.95rem;background:#456763}",
+        ".track i{display:block;width:calc(100% * var(--done) / var(--count));height:100%;background:#f9cf77}",
+        "form:has(#open:checked) li:has(:checked),form:has(#done:checked) li:has(input:not(:checked)){display:none}",
+        "form:has(#open:checked):not(:has(li input:not(:checked))) .finished,form:has(#done:checked):not(:has(li input:checked)) .start{display:block}",
+        "}",
+        "@media(max-width:44rem){li label{padding:1rem;gap:.8rem}.filters span{padding:.65rem .6rem}}",
+        "@media(forced-colors:active){.filters input:checked+span{outline:2px solid Highlight}.track i{background:Highlight}}"
+    ].join("")
+}
+
+fn card(row: Row) -> String {
+    let item = row.item
+    [
+        f"<li><label><input id=\"item{row.key}\" type=\"checkbox\">",
+        f"<span><small>{encoded(item.category)}</small><strong>{encoded(item.title)}</strong></span>",
+        f"<span class=\"time\">{item.minutes} min</span></label></li>"
+    ].join("")
+}
+
+// Only a fresh board is exported. A native form reset restores all defaults.
+pub fn standalone(model: Board) -> Result[String,String] {
+    let view = screen(model,begin())?
+    let title = encoded(view.title)
+    var parts = [
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">",
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+        f"<title>{title}</title><style>{sheet(view)}</style></head><body><main>",
+        "<form aria-label=\"Plan items\" autocomplete=\"off\">",
+        f"<header>{skyline()}<div><small>{encoded(view.eyebrow)}</small><h1>{title}</h1>",
+        f"<p class=\"score\" role=\"status\"><strong> of {view.count} done</strong><span> min left</span></p>",
+        "<div class=\"track\" aria-hidden=\"true\"><i></i></div>",
+        "<p class=\"fallback\">This browser supports the checklist only. Use a browser with CSS :has() for filters and totals.</p></div></header>",
+        "<nav aria-label=\"Filter items\"><div role=\"radiogroup\" aria-label=\"Show items\" class=\"filters\">",
+        "<label><input type=\"radio\" name=\"view\" id=\"all\" checked><span>All</span></label>",
+        "<label><input type=\"radio\" name=\"view\" id=\"open\"><span>Open</span></label>",
+        "<label><input type=\"radio\" name=\"view\" id=\"done\"><span>Done</span></label>",
+        "</div><button type=\"reset\">Reset</button></nav><ol>"
+    ]
+    for row in view.visible { parts = parts.push(card(row)) }
+    parts = parts.push("</ol><p class=\"empty finished\">All done. Take a break.</p><p class=\"empty start\">Completed items will appear here.</p>")
+    Ok(parts.push(f"</form><footer>{view.total} min planned. Changes stay in this tab. Reset clears your selections.</footer></main></body></html>").join("\n"))
+}

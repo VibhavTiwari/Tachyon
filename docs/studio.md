@@ -2,6 +2,19 @@
 
 The [studio project](../experimental/studio/src/main.ty) is a working shoot planner and an example of a small typed component library. One immutable board holds the shot list. Each action returns a new selection and filter. The screen derives the visible rows, progress and remaining minutes.
 
+## Share an interactive file
+
+```text
+./bin/tachyon experimental/studio --production -o build/studio
+./build/studio offline > build/plan.html
+```
+
+Open `plan.html` directly in a browser. Select the flower market shot to see **1 of 5 done** and **45 min left**. Choose Open to hide it or Done to review it. Reset clears all selections and restores All. Use Tab to move between controls, arrow keys to switch filters and Space to toggle a checkbox.
+
+This file contains the complete checklist and illustration. It needs no server, script, network connection or external assets. Each checkbox contributes its own count and duration to the total, including when hidden by a filter. Browsers without CSS `:has()` show the checklist and Reset with a compatibility notice. The file contains the original list only. Changing a selection in the browser never writes to the file. Share the file to give someone a fresh list.
+
+The [offline renderer](../experimental/studio/src/offline.ty) accepts the same boards as the other views. Call `standalone(model)?` to get the HTML. The offline command accepts no extra arguments. Use the local preview for the session estimator.
+
 ## Render a page
 
 Run these from a built checkout. Open the generated files in a browser to inspect the two states.

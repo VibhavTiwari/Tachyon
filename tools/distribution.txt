@@ -286,6 +286,7 @@ experimental/studio/src/browser.ty
 experimental/studio/src/estimate.ty
 experimental/studio/src/fields.ty
 experimental/studio/src/main.ty
+experimental/studio/src/offline.ty
 experimental/studio/src/preview.ty
 experimental/studio/src/raster.ty
 experimental/tasks/counter.ty
