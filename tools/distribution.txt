@@ -97,6 +97,7 @@ docs/queries.md
 docs/releasing.md
 docs/safety.md
 docs/security.md
+docs/simulation.md
 docs/syntax.md
 docs/tasks.md
 docs/training.md
@@ -248,6 +249,9 @@ experimental/services/Tachyon.toml
 experimental/services/src/capture.ty
 experimental/services/src/main.ty
 experimental/services/src/scheduler.ty
+experimental/simulation/Tachyon.toml
+experimental/simulation/src/main.ty
+experimental/simulation/src/providers.ty
 experimental/tasks/counter.ty
 experimental/tasks/example/Tachyon.toml
 experimental/tasks/example/src/main.ty

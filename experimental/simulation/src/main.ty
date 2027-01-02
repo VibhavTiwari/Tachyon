@@ -1,0 +1,72 @@
+module main
+from providers import live
+from providers import simulated
+from providers import advance
+from providers import tick
+from providers import draw
+from providers import replace_line
+from providers import load_line
+
+enum RandomSource { Seed(Int), Tape(List[Int]) }
+enum Storage { Host, Virtual(Image) }
+type Image { files: Map[String,String], micros: Int }
+type Services { storage: Storage, random: RandomSource }
+
+fn save_sample(s: Services, key: String) -> Result[Services,String] {
+    let now = tick(s)?
+    let value = draw(s, 0)?
+    replace_line(s, key, f"{now} {value}")
+}
+
+fn example() -> Result[String,String] {
+    let clock = simulated(100, [17])
+    let first = save_sample(clock, "counter")?
+    let later = advance(first, 7)?
+    let second = save_sample(later, "counter")?
+    let a = load_line(first,"counter")?
+    let b = load_line(second,"counter")?
+    Ok(f"{a} / {b}")
+}
+
+fn check_host(path: String) -> Result[Bool,String] {
+    let host = live(7)
+    let a = replace_line(host,path,"first")?
+    let first = load_line(a,path)?
+    let b = replace_line(a,path,"second")?
+    let second = load_line(b,path)?
+    let sim = simulated(0,[7])
+    let shadow = replace_line(sim,path,"third")?
+    let third = load_line(shadow,path)?
+    let untouched = load_line(b,path)?
+    Ok(first == "first" and second == "second" and third == "third" and untouched == "second")
+}
+
+test "a virtual replacement cannot modify its live namesake" {
+    let dir = f"build/provider-{process_id()}-{monotonic_us()}"
+    assert make_directory(dir)
+    let path = f"{dir}/value"
+    let result = check_host(path)
+    assert run_process(["/bin/rm","-f",path]) == 0
+    assert run_process(["/bin/rmdir",dir]) == 0
+    assert match result { Ok(ok) => ok, Err(_) => false }
+}
+
+fn main() {
+    match example() {
+        Ok(text) => print(text)
+        Err(reason) => { print(reason); quit(1) }
+    }
+}
+
+test "application sees only the supplied clock, files and random inputs" {
+    assert match example() { Ok(s) => s == "100 17 / 107 17", Err(_) => false }
+    let empty = simulated(0,[27,41])
+    assert match load_line(empty,"docs/syntax.md") { Ok(_) => false, Err(e) => e == "open" }
+    assert match draw(empty,1) { Ok(n) => n == 41, Err(_) => false }
+    assert match draw(empty,2) { Ok(_) => false, Err(_) => true }
+    assert match advance(empty,-1) { Ok(_) => false, Err(_) => true }
+    assert match advance(simulated(9223372036854775807,[]),1) { Ok(_) => false, Err(_) => true }
+    assert match replace_line(empty,"a","x\ny") { Ok(_) => false, Err(_) => true }
+    assert match tick(live(7)) { Ok(n) => n >= 0, Err(_) => false }
+    assert match draw(live(7),0) { Ok(n) => n == 337897, Err(_) => false }
+}
