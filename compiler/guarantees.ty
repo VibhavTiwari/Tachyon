@@ -89,7 +89,7 @@ fn contract_builtin(id,args) {
     else if isname(id,"rt_monotonic_us") {8}
     else if isname(id,"rt_arg") {4}
     else if isname(id,"rt_open_file") or isname(id,"rt_read_line") or isname(id,"rt_path_kind") {1}
-    else if isname(id,"rt_write_file") or isname(id,"rt_write_checked") or
+    else if isname(id,"rt_write_file") or isname(id,"rt_create_file") or isname(id,"rt_write_checked") or
        isname(id,"rt_write_scratch") or isname(id,"rt_make_directory") {2}
     else if isname(id,"rt_metal_matmul") {128}
     else if isname(id,"rt_workers_supported") or isname(id,"rt_process_id") or isname(id,"rt_worker_join") or

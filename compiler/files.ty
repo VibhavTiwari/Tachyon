@@ -9,6 +9,7 @@ fn file_keywords() {
     poke(symbol("open_file")+9,-2)
     poke(symbol("read_line")+9,-3)
     poke(symbol("write_file")+9,-4)
+    poke(symbol("create_file")+9,-4)
     poke(symbol("concat")+9,-5)
     poke(symbol("text_int")+9,-6)
     poke(symbol("text_slice")+9,-7)
@@ -48,12 +49,17 @@ fn file_call(id,args) {
         } else if n == -4 {
             require_runtime(39)
             let count = countargs(args)
+            let fresh = isname(id,"create_file")
+            if fresh and count != 2 { fail("Use create_file(path, text) to save a new file.") }
             if count != 2 and count != 3 {
                 fail("Use write_file(path, text). To protect an input file, add its open File as a third input.")
             }
             need(typ(args),3)
             need(typ(mem(args+5)),3)
-            if count == 3 {
+            if fresh {
+                require_runtime(73)
+                native("rt_create_file",args,type2(29,1,3),0)
+            } else if count == 3 {
                 need(typ(mem(mem(args+5)+5)),16)
                 native("rt_write_checked",args,type2(29,1,3),0)
             } else { native("rt_write_file",args,type2(29,1,3),0) }
@@ -294,6 +300,14 @@ fn file_device() {
 // Refuse to replace directories, links, pipes or device nodes. The
 // stat buffer stays on the checked stack and is used only on success.
 fn file_destination() {
+    if band(mem(39),16) != 0 {
+        // A create-only write never follows the destination. The kernel
+        // checks its absence in the same operation that publishes it.
+        r_ldr(0,31,304)
+        r_mov_imm(1,-1)
+        r_cmp(0,1)
+        r_b_cond(0,".write.prepare")
+    }
     r_ldr(0,31,8)
     if file_at() {
         r_mov(1,0)
@@ -426,7 +440,7 @@ fn file_transfer() {
     r_b(".write.abort")
 
     r_label(".write.flush")
-    if mem(39) > 4 {
+    if band(mem(39),12) != 0 {
         r_ldr(0,31,312)
         r_cmp(0,31)
         r_b_cond(1,".write.close")
@@ -434,7 +448,7 @@ fn file_transfer() {
     r_ldr(0,31,32)
     host_syscall(95)
     r_b_cond(2,".write.abort")
-    if mem(39) > 4 { r_label(".write.close") }
+    if band(mem(39),12) != 0 { r_label(".write.close") }
     r_ldr(0,31,32)
     host_syscall(6)
     r_b_cond(2,".write.remove")
@@ -448,8 +462,27 @@ fn file_transfer() {
         r_ldr(0,31,16)
         r_ldr(1,31,8)
     }
+    if band(mem(39),16) != 0 {
+        r_ldr(5,31,304)
+        r_mov_imm(6,-1)
+        r_cmp(5,6)
+        r_b_cond(1,".write.rename")
+        // link on Darwin/x86-64, linkat on the generic Linux ABI. A
+        // winning concurrent creator is never replaced. The linked
+        // inode is complete even if unlinking our temporary name fails.
+        host_syscall(9)
+        r_b_cond(2,".write.link_failed")
+        file_cleanup_path()
+        r_b(".write.done")
+        r_label(".write.link_failed")
+        file_cleanup_path()
+        r_b(".write.create_error")
+        r_label(".write.rename")
+    }
     host_syscall(128)
     r_b_cond(2,".write.rename_error")
+    if band(mem(39),16) != 0 { r_label(".write.done") }
+    0
 }
 
 fn file_cleanup_path() {
@@ -468,11 +501,12 @@ fn file_dispose() {
 }
 
 // Stack slots hold the live paths, input string, descriptor, transfer
-// cursor and counts. Only the final rename publishes the new contents.
+// cursor and counts. Slot 304 is an input file to protect, zero for
+// replacement or -1 for a create-only publication.
 fn file_writer() {
     // Only explicitly disposable data may skip the disk durability barrier.
     // Preserve the same private temp, complete write, close and rename.
-    if mem(39) > 4 {
+    if band(mem(39),12) != 0 {
         r_label("rt_write_scratch")
         input_frame(320)
         r_str(1,31,24)
@@ -482,13 +516,13 @@ fn file_writer() {
         r_b(".write.path")
     }
     if band(mem(39),2) != 0 {
-        if mem(39) > 8 {
+        if band(mem(39),8) != 0 {
             r_label("rt_write_scratch_block")
             r_mov_imm(12,1)
             r_b(".write.block")
         }
         r_label("rt_write_block")
-        if mem(39) > 8 {
+        if band(mem(39),8) != 0 {
             r_mov_imm(12,0)
             r_label(".write.block")
         }
@@ -503,10 +537,15 @@ fn file_writer() {
         r_str(2,31,48)
         r_str(31,31,24)
         r_str(31,31,304)
-        if mem(39) > 8 {
+        if band(mem(39),8) != 0 {
             r_str(12,31,312)
             r_b(".write.path")
         } else { r_b(".write.durable") }
+    }
+    if band(mem(39),16) != 0 {
+        r_label("rt_create_file")
+        r_mov_imm(2,-1)
+        r_b("rt_write_checked")
     }
     r_label("rt_write_file")
     r_mov_imm(2,0)
@@ -515,8 +554,8 @@ fn file_writer() {
     r_str(1,31,24)
     r_str(2,31,304)
     if band(mem(39),2) != 0 { r_label(".write.durable") }
-    if mem(39) > 4 { r_str(31,31,312) }
-    if mem(39) > 4 or band(mem(39),2) != 0 { r_label(".write.path") }
+    if band(mem(39),12) != 0 { r_str(31,31,312) }
+    if band(mem(39),12) != 0 or band(mem(39),2) != 0 { r_label(".write.path") }
     r_bl(".file.path")
     r_cmp(0,31)
     r_b_cond(0,".write.bad_path")

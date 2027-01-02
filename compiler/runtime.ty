@@ -2504,6 +2504,7 @@ fn runtime() {
     if band(groups,16777216) != 0 { poke(39,2) }
     if band(groups,67108864) != 0 { poke(39,mem(39)+4) }
     if band(groups,134217728) != 0 { poke(39,mem(39)+8) }
+    if band(groups,35184372088832) != 0 { poke(39,mem(39)+16) }
     if band(groups,32768) != 0 { poke(151,1) }
     if mem(41) == 1 { poke(28,1) }
     runtime_base_0()
