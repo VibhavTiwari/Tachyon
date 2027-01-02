@@ -705,3 +705,36 @@ fn main() {
     let a = tensor([0.0,0.0,0.0,-1e308,0.0])
     a.add(a).at(0)
 }
+
+// case tensor-panel-odd-blocks-overlapping-tail pass 267\n-230\n-713\n-450\n19\n-277\n
+fn main() {
+    var a: List[Int] = []
+    var b: List[Int] = []
+    for i in 0 until 30*241 { a = a.push(i*17%29-14) }
+    for i in 0 until 241*33 { b = b.push(i*13%37-18) }
+    let c = a.reshape(30,241).matmul(b.reshape(241,33))
+    print(c.at(0,0))
+    print(c.at(1,1))
+    print(c.at(15,15))
+    print(c.at(16,16))
+    print(c.at(24,31))
+    c.at(29,32)
+}
+
+// case tensor-panel-signed-product-limits pass -1073217536\n17179869184\n2147483648\n
+fn main() {
+    let a = fill(-32768,[16,16])
+    print(a.matmul(fill(2047,[16,16])).at(15,8))
+    print(a.matmul(fill(-32768,[16,16])).at(8,15))
+    a.matmul(fill(-4096,[16,16])).at(3,7)
+}
+
+// case tensor-panel-even-block-final-lane pass -4320\n
+fn main() {
+    fill(-3,[17,120]).matmul(fill(12,[120,31])).at(16,30)
+}
+
+// case tensor-panel-no-truncation overflow
+fn main() {
+    fill(2,[16,16]).matmul(fill(9223372036854775807,[16,16])).at(15,15)
+}

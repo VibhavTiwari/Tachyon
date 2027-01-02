@@ -1129,13 +1129,19 @@ fn tensor_advance_tile(width) {
 // The unsigned test of (value + 32768) rejects both out-of-range ends,
 // including a machine wrap. Neither source is changed by the scan.
 fn tensor_scan16(src, loop: String) {
+    r_mov_imm(19,0)
     r_ldr(10,src,8)
     r_ldr(11,src,0)
     r_label(loop)
     r_ldr(16,10,0)
-    r_add(16,16,0)
-    r_cmp(16,1)
+    r_add(17,16,0)
+    r_cmp(17,1)
     r_b_cond(2,".matrix.strides")
+    // XOR with the sign mask gives abs(v) for v >= 0 and abs(v)-1
+    // for v < 0. The bitwise union plus one bounds every magnitude.
+    r_asr(17,16,63)
+    r_bits(3390112272) // eor x16,x16,x17
+    r_bits(2853175923) // orr x19,x19,x16
     r_add_imm(10,10,8)
     r_sub_imm(11,11,1)
     r_cmp(11,31)
@@ -1163,9 +1169,212 @@ fn tensor_prove16() {
     r_mov_imm(0,32768)
     r_mov_imm(1,65536)
     tensor_scan16(5,".matrix.scan.a")
+    r_add_imm(8,19,1)
     tensor_scan16(6,".matrix.scan.b")
+    r_add_imm(19,19,1)
     r_mov_imm(2,12) // private selector for this call only
+    tensor_panel()
 }
+
+// Gather four low words from row-major Int cells. Every load stays
+// within the current row. UZP1 keeps the even 32-bit lanes.
+fn tensor_panel_dwords(vec,base,offset) {
+    r_bits(1035993088+offset*64+base*32+vec)
+    r_bits(1035993088+offset*64+1024+base*32+7)
+    r_bits(1317476352+33*vec) // uzp1 vN.4s,vN.4s,v7.4s
+}
+
+// Two consecutive rows make one 64-byte packet. NEON keeps the rows
+// separate. SSE2 pairs the corresponding cells for PMADDWD. A trailing
+// unpaired row duplicates the valid source address, never a padding read.
+fn tensor_panel_pack() {
+    if machine_x86() { r_bits(1802) }
+    else {
+        for line in 0 until 2 {
+            let src = if line == 0 {9} else {16}
+            for half in 0 until 2 {
+                tensor_panel_dwords(0,src,64*half)
+                tensor_panel_dwords(1,src,64*half+32)
+                r_bits(1312888832) // uzp1 v0.8h,v0.8h,v1.8h
+                r_bits(1031799104+line*2048+half*1024) // str q0,[x10,offset]
+            }
+        }
+    }
+    0
+}
+
+fn tensor_panel_start(load: Bool) {
+    if machine_x86() { r_bits(if load {1804} else {1803}) }
+    else {
+        for v in 0 until 4 {
+            if load { tensor_panel_dwords(v,14,v*32) }
+            else { r_bits(1847598080+v*65569) } // eor vN.16b,vN.16b,vN.16b
+        }
+    }
+    0
+}
+
+fn tensor_panel_madd(pair: Bool) {
+    if machine_x86() { r_bits(if pair {1805} else {1806}) }
+    else {
+        let lines = if pair { 2 } else { 1 }
+        for line in 0 until lines {
+            if line == 1 { r_add_imm(10,10,8) }
+            r_bits(1296090438) // ld1r {v6.8h},[x10]
+            for half in 0 until 2 {
+                r_bits(1035993380+line*2048+half*1024) // ldr q4,[x9,offset]
+                r_bits(241598592+half*2) // smlal vN.4s,v4.4h,v6.4h
+                r_bits(1315340417+half*2) // smlal2 vN.4s,v4.8h,v6.8h
+            }
+        }
+    }
+    0
+}
+
+fn tensor_panel_store() {
+    if machine_x86() { r_bits(1807) }
+    else {
+        for v in 0 until 4 {
+            r_bits(253797380+v*32) // sxtl v4.2d,vN.2s
+            r_bits(1327539205+v*32) // sxtl2 v5.2d,vN.4s
+            r_bits(1031799236+v*2048) // str q4,[x14,offset]
+            r_bits(1031800261+v*2048) // str q5,[x14,offset+16]
+        }
+    }
+    0
+}
+
+// The scan also formed conservative magnitudes in x8 and x19.
+// K <= 2^31-1 and each bound <= 32768, so their product fits Int.
+// A fit in 31 magnitude bits proves *every* partial and pair sum fits
+// a signed dword. Otherwise keep the existing widened 64-bit path.
+//
+// A column panel contains 16 columns and up to 120 terms. It reuses
+// exactly 3840 checked stack bytes for every block. A short last panel
+// overlaps the preceding one, recomputing those columns from zero.
+// x5 A data, x6 B panel base, x3 C panel base, x4 B/C byte stride,
+// x19 A byte stride, x8 remaining columns, x7 terms after this block.
+// x13 and x15 keep the result owner and return address throughout.
+fn tensor_panel() {
+    r_mov_imm(16,16)
+    r_cmp(9,16)
+    r_b_cond(3,".matrix.strides")
+    r_ldr(17,5,48)
+    r_cmp(17,16)
+    r_b_cond(3,".matrix.strides")
+    r_cmp(7,16)
+    r_b_cond(3,".matrix.strides")
+    r_mul(16,8,19)
+    r_mul(16,16,7)
+    r_mov_imm(17,2147483647)
+    r_cmp(16,17)
+    r_b_cond(8,".matrix.strides")
+    r_sub_imm(16,31,3840)
+    r_cmp(16,28)
+    r_b_cond(3,".matrix.strides")
+    r_sub_imm(31,31,3840)
+    r_mov(8,9)
+    r_mov_imm(16,8)
+    r_mul(4,9,16)
+    r_mul(19,7,16)
+    r_ldr(5,5,8)
+    r_ldr(6,6,8)
+    r_mov(3,14)
+
+    r_label(".panel.columns")
+    r_asr(7,19,3)
+    r_mov(0,5)
+    r_mov(9,6)
+    r_label(".panel.block")
+    r_mov_imm(1,120)
+    r_cmp(7,1)
+    r_b_cond(2,".panel.count")
+    r_mov(1,7)
+    r_label(".panel.count")
+    r_sub(7,7,1)
+    r_asr(11,1,1)
+    r_sub(2,1,11)
+    r_sub(2,2,11)
+    r_mov(1,11)
+    r_add_imm(10,31,0)
+    r_cmp(11,31)
+    r_b_cond(0,".panel.pack.tail")
+    r_label(".panel.pack")
+    r_add(16,9,4)
+    tensor_panel_pack()
+    r_add(9,16,4)
+    r_add_imm(10,10,64)
+    r_sub_imm(11,11,1)
+    r_cmp(11,31)
+    r_b_cond(1,".panel.pack")
+    r_label(".panel.pack.tail")
+    r_cmp(2,31)
+    r_b_cond(0,".panel.rows")
+    r_mov(16,9)
+    tensor_panel_pack()
+
+    r_label(".panel.rows")
+    r_mov(16,9) // next block of B
+    r_ldr(12,13,48)
+    r_mov(14,3)
+    r_mov(17,0)
+    r_label(".panel.row")
+    r_mov(10,17)
+    r_add_imm(9,31,0)
+    r_cmp(0,5)
+    r_b_cond(1,".panel.reload")
+    tensor_panel_start(false)
+    r_b(".panel.ready")
+    r_label(".panel.reload")
+    tensor_panel_start(true)
+    r_label(".panel.ready")
+    r_mov(11,1)
+    r_cmp(11,31)
+    r_b_cond(0,".panel.dot.tail")
+    r_label(".panel.dot")
+    tensor_panel_madd(true)
+    r_add_imm(10,10,if machine_x86() {16} else {8})
+    r_add_imm(9,9,64)
+    r_sub_imm(11,11,1)
+    r_cmp(11,31)
+    r_b_cond(1,".panel.dot")
+    r_label(".panel.dot.tail")
+    r_cmp(2,31)
+    r_b_cond(0,".panel.store")
+    tensor_panel_madd(false)
+    r_label(".panel.store")
+    tensor_panel_store()
+    r_add(17,17,19)
+    r_add(14,14,4)
+    r_sub_imm(12,12,1)
+    r_cmp(12,31)
+    r_b_cond(1,".panel.row")
+    r_cmp(7,31)
+    r_b_cond(0,".panel.advance")
+    r_add_imm(0,0,960)
+    r_mov(9,16)
+    r_b(".panel.block")
+
+    r_label(".panel.advance")
+    r_sub_imm(8,8,16)
+    r_cmp(8,31)
+    r_b_cond(0,".panel.done")
+    r_mov_imm(16,16)
+    r_mov_imm(17,128)
+    r_cmp(8,16)
+    r_b_cond(2,".panel.full")
+    r_mov_imm(17,8)
+    r_mul(17,8,17)
+    r_mov(8,16)
+    r_label(".panel.full")
+    r_add(6,6,17)
+    r_add(3,3,17)
+    r_b(".panel.columns")
+    r_label(".panel.done")
+    r_add_imm(31,31,3840)
+    r_b(".matmul.done")
+}
+
 
 // K <= 2^31-1 and |a*b| <= 2^30, hence every partial sum fits Int.
 // SSE2 represents each product as a nonnegative biased word and removes
