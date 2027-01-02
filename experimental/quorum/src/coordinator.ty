@@ -23,6 +23,28 @@ fn read_reply(path: String, q: Frame) -> Result[Frame,String] {
     Ok(r)
 }
 
+fn safe_alias(host: String) -> Bool {
+    let n = textlen(host)
+    if n == 0 or n > 128 { return false }
+    for i in 0 until n {
+        let c = textbyte(host,i)
+        let alnum = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57)
+        if not alnum and (i == 0 or (c != 45 and c != 46)) { return false }
+    }
+    true
+}
+
+fn transport(adapter: String, route: String, q: Frame) -> Result[List[String],String] {
+    if adapter != "ssh" { return Ok([adapter,"acceptor",route,encode(q)]) }
+    if not safe_alias(route) { return Err("Use a trusted SSH alias.") }
+    // The host is a distinct argv element. The remote command contains
+    // fixed paths and one quoted frame generated solely from integers.
+    let remote = f"tachyon-quorum acceptor .tachyon-voter '{encode(q)}'"
+    Ok(["/usr/bin/ssh","-T","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+        "-o","UpdateHostKeys=no","-o","ForwardAgent=no","-o","ForwardX11=no",
+        "-o","ClearAllForwardings=yes","-o","ControlPath=none","-o","ConnectTimeout=1",route,remote])
+}
+
 fn output(dir: String, q: Frame) -> String {
     f"{dir}/reply-{process_id()}-{q.ballot}-{q.op}-{q.node}"
 }
@@ -38,10 +60,14 @@ fn exchange(dir: String, adapter: String, routes: List[String], requests: List[F
     for q in requests {
         let path = output(dir,q)
         if path_kind(path) != 0 { continue }
-        let cmd = [adapter,"acceptor",routes.at(q.node-1),encode(q)]
-        if spawn_files(cmd,"-",path,"-",q.node) > 0 {
-            active = active.push(q)
-            remove = remove.push(path)
+        match transport(adapter,routes.at(q.node-1),q) {
+            Err(_) => { continue }
+            Ok(cmd) => {
+                if spawn_files(cmd,"-",path,"-",q.node) > 0 {
+                    active = active.push(q)
+                    remove = remove.push(path)
+                }
+            }
         }
     }
     var failed = false
@@ -122,8 +148,18 @@ fn attempt(dir: String, adapter: String, routes: List[String], candidate: Option
 }
 
 pub fn decide(dir: String, adapter: String, routes: List[String], candidate: Option[Int]) -> Result[Int,String] {
-    if textlen(dir) == 0 or textbyte(dir,0) != 47 or textlen(adapter) == 0 or textbyte(adapter,0) != 47 or routes.len() != 3 {
-        return Err("Use absolute proposer and adapter paths, and three voter routes.")
+    if textlen(dir) == 0 or textbyte(dir,0) != 47 or routes.len() != 3 {
+        return Err("Use an absolute proposer path and three voter routes.")
+    }
+    if adapter == "ssh" {
+        for i in 0 until 3 {
+            if not safe_alias(routes.at(i)) { return Err("Use a trusted SSH alias.") }
+            for j in 0 until i {
+                if routes.at(i) == routes.at(j) { return Err("Use three distinct SSH aliases.") }
+            }
+        }
+    } else if textlen(adapter) == 0 or textbyte(adapter,0) != 47 {
+        return Err("Choose ssh or an absolute adapter path.")
     }
     var above = 0
     for retry in 0 until 3 {
@@ -133,6 +169,23 @@ pub fn decide(dir: String, adapter: String, routes: List[String], candidate: Opt
         above = result.above
     }
     Err("Repeated preemption. Retry recovery after competing proposals stop.")
+}
+
+test "SSH command has a fixed remote path and quoted numeric frame, with no untrusted shell text" {
+    let q = Frame(op:2,cluster:42,node:1,ballot:1,prior:0,value:0)
+    for alias in ["","-X","ssh -v","host;echo","user@host","'host'","hostname\n","host/dir","host:22"] {
+        assert match transport("ssh",alias,q) { Ok(_) => false, Err(_) => true }
+    }
+    match transport("ssh","voter-1.example",q) {
+        Ok(cmd) => {
+            assert cmd.first() == "/usr/bin/ssh"
+            assert cmd.contains("BatchMode=yes") and cmd.contains("StrictHostKeyChecking=yes")
+            assert cmd.contains("ClearAllForwardings=yes") and cmd.contains("ForwardAgent=no")
+            assert cmd.at(cmd.len()-2) == "voter-1.example"
+            assert cmd.last() == "tachyon-quorum acceptor .tachyon-voter 'TQ1 2 42 1 1 0 0'"
+        }
+        Err(_) => { assert false }
+    }
 }
 
 test "only correctly addressed and matching votes count" {
