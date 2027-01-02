@@ -38,7 +38,7 @@ fn main() needs(clock) { now() >= 0 }
 
 `needs` bounds what a function may use, including the declared needs of its callees. It grants no permissions. Host operations involving `read`, `write`, `args`, `clock`, `workers` or `accelerator` also require the entry file's permissions. File paths and module scopes still apply. See [security](security.md) for the limits of source checks.
 
-Checks run on resolved operations before optimisation and incremental code reuse. They cover both sides of a branch, overloaded calls, specialised bodies and imported functions such as `pub strict fn square(x) { x * x }`. There is no runtime contract checker. The compiler currently recognises scalar arithmetic, selected collection reads, ordinary control flow and a subset of host operations. It rejects operations it cannot classify, including calls to unannotated functions and higher-order collection operations. Use a small checked helper for the part that needs a guarantee.
+Checks run on resolved operations before optimisation and incremental code reuse. They cover both sides of a branch, overloaded calls, specialised bodies and imported functions such as `pub strict fn square(x) { x * x }`. There is no runtime contract checker. The compiler currently recognises scalar arithmetic, selected collection reads, ordinary control flow and a subset of host operations. It rejects operations it cannot classify, including calls to unannotated functions. A `needs(...)` declaration covers collection iteration and named callbacks in `map`, `filter` and `fold`. The callback must declare its own services. The checker also visits the source and the initial accumulator. For instance, an empty collection cannot conceal an undeclared input operation. Use a small checked helper for the part that needs a guarantee.
 
 ## Work limits
 
@@ -84,18 +84,6 @@ A `linear` local must pass directly to one owning parameter of a named function 
 
 The compiler checks the handoff at the call site. It cannot guarantee that the receiving function completes or that a side effect reaches another system. A trap, `quit`, process termination or a loop that runs forever can prevent a handoff. Keep mandatory cleanup and durable delivery separate from this check.
 
-## Name the rule an integer must satisfy
-
-```tachyon
-fn valid(n: Int) -> Bool budget(15) { n > 0 and n % 2 == 0 }
-fn half(n: Int[where valid]) { n / 2 }
-fn main() { half(42) }
-```
-
-This prints 21. The compiler checks the predicate signature and its budget. Execution checks the value before entering the body. A false predicate stops the program. This also applies to an initial binding or a later assignment to a variable declared with the same annotation. Each input expression runs once. The check is present in both binary modes and in WebAssembly.
-
-Use a single named function with a plain Int input, explicit Bool result and a finite budget with zero allocations and copies. Arithmetic checks inside the rule still apply. Integer intervals also check direct literals during compilation. Named predicates run at the boundary and do not constitute a symbolic proof. Arithmetic results have the ordinary Int type.
-
 You can inspect a linear value through a function's `read` parameter before handing it over. The loan ends when the reading call returns. Passing the same value to another argument that takes ownership while a loan is live is an error. A reader on its own does not discharge the handoff.
 
 ```tachyon
@@ -108,3 +96,15 @@ fn main() {
     finish(items)
 }
 ```
+
+## Name the rule an integer must satisfy
+
+```tachyon
+fn valid(n: Int) -> Bool budget(15) { n > 0 and n % 2 == 0 }
+fn half(n: Int[where valid]) { n / 2 }
+fn main() { half(42) }
+```
+
+This prints 21. The compiler checks the predicate signature and its budget. Execution checks the value before entering the body. A false predicate stops the program. This also applies to an initial binding or a later assignment to a variable declared with the same annotation. Each input expression runs once. The check is present in both binary modes and in WebAssembly.
+
+Use a single named function with a plain Int input, explicit Bool result and a finite budget with zero allocations and copies. Arithmetic checks inside the rule still apply. Integer intervals also check direct literals during compilation. Named predicates run at the boundary and do not constitute a symbolic proof. Arithmetic results have the ordinary Int type.
