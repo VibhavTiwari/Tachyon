@@ -1515,7 +1515,7 @@ fn cg_checked_range(n, free) -> Int {
         cg_test(0, rt("err_step"))
     }
     if constant and stride == 2 and not inclusive and
-        mem(11) == 112 and mem(157) <= 15 and cg_wide_ops() and not machine_x86() {
+        mem(11) == 112 and mem(157) <= 15 and cg_wide_ops() and mem(40) != 6 {
         signed_stream(n,free)
     }
     let cached = if exact { frame_register(counter) } else { 0 }

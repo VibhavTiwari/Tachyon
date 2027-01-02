@@ -375,6 +375,8 @@ fn x86_instruction(i,w) {
         x86_workspace(w)
     } else if w == 2520 {
         x86_sparse_words()
+    } else if w >= 2416 and w < 2440 {
+        x86_stream((w-2416)/8,band(w,7))
     } else if w == 2406 or w == 2407 {
         x86_byte_copy(w)
     } else if w >= 2400 and w <= 2405 {
