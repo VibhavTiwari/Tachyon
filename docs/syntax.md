@@ -41,6 +41,78 @@ The first command checks the source. The second builds and runs a temporary prog
 
 For example, `./bin/tachyon demo.ty --target windows-x86_64 --production -o demo.exe` creates a Windows executable. Use `run` for the local machine only. See the [target table](compiler.md#platform-support) and [build costs](compiler.md#incremental-and-parallel-builds). [Language proposals](proposals.md) are separate from supported syntax.
 
+### Tune a program with sample input
+
+When an integer decision usually goes the same way, Vulcan can place the common path first. Save this program as `choose.ty`.
+
+```tachyon
+fn choose(x: Int) {
+    if x < 5 { 120 / x } else { (x+1)*2 }
+}
+
+fn main() {
+    let n = input[Int]()
+    var total = 0
+    for i in 0 until 100 { total = total+choose(n+i%2) }
+    total
+}
+```
+
+**Input**
+
+```text
+12
+```
+
+**Output**
+
+```text
+2700
+```
+
+Put `12` and a newline in `sample.in`. Choose a new directory called `tuned`.
+
+```sh
+./bin/tachyon tune choose.ty sample.in tuned
+./tuned/program < sample.in
+```
+
+The answer is `2700`. Try `2` instead and you get `5000`. A zero still stops the program at the division. The sample can guide code placement. It cannot prove that an error is impossible.
+
+Use a trusted, deterministic, single-file program that reads standard input and writes standard output. Training executes it twice locally with the standard-stream restrictions. There is no timeout or operating system sandbox. Keep the source and sample together below 64 MiB minus 4 KiB, and leave standard error free. The command compares both outputs before publishing a production executable without counters. It can inspect up to 128 simple integer decisions with two arithmetic branches. It favours the second branch when it ran at least eight times and more than twice as often. Some programs have no eligible branches. Measure on fresh inputs before adopting a tuned build.
+
+### Write loops Vulcan can optimise
+
+```tachyon
+fn main() {
+    let samples = bytes([3,4,5])
+    var energy = 0
+    for x in samples { energy = energy+x*x }
+    energy
+}
+```
+
+```text
+50
+```
+
+In production, supported processors can sum several samples or their squares per instruction. Long contiguous workspace loops can also multiply two byte ranges and sum their products. Short tails and uncertain reads retain individual checks. Appending to a uniquely owned byte buffer can reuse spare capacity. Older values and views keep their contents.
+
+Vulcan also accounts for which registers called functions can overwrite, shares temporary space across separate scalar calls and skips arithmetic checks only when it can prove the result fits. For eligible integer matrix products, it packs small column groups together. ARM64 can reuse one group for four output rows. On Linux x86-64, a processor and operating system that support AVX-512 VNNI can process eight terms at once. Ordinary `matmul` syntax stays the same.
+
+### Try algebra, trigonometry and calculus
+
+Run `./bin/tachyon run experimental/analysis --production` for a [complete example](../experimental/analysis/src/main.ty). These functions belong to that experimental project. Inside the project, import `crosswise` and `evaluate` from `polynomial`, and `sincos` and `compose` from `angles`. Handle the returned errors with `match` or `?`.
+
+| Expression | Meaning |
+| --- | --- |
+| `crosswise([2,1],[3,1])?` | Multiply (2 + x) by (3 + x). The coefficients are `[6,5,1]`, starting with the constant. |
+| `evaluate([6.0,5.0,1.0],2.0)?` | Get the value 20, slope 9, second derivative 2 and integral from 0 to 2 of about 24.667. |
+| `sincos(0.375)?` | Get the sine and cosine of the same angle in radians. |
+| `compose(r,r)` | Combine two rotations. If `r` represents 0.375 radians, this represents 0.75. |
+
+Integer products accept 1 to 4,096 coefficients on each side with magnitudes up to one million. Evaluation uses `Float64`, degrees up to 128, coefficient magnitudes up to 1e24 and inputs from −64 to 64. Angles are limited to ±10,000 radians. Floating-point results are approximate. Repeated rotations can accumulate error.
+
 ## Projects and tests
 
 ### Split a program across files
