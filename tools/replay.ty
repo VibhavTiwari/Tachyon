@@ -433,13 +433,15 @@ fn control(dir: String, mode: String) -> Result[Int,String] {
         let code = [
             "fn main() {",
             "    let seed = match arg(0) { Ok(s) => textbyte(s,0), Err(_) => 0 }",
-            // Keep both costs measurable when constant trip counts fold.
+            // Require every intermediate value so final-state composition
+            // cannot hide a slowdown in this timer control.
             // The A input still requests exactly one million iterations.
             "    let turns = 1000000 + seed - 65",
             f"    for r in 0 until {count} {{",
             "        var n = seed",
-            "        for j in 0 until turns { n = (n * 48271 + 1) % 2147483647 }",
-            "        if n != 406015087 { quit(1) }",
+            "        var total = 0",
+            "        for j in 0 until turns { n = (n * 48271 + 1) % 2147483647; total = total + n }",
+            "        if n != 406015087 or total != 1073775947908455 { quit(1) }",
             "    }",
             "    quit(0)",
             "}",""

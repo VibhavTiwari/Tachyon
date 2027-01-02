@@ -756,6 +756,97 @@ fn cg_compose_residue(count, scale, bias, d) {
     r_msub(0, 2, 11, 0)
 }
 
+// Apply the affine map by the binary digits of a positive runtime count.
+// At bit j, x9 and x10 represent f^(2^j). Each set bit advances x0.
+// Keep every coefficient reduced. The same d*d bound as the static path
+// covers x*a+b, a*a and a*b+b. Skip the last unused square.
+fn cg_apply_residue(scale, bias, d) {
+    if d == 0 {
+        cg_immediate(9, scale)
+        cg_immediate(10, bias)
+        r_sdiv(2, 9, 11)
+        r_msub(9, 2, 11, 9)
+        r_sdiv(2, 10, 11)
+        r_msub(10, 2, 11, 10)
+    } else {
+        cg_immediate(9, scale % d)
+        cg_immediate(10, bias % d)
+    }
+    let start = pos()
+    cg_immediate(2, 1)
+    emit(2315255808 + 2 * 65536 + 32 + 2) // and x2,x1,x2
+    cg_compare(2, 31)
+    let even = emit(0)
+    r_mul(0, 0, 9)
+    r_add(0, 0, 10)
+    r_sdiv(2, 0, 11)
+    r_msub(0, 2, 11, 0)
+    cg_when(even, pos(), 0)
+    emit(3544251392 + 65536 + 32 + 1) // lsr x1,x1,#1
+    cg_compare(1, 31)
+    let done = emit(0)
+    r_mul(2, 9, 10)
+    r_mul(9, 9, 9)
+    r_add(10, 10, 2)
+    r_sdiv(2, 9, 11)
+    r_msub(9, 2, 11, 9)
+    r_sdiv(2, 10, 11)
+    r_msub(10, 2, 11, 10)
+    cg_jump(start)
+    cg_when(done, pos(), 0)
+}
+
+fn cg_invariant(term, counter, slot) -> Bool {
+    cg_simple(term) and not cg_range_slot(term, counter) and not cg_range_slot(term, slot)
+}
+
+// For a runtime divisor d, first prove (d-1)*scale+bias <= MAX and
+// d*d <= MAX. The divisor must be identical on every iteration. Speculate
+// only register operations on plain Int inputs. A failed guard (including
+// overflow computing the divisor) reruns the checked loop in source order.
+fn cg_dynamic_residue(n, free, slot, divisor, scale, bias, negative: Bool) -> Bool {
+    let counter = mem(n + 1)
+    let op = mem(divisor + 1)
+    let pair = mem(divisor) == 9 and (op == 43 or op == 45) and
+        cg_invariant(mem(divisor + 2), counter, slot) and cg_invariant(mem(divisor + 3), counter, slot)
+    let max_seed = (9223372036854775807 - bias) / scale
+    if max_seed < 1 or (not pair and not cg_invariant(divisor, counter, slot)) { false }
+    else {
+        let limit = if max_seed >= 3037000498 { 3037000499 } else { max_seed + 1 }
+        cg_direct(mem(n + 3), 1)
+        cg_compare(1, 31)
+        let empty = emit(0)
+        var overflow = 0
+        if pair {
+            cg_direct(mem(divisor + 2), 11)
+            cg_direct(mem(divisor + 3), 9)
+            if op == 43 { r_adds(11, 11, 9) } else { r_subs(11, 11, 9) }
+            overflow = emit(0)
+        } else { cg_direct(divisor, 11) }
+        // A single unsigned comparison accepts exactly 2 <= d <= limit.
+        r_sub_imm(2, 11, 2)
+        cg_immediate(9, limit - 2)
+        cg_compare(2, 9)
+        let unbounded = emit(0)
+        cg_load(0, 31, slot)
+        if negative { r_sub(0, 31, 0) }
+        cg_compare(0, 11)
+        let outside = emit(0)
+        cg_apply_residue(scale, bias, 0)
+        if negative { r_sub(0, 31, 0) }
+        cg_save(0, slot)
+        let done = emit(0)
+        if overflow != 0 { cg_when(overflow, pos(), 6) }
+        cg_when(unbounded, pos(), 8)
+        cg_when(outside, pos(), 2)
+        cg_checked_range(n, free)
+        cg_end(done)
+        cg_when(empty, pos(), 13)
+        cg_immediate(0, 0)
+        true
+    }
+}
+
 // Keep a representative in [0, 2*d) between iterations, then reduce it
 // once on exit. No intermediate value is visible outside this one assignment.
 // mode = -1 for a power of two, k for 2^k-1, 0 for a reciprocal.
@@ -829,8 +920,9 @@ fn cg_residue_range(n, free, slot, rhs) -> Bool {
         scale = mem(mem(value + 3) + 1)
         value = mem(value + 2)
     }
-    if mem(divisor) != 1 or d < 2 or d > 4611686018427387903 { false }
-    else if not cg_range_slot(value, slot) or scale < 1 or bias < 0 { false }
+    if not cg_range_slot(value, slot) or scale < 1 or bias < 0 { false }
+    else if mem(divisor) != 1 { cg_dynamic_residue(n, free, slot, divisor, scale, bias, negative) }
+    else if d < 2 or d > 4611686018427387903 { false }
     else if scale > (9223372036854775807 - bias) / (if band(d, d - 1) == 0 { d - 1 } else { 2 * d - 1 }) { false }
     else {
         let bound = mem(n + 3)
@@ -849,7 +941,8 @@ fn cg_residue_range(n, free, slot, rhs) -> Bool {
             cg_direct(bound, 1)
             cg_compare(1, 31)
             empty = emit(0)
-            cg_residue_loop(scale, bias, d, cg_residue_mode(scale, bias, d))
+            if mem(bound) != 1 and d <= 3037000499 { cg_apply_residue(scale, bias, d) }
+            else { cg_residue_loop(scale, bias, d, cg_residue_mode(scale, bias, d)) }
         }
         if negative { r_sub(0, 31, 0) }
         cg_save(0, slot)

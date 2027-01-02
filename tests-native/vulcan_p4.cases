@@ -261,3 +261,65 @@ fn main() {
     }
     x
 }
+
+// case dynamic-affine-residue pass 0\n1\n5\n6\n3037000494\n2\n2\n
+fn advance(x, count, d) {
+    var value = x
+    for i in 0 until count { value = (value * 1235 + 678) % d }
+    value
+}
+fn edge(count) {
+    var value = 4
+    for i in 0 until count { value = (value * 3037000498 + 3037000498) % 3037000499 }
+    value
+}
+fn main() {
+    print(advance(2, 2, 7))
+    print(advance(2, 5, 7))
+    print(advance(2, 13, 7))
+    print(advance(2, 129, 7))
+    print(edge(129))
+    print(advance(2, -1, 0))
+    advance(2, 0, 0)
+}
+
+// case dynamic-divisor-inputs pass 506931\n-506931\n7\n
+fn run(seed, count, gap) {
+    var n = seed
+    for i in 0 until count { n = (n * 251 + 17) % (1000000 + gap) }
+    n
+}
+fn main() {
+    print(run(65, 13, 3))
+    var x = -65
+    let gap = 7
+    for i in 0 until 13 { x = (x * 251 - 17) % (1000010 - gap) }
+    print(x)
+    var y = 2
+    for i in 0 until 9 { y = (y * 3 + 1) % (y + 4) }
+    y
+}
+
+// case dynamic-divisor-overflow overflow
+fn main() {
+    let offset = 9223372036854775807
+    var x = 1
+    for i in 0 until 13 { x = (x * 2 + 1) % (offset + 1) }
+    x
+}
+
+// case dynamic-divisor-empty pass 1\n
+fn main() {
+    let offset = 9223372036854775807
+    var x = 1
+    for i in 0 until 0 { x = (x * 2 + 1) % (offset + 1) }
+    x
+}
+
+// case dynamic-divisor-zero divzero
+fn main() {
+    var x = 1
+    let d = 0
+    for i in 0 until 7 { x = (x * 2 + 1) % d }
+    x
+}
