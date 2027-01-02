@@ -225,3 +225,33 @@ fn main() {
     a = a.push(a.at(0)+1)
     a.len()
 }
+
+// case ownership-grow-loop-share-release pass 6\n10\n15\n21\n28\n
+fn main() {
+    var xs: List[Int] = []
+    for i in 1 to 7 {
+        if i >= 4 {
+            let saved = xs
+            xs = xs.push(i)
+            print(saved.sum())
+        } else { xs = xs.push(i) }
+    }
+    xs.sum()
+}
+
+// case ownership-grow-loop-capacity-boundary pass 7\n9\n4950\n
+fn main() {
+    var xs: List[Int] = []
+    for i in 0 until 100 {
+        xs = xs.push(i)
+        if i == 7 or i == 9 { print(xs.last()) }
+    }
+    xs.sum()
+}
+
+// case ownership-grow-loop-compute-first overflow
+fn main() {
+    var xs: List[Int] = []
+    for i in 0 until 8 { xs = xs.push(i * 4611686018427387903) }
+    xs.len()
+}
