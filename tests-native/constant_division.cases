@@ -1,0 +1,53 @@
+// case constant-division-reconstruct pass 49152\n
+// Reconstruction and the unique signed remainder check every pair
+// without division in the oracle. All products must fit even for MIN.
+fn valid(x,d,q,r) {
+    q*d+r == x and r > 0-d and r < d and
+        (r == 0 or (r < 0) == (x < 0))
+}
+fn main() {
+    var seed = 149
+    for i in 0 until 2048 {
+        seed = (seed*48271+1)%2147483647
+        let n = bor(shl(seed,33),seed)
+        let x = if i == 0 { -9223372036854775808 } else if i == 1 { 9223372036854775807 } else if i < 128 { i-65 } else { n }
+        if not valid(x,2,x/2,x%2) { return 0 }
+        if not valid(x,3,x/3,x%3) { return 0 }
+        if not valid(x,5,x/5,x%5) { return 0 }
+        if not valid(x,7,x/7,x%7) { return 0 }
+        if not valid(x,8,x/8,x%8) { return 0 }
+        if not valid(x,9,x/9,x%9) { return 0 }
+        if not valid(x,10,x/10,x%10) { return 0 }
+        if not valid(x,11,x/11,x%11) { return 0 }
+        if not valid(x,31,x/31,x%31) { return 0 }
+        if not valid(x,32,x/32,x%32) { return 0 }
+        if not valid(x,127,x/127,x%127) { return 0 }
+        if not valid(x,255,x/255,x%255) { return 0 }
+        if not valid(x,256,x/256,x%256) { return 0 }
+        if not valid(x,257,x/257,x%257) { return 0 }
+        if not valid(x,10000,x/10000,x%10000) { return 0 }
+        if not valid(x,65535,x/65535,x%65535) { return 0 }
+        if not valid(x,65537,x/65537,x%65537) { return 0 }
+        if not valid(x,2147483647,x/2147483647,x%2147483647) { return 0 }
+        if not valid(x,4294967297,x/4294967297,x%4294967297) { return 0 }
+        if not valid(x,4611686018427387903,x/4611686018427387903,x%4611686018427387903) { return 0 }
+        if not valid(x,4611686018427387904,x/4611686018427387904,x%4611686018427387904) { return 0 }
+        if not valid(x,4611686018427387905,x/4611686018427387905,x%4611686018427387905) { return 0 }
+        if not valid(x,9223372036854775783,x/9223372036854775783,x%9223372036854775783) { return 0 }
+        if not valid(x,9223372036854775807,x/9223372036854775807,x%9223372036854775807) { return 0 }
+    }
+    49152
+}
+
+// case constant-division-register-loop pass -7\n-2\n
+fn paired(x) {
+    var q = 0
+    var r = 0
+    for i in 0 until 5 {
+        q = (x+i)/7
+        r = (x+i)%7
+    }
+    print(q)
+    r
+}
+fn main() { paired(-55) }

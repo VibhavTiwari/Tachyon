@@ -1,0 +1,59 @@
+// Divide x9 by a positive Int literal. x0 holds the divisor on entry.
+// Power-of-two divisors need a bias only when the dividend is negative.
+fn cg_power_quotient(d) {
+    var bits = 1
+    while shl(1,bits) != d { bits = bits+1 }
+    r_asr(10,9,63)
+    emit(3544251392 + (64-bits)*65536 + 10*32 + 10) // lsr x10,x10,#(64-bits)
+    r_add(0,9,10)
+    r_asr(0,0,bits)
+}
+
+// Track the distance from a multiple of d to the next binary base.
+// At step k, m*d = 2^(63+k) + gap, 0 < gap < d. Doubling the base
+// doubles the gap. Subtract d from the gap and one from the multiplier
+// whenever the gap crosses d. Comparing with the complement avoids
+// overflowing the host Int. A non-power of two never has zero gap.
+//
+// Stop as soon as gap <= 2^k, with at least 64 bits of scale. For
+// |x| <= 2^63, the error in x*m / 2^(63+k) is at most 1/d, strictly
+// less for positive x. Negative x rounds down by exactly one relative
+// to truncation, including exact multiples. Correct it with the sign bit.
+// k <= ceil(log2 d), so m fits in one unsigned word.
+fn cg_scaled_quotient(d,remainder: Bool) {
+    let top = 9223372036854775807
+    var m = top/d+1
+    var gap = d-1-top%d
+    var k = 0
+    while k == 0 or (k < 63 and gap > shl(1,k)) {
+        let complement = d-gap
+        if gap >= complement {
+            gap = gap-complement
+            m = shl(m-1,1)+1
+        } else {
+            gap = gap+gap
+            m = shl(m,1)
+        }
+        k = k+1
+    }
+    cg_immediate(10,m)
+    r_smulh(10,9,10)
+    // A negative signed encoding supplies the high product minus x.
+    if m < 0 { r_add(10,10,9) }
+    if k > 1 { r_asr(10,10,k-1) }
+    r_asr(11,9,63)
+    if remainder {
+        r_sub(10,10,11)
+        r_msub(0,10,0,9)
+    } else { r_sub(0,10,11) }
+    0
+}
+
+// Restrict the expansion to repeated work. Straight-line code can have
+// thousands of separate divisors, where the extra code costs more than
+// a hardware divide. The existing power-of-two remainder uses a mask.
+fn cg_loop_divide(d,op) -> Bool {
+    if band(d,d-1) != 0 { cg_scaled_quotient(d,op == 37); true }
+    else if op == 47 { cg_power_quotient(d); true }
+    else { false }
+}
