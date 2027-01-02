@@ -110,6 +110,7 @@ docs/proposals.md
 docs/queries.md
 docs/releasing.md
 docs/retest.md
+docs/runtime-comparison.md
 docs/safety.md
 docs/security.md
 docs/simulation.md

@@ -104,6 +104,8 @@ On Linux x86-64, `fn main() { 42 }` produces 9,108 bytes in production. Adding `
 
 ### Several live values in one loop
 
+See [the six-program comparison](runtime-comparison.md) for inputs, per-workload timings and instructions for running external peers.
+
 The production compiler can keep up to five integer slots in registers across a straight-line loop. A range snapshots its start and end once. A while condition reads its current inputs at every test. In either case, the body can update several dependent values, leaving a later statement free to use the result of an earlier one. The compiler keeps the original overflow and division checks in evaluation order. Variables declared in the loop need no writeback.
 
 The [register pass](../compiler/loop_registers.ty) handles unit positive and negative range steps and simple integer comparisons in while loops. It accepts up to sixteen assignments with bounded arithmetic trees. Unsupported control flow, extra live values, calls, scheduled execution and unsupported targets use the ordinary lowering path. This is local register allocation. Values that span arbitrary calls and control-flow joins still use the function frame.
