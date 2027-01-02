@@ -113,3 +113,38 @@ fn guard_inline(n,f,ctx) -> Bool {
         }
     }
 }
+
+// A single statement block with a value may be a complete branch.
+fn guard_value(body) {
+    if mem(body) != 4 { body }
+    else {
+        let first = mem(body+1)
+        if first != 0 and mem(first+5) == 0 { first } else { 0 }
+    }
+}
+
+// A simple local cannot change during these scalar expressions. Reusing
+// its slot preserves evaluation order without allocating another frame.
+// Never emit an unused branch or eagerly evaluate its potential trap.
+fn inline_choice(n,f,arg,ctx) -> Bool {
+    let root = guard_value(mem(f+1))
+    if mem(root) != 5 or mem(f+43) != 0 or mem(f+26) != 0 or mem(f+3) != 1 or
+        mem(f+2) != 1 or mem(arg) != 2 or typ(arg) != 1 or mem(arg+5) != 0 or
+        mem(ctx-4) >= 128 or mem(157) > 15 { false }
+    else {
+        let left = guard_value(mem(root+2))
+        let right = guard_value(mem(root+3))
+        let test = mem(root+1)
+        let budget = alloc(1)
+        poke(budget,24)
+        if left == 0 or right == 0 or typ(left) != typ(n) or typ(right) != typ(n) or
+            not guard_fits(test,1,budget) or not guard_fits(left,1,budget) or not guard_fits(right,1,budget) { false }
+        else {
+            let slot = mem(arg+1)
+            let result = ir(5,guard_clone(test,slot),guard_clone(left,slot),guard_clone(right,slot),0,typ(n))
+            v_replace(n,result)
+            poke(ctx-4,mem(ctx-4)+1)
+            true
+        }
+    }
+}
