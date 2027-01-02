@@ -866,3 +866,25 @@ fn main() {
     }
     1
 }
+
+// case tensor-panel-eight-terms-and-pair-tails pass 0\n
+fn main() {
+    // Exercise all remainders before and after a 120-term panel. Odd
+    // row lengths and overlapping final columns make the loads unaligned.
+    var wrong = 0
+    for k in [16,17,18,19,20,21,22,23,120,121,127,128,129,247] {
+        var x: List[Int] = []
+        var y: List[Int] = []
+        for i in 0 until 17*k { x = x.push((31*i+5)%1009-504) }
+        for i in 0 until k*19 { y = y.push((47*i+13)%283-141) }
+        let c = x.reshape(17,k).matmul(y.reshape(k,19))
+        for i in 0 until 17 {
+            for j in 0 until 19 {
+                var ref = 0
+                for t in 0 until k { ref = ref + x.at(i*k+t)*y.at(t*19+j) }
+                if c.at(i,j) != ref { wrong = wrong+1 }
+            }
+        }
+    }
+    wrong
+}
