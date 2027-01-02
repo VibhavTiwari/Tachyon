@@ -273,6 +273,45 @@ fn induction(left: String, right: String, names: List[String]) -> List[String] {
     []
 }
 
+// Congruence without new trusted rules. Prove the corresponding
+// arguments equal, then replay two substitutions in the original term.
+// Recursion strips a constructor each time. A fresh hole avoids capture.
+fn congruence(x: String, y: String, names: List[String], fuel: Int) -> List[String] {
+    let tag = textbyte(x,0)
+    if textbyte(y,0) != tag or fuel <= 1 { return [] }
+    if tag == 126 {
+        let l = text_slice(x,1,textlen(x))
+        let r = text_slice(y,1,textlen(y))
+        let inside = solve(f"={l}{r}",names,fuel-1)
+        if inside.len() == 0 { return [] }
+        return inside.push("succ")
+    }
+    if tag != 43 and tag != 42 { return [] }
+    let fresh = free_names(concat(x,y),names)
+    if textlen(fresh) == 0 { return [] }
+    let hole = text_slice(fresh,0,1)
+    let op = text_slice(x,0,1)
+    let i = end_of(x,1,true)
+    let j = end_of(y,1,true)
+    let a = text_slice(x,1,i)
+    let b = text_slice(x,i,textlen(x))
+    let c = text_slice(y,1,j)
+    let d = text_slice(y,j,textlen(y))
+    var proof = [concat("refl ",show(x))]
+    if a != c {
+        let first = solve(f"={a}{c}",names,fuel-1)
+        let pattern = show(f"={x}{op}{hole}{b}")
+        proof = then_do(first,proof,f"rewrite {hole}, {pattern}")
+        if proof.len() == 0 { return [] }
+    }
+    if b != d {
+        let second = solve(f"={b}{d}",names,fuel-1)
+        let pattern = show(f"={x}{op}{c}{hole}")
+        proof = then_do(second,proof,f"rewrite {hole}, {pattern}")
+    }
+    proof
+}
+
 fn solve(goal: String, names: List[String], fuel: Int) -> List[String] {
     if fuel <= 0 { return [] }
     let ready = close(goal, names)
@@ -294,6 +333,7 @@ fn solve(goal: String, names: List[String], fuel: Int) -> List[String] {
         if direct.len() > 0 { return direct }
         let backwards = induction(b,a,names)
         if backwards.len() > 0 { return backwards.push("symm") }
+        return congruence(a,b,names,fuel)
     } else if tag == 62 {
         let body = solve(b, names.push(a), fuel - 1)
         if body.len() > 0 { return then_do([concat("assume ", show(a))], body, "intro") }
@@ -415,6 +455,31 @@ test "nested induction derives addition exchange and multiplication over a sum" 
     }
     for goal in ["x + y = x * y", "x + y = y + z", "succ(x) + y = x + y",
         "x * (y + z) = x * y + z", "x * (y + z) = x * y + x * y"] {
+        match search(goal) {
+            Ok(_) => { assert false }
+            Err(_) => { assert true }
+        }
+    }
+}
+
+test "congruence under arithmetic operators replays and respects both operands" {
+    for goal in ["x = y -> x + z = y + z",
+        "a = b -> c = d -> (a + c) * succ(a) = (b + d) * succ(b)",
+        "x = y -> y = z -> a * (b + x) = a * (b + z)",
+        "x = y -> succ(x * x) = succ(y * y)",
+        "a + 0 = b -> (a + 0) * c = b * c",
+        "(x + y) * (u + v) = (y + x) * (v + u)"] {
+        match search(goal) {
+            Ok(script) => {
+                let lines = script.split("\n")
+                assert checked(goal,lines)
+                assert not checked(goal,lines.pop())
+                assert not checked(goal,lines.update(0,"hyp A"))
+            }
+            Err(reason) => { print(goal); print(reason); assert false }
+        }
+    }
+    for goal in ["x = y -> x + z = y + t","x = y -> x * a = y + a","a + b = a + c","x = y -> succ(x) = y"] {
         match search(goal) {
             Ok(_) => { assert false }
             Err(_) => { assert true }
