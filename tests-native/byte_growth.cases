@@ -69,3 +69,24 @@ fn main() {
     for i in 0 until 2 { data = data.push(i+9223372036854775807-9223372036854775807) }
     data.len()
 }
+
+// case copy-bytes-unaligned-shared-windows pass 0\n
+fn main() {
+    var b = bytes([53])
+    var wrong = 0
+    for i in 0 until 146 {
+        b = b.push((i*103+17)%256)
+        let v = b.pop_front()
+        let a = v.append(210)
+        let s = v.prepend(33)
+        let u = v.update(i,123)
+        for j in 0 to i {
+            let expected = (j*103+17)%256
+            if a.at(j) != expected or s.at(j+1) != expected { wrong = wrong+1 }
+            if u.at(j) != (if i == j {123} else {expected}) { wrong = wrong+1 }
+            if b.at(j+1) != expected { wrong = wrong+1 }
+        }
+        if a.last() != 210 or s.first() != 33 or b.first() != 53 { wrong = wrong+1 }
+    }
+    wrong
+}

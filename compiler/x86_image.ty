@@ -360,6 +360,8 @@ fn x86_instruction(i,w) {
         x86_byte(32)
     } else if w == 4167072576 or w == 4162878273 or w == 945843008 or w == 941648705 {
         x86_workspace(w)
+    } else if w == 2406 or w == 2407 {
+        x86_byte_copy(w)
     } else if w >= 2400 and w <= 2405 {
         x86_byte_group(w)
     } else if band(w,4290837504) == 2470509568 or band(w,4290837504) == 3544251392 {
