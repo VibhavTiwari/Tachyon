@@ -128,7 +128,10 @@ fn cg_clamped_scale(x,k,base,factor,d) {
     0
 }
 
-fn cg_ramp(n) -> Bool {
+fn cg_ramp(n) -> Bool { ramp_match(n,0) }
+
+// Scalar lowering and packed reductions accept the same checked shape.
+fn ramp_match(n,row) -> Bool {
     let test = mem(n+1)
     let yes = guard_value(mem(n+2))
     let no = guard_value(mem(n+3))
@@ -152,7 +155,15 @@ fn cg_ramp(n) -> Bool {
             }
             if factor < 1 or mem(delta) != 9 or mem(delta+1) != 45 or
                 not same_int(x,mem(delta+2)) or not same_int(k,mem(delta+3)) { false }
-            else { cg_clamped_scale(x,k,mem(yes+1),factor,d); true }
+            else if row == 0 { cg_clamped_scale(x,k,mem(yes+1),factor,d); true }
+            else {
+                poke(row,mem(x+1))
+                poke(row+1,mem(k+1))
+                poke(row+2,mem(yes+1))
+                poke(row+3,factor)
+                poke(row+4,d)
+                true
+            }
         }
     }
 }

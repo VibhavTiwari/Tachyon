@@ -73,6 +73,7 @@ compiler/patterns.ty
 compiler/policy.ty
 compiler/process.ty
 compiler/profile.ty
+compiler/ramp_tables.ty
 compiler/refinements.ty
 compiler/registers.ty
 compiler/residue.ty
@@ -449,6 +450,7 @@ tests-native/projects.ty
 tests-native/publishers.ty
 tests-native/quorum.ty
 tests-native/quorum_transport.ty
+tests-native/ramp_tables.cases
 tests-native/receipts.ty
 tests-native/refinements.cases
 tests-native/requests.ty
