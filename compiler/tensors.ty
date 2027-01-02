@@ -1310,19 +1310,25 @@ fn tensor_panel_probe() {
 fn tensor_panel_four_rows() {
     r_bits(1814)
     r_b_cond(0,".panel.row")
+    r_bits(1825)
+    r_b_cond(0,".panel.four")
+    r_bits(1826) // four broadcast selectors, retained across row groups
     r_label(".panel.four")
     r_mov(10,17)
     r_add_imm(9,31,0)
-    r_bits(1815) // prepare four A rows and clear accumulators
-    r_mov(11,1)
-    r_cmp(11,31)
+    r_bits(1815) // prepare four A rows, clear accumulators and test pair count
+    r_b_cond(0,".panel.four.tail")
+    r_bits(1825)
+    r_b_cond(0,".panel.four.pair")
+    r_bits(1827) // compare pair count with 4
+    r_b_cond(3,".panel.four.pair")
+    r_label(".panel.four.eight")
+    r_bits(1828) // accumulate eight terms and advance both cursors
+    r_b_cond(2,".panel.four.eight")
+    r_bits(1829) // split into AVX2 halves before any remainder
     r_b_cond(0,".panel.four.tail")
     r_label(".panel.four.pair")
     r_bits(1816)
-    r_add_imm(10,10,16)
-    r_add_imm(9,9,64)
-    r_sub_imm(11,11,1)
-    r_cmp(11,31)
     r_b_cond(1,".panel.four.pair")
     r_label(".panel.four.tail")
     r_cmp(2,31)

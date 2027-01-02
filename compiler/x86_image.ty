@@ -217,6 +217,7 @@ fn x86_panel_probe(w) {
     } else if w == 1811 {
         x86_2(49,201)
         x86_3(15,1,208) // xgetbv(0)
+        x86_3(65,137,195) // mov r11d,eax
         x86_3(131,224,6)
         x86_3(131,248,6) // both XMM and YMM state enabled
     } else if w == 1812 {
@@ -225,8 +226,7 @@ fn x86_panel_probe(w) {
         x86_2(15,162) // cpuid(7,0)
         x86_2(247,195); x86_u32(32) // test ebx, AVX2
     } else if w == 1813 {
-        x86_byte(184); x86_4(0,1,8,9)
-        x86_4(102,15,110,248) // movd xmm7,eax
+        x86_panel_features()
     } else {
         x86_4(102,15,126,248) // movd eax,xmm7
         x86_2(133,192)
@@ -238,8 +238,11 @@ fn x86_panel_probe(w) {
 // A rows zero and two. rcx holds their byte stride. YMM8..15 hold
 // four rows of sixteen independent dword sums. All loads are unaligned.
 fn x86_panel_pair(pair: Bool) {
-    x86_get(1,19)
-    x86_4(73,141,20,79) // lea rdx,[r15+rcx*2]
+    if not pair {
+        // The odd-term test uses RCX, so reload the stride here.
+        x86_get(1,19)
+        x86_4(73,141,20,79) // lea rdx,[r15+rcx*2]
+    }
     x86_4(197,254,111,3) // vmovdqu ymm0,[rbx]
     x86_4(197,254,111,75); x86_byte(32)
     if pair {
@@ -277,8 +280,18 @@ fn x86_panel_rows(w) {
         for v in 0 until 8 {
             x86_4(196,65,61-8*v,239); x86_byte(192+9*v) // vpxor
         }
+        x86_get(1,19) // hold the row stride in RCX across both pair loops
+        x86_4(73,141,20,79) // lea rdx,[r15+rcx*2]
+        x86_3(77,137,235) // mov r11,r13
+        x86_3(77,133,219) // test r11,r11
     } else if w == 1816 or w == 1817 {
         x86_panel_pair(w == 1816)
+        if w == 1816 {
+            x86_4(73,131,199,16) // add r15,16
+            x86_4(72,131,194,16) // add rdx,16
+            x86_4(72,131,195,64) // add rbx,64
+            x86_3(73,255,203) // dec r11
+        }
     } else if w == 1821 {
         x86_get(1,19)
         x86_4(77,141,20,138) // lea r10,[r10+rcx*4]
@@ -374,6 +387,8 @@ fn x86_instruction(i,w) {
         x86_matrix(w)
     } else if w >= 1802 and w <= 1807 {
         x86_panel(w)
+    } else if w >= 1825 and w <= 1829 {
+        x86_panel_wide(w)
     } else if w == 1823 {
         x86_spill(139,0,9)
         x86_4(102,15,110,248) // movd xmm7,eax

@@ -1,0 +1,65 @@
+// CPUID(7,0) supplied EBX and ECX. R11D retains the low XCR0 bits.
+// Bit 30 is ignored by PSHUFB (index 9 and 73 both select byte 9).
+// Reuse it as a cached flag, leaving bit 31 for the unknown state.
+fn x86_panel_features() {
+    x86_byte(184); x86_4(0,1,8,73) // candidate AVX-512 + VNNI
+    x86_byte(186); x86_4(0,1,8,9)  // fallback AVX2
+    x86_2(129,227); x86_u32(1073807360) // AVX512F and BW
+    x86_2(129,251); x86_u32(1073807360)
+    x86_3(15,69,194) // cmovne eax,edx
+    x86_2(247,193); x86_u32(2048) // AVX512_VNNI
+    x86_3(15,68,194) // cmove eax,edx
+    x86_3(65,129,227); x86_u32(230) // XMM, YMM, opmask and ZMM state
+    x86_3(65,129,251); x86_u32(230)
+    x86_3(15,69,194)
+    x86_4(102,15,110,248) // movd xmm7,eax
+}
+
+// Consume exactly four pairs. The matrix scan proves every input fits a
+// signed word and the sum of absolute products fits a signed dword. Thus
+// narrowing A is exact and non-saturating VPDPWSSD cannot wrap.
+fn x86_panel_eight() {
+    x86_4(98,209,254,72); x86_2(111,23) // vmovdqu64 zmm2,[r15]
+    x86_4(98,209,254,72); x86_3(111,28,15) // [r15+rcx]
+    x86_4(98,241,254,72); x86_2(111,34) // [rdx]
+    x86_4(98,241,254,72); x86_3(111,44,10) // [rdx+rcx]
+    for v in 2 until 6 {
+        x86_4(98,242,126,72); x86_2(52,192+9*v) // vpmovqw xmmN,zmmN
+    }
+    for pair in 0 until 4 {
+        x86_4(98,241,126,72)
+        x86_3(111,67,pair) // vmovdqu32 zmm0,[rbx+64*pair]
+        for row in 0 until 4 {
+            x86_4(98,242,125-8*pair,64); x86_2(54,242+row) // vpermd zmm6,zmm16+pair,zmm2+row
+            x86_4(98,114,77,72); x86_2(82,192+16*row) // vpdpwssd zmm8+2*row,zmm6,zmm0
+        }
+    }
+    x86_4(73,131,199,64) // add r15,64
+    x86_4(72,131,194,64) // add rdx,64
+    x86_3(72,129,195); x86_u32(256)
+    x86_4(73,131,235,4)
+    x86_4(73,131,251,4) // cmp r11,4
+}
+
+fn x86_panel_wide(w) {
+    if w == 1825 {
+        x86_4(197,249,126,248) // vmovd eax,xmm7
+        x86_byte(169); x86_u32(1073741824)
+    } else if w == 1826 {
+        x86_4(98,161,125,64); x86_2(239,192) // vpxord zmm16,zmm16,zmm16
+        for index in 1 to 3 {
+            x86_byte(184); x86_u32(index)
+            x86_4(98,226,125,72); x86_2(124,192+8*index) // vpbroadcastd zmmN,eax
+        }
+    } else if w == 1827 {
+        x86_4(73,131,251,4) // cmp r11,4
+    } else if w == 1828 {
+        x86_panel_eight()
+    } else {
+        for row in 0 until 4 {
+            x86_4(98,83,253,72); x86_3(59,193+18*row,1) // vextracti64x4
+        }
+        x86_3(77,133,219) // test r11,r11
+    }
+    0
+}
