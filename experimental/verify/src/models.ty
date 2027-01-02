@@ -86,3 +86,36 @@ pub fn replay(g: Graph, report: Report) -> Bool {
     }
     false
 }
+
+// A claim of exhaustive safety needs stronger evidence than a plausible
+// number of visited states. Recompute the reachable set depth first.
+// Mark before pushing so repeated edges cannot overflow the worklist.
+pub fn validate_proof(g: Graph, report: Report) -> Bool {
+    match report.verdict { Proved => 0, _ => { return false } }
+    if not valid(g) or report.witness.len() != 0 or report.reason != "reachable states safe and free of deadlock" {
+        return false
+    }
+    let n = g.edges.len()
+    if report.checked < 1 or report.checked > n { return false }
+    var marked = fill(0,[n]).flatten()
+    var stack = fill(0,[n]).flatten()
+    var size = 1
+    var visited = 0
+    stack = stack.update(0,g.start)
+    marked = marked.update(g.start,1)
+    while size > 0 {
+        size = size-1
+        let current = stack.at(size)
+        let outgoing = g.edges.at(current)
+        if not g.safe.at(current) or (outgoing.len() == 0 and not g.terminal.at(current)) { return false }
+        visited = visited+1
+        for next in outgoing {
+            if marked.at(next) == 0 {
+                marked = marked.update(next,1)
+                stack = stack.update(size,next)
+                size = size+1
+            }
+        }
+    }
+    report.checked == visited
+}
