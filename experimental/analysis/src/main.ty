@@ -1,0 +1,29 @@
+module main
+from polynomial import evaluate
+from polynomial import crosswise
+from angles import sincos
+from angles import compose
+
+type Evaluation { value: Float64, slope: Float64, second: Float64, integral: Float64 }
+type Rotation { sine: Float64, cosine: Float64 }
+
+fn example() -> Result[Int,String] {
+    let product = crosswise([2,1],[3,1])?
+    let f = evaluate([6.0,5.0,1.0],2.0)?
+    let r = sincos(0.375)?
+    let twice = compose(r,r)
+    print(product.at(1))
+    print(f.value)
+    print(f.slope)
+    print(f.second)
+    print(f.integral)
+    print(twice.sine)
+    Ok(0)
+}
+
+fn main() {
+    match example() {
+        Ok(code) => quit(code)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}

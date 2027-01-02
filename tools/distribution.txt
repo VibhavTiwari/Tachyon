@@ -194,6 +194,10 @@ experimental/actors/src/replica.ty
 experimental/actors/src/supervision.ty
 experimental/actors/src/sync.ty
 experimental/actors/src/tracing.ty
+experimental/analysis/Tachyon.toml
+experimental/analysis/src/angles.ty
+experimental/analysis/src/main.ty
+experimental/analysis/src/polynomial.ty
 experimental/buffers.ty
 experimental/catalog/Tachyon.toml
 experimental/catalog/src/catalog.ty
