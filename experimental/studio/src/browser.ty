@@ -2,12 +2,12 @@ module browser
 
 // Only text nodes receive application strings. Attributes, paths and
 // presentation values come from the renderer or from typed numbers.
-fn encoded(text: String) -> String {
+pub fn encoded(text: String) -> String {
     text.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;")
         .split("\"").join("&quot;").split("'").join("&#39;")
 }
 
-fn styles() -> String {
+pub fn styles() -> String {
     [
         "*{box-sizing:border-box}body{margin:0;background:#f4f3ee;color:#202f2d;font:1rem/1.45 system-ui,sans-serif}",
         "main{width:min(100% - 2rem,59rem);margin:3rem auto;overflow-wrap:anywhere}form{margin:0}",
@@ -35,7 +35,7 @@ fn styles() -> String {
     ].join("")
 }
 
-fn skyline() -> String {
+pub fn skyline() -> String {
     [
         "<svg aria-hidden=\"true\" viewBox=\"0 0 400 220\" fill=\"none\">",
         "<circle cx=\"229\" cy=\"115\" r=\"68\" fill=\"#f9cf77\"/>",
@@ -88,5 +88,5 @@ pub fn page(view: View) -> String {
         for item in view.visible { parts = parts.push(row(item)) }
         parts = parts.push("</ol>")
     }
-    parts.push(f"</form><footer>{view.total} min planned. Select an item to mark it done or undo it.</footer></main></body></html>").join("\n")
+    parts.push(f"</form><footer><a href=\"?form=1\">Plan a session</a> · {view.total} min planned. Select an item to mark it done or undo it.</footer></main></body></html>").join("\n")
 }

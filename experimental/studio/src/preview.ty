@@ -2,6 +2,7 @@ module preview
 from board import request
 from board import screen
 from browser import page
+from estimate import planner
 
 // A private, read-only preview. One request per connection with explicit
 // limits for idle time, bytes, total request duration and connections.
@@ -70,7 +71,7 @@ fn parse(size: Int, port: Int) -> Result[String,String] {
         }
         if stop+1 >= size or octet(stop+1) != 10 { return Err("Invalid line ending.") }
         if start == 0 {
-            if stop > 64 { return Err("Target too long.") }
+            if stop > 2063 { return Err("Target too long.") }
             let parts = ascii(0,stop).split(" ")
             if parts.len() != 3 or parts.first() != "GET" or parts.last() != "HTTP/1.1" { return Err("Expected a GET request.") }
             let target = parts.at(1)
@@ -98,6 +99,7 @@ fn parse(size: Int, port: Int) -> Result[String,String] {
 
 fn render(model: Board, port: Int, end: Int) -> Result[String,String] {
     let q = parse(read_head(end)?,port)?
+    if q.split("=").first() == "form" { return planner(q) }
     let state = request(model,q)?
     Ok(page(screen(model,state)?))
 }

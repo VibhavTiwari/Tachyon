@@ -1,0 +1,90 @@
+module estimate
+from browser import styles
+from browser import skyline
+from fields import read_form
+from fields import form_controls
+from fields import character_refs
+
+fn estimate() -> Form {
+    Form(version:1,fields:[
+        Control(key:"name",label:"Session name",rule:ShortText(60)),
+        Control(key:"shots",label:"Shots",rule:Integer(Limits(low:1,high:200))),
+        Control(key:"minutes",label:"Minutes per shot",rule:Integer(Limits(low:1,high:120))),
+        Control(key:"setup",label:"Setup time in minutes",rule:Integer(Limits(low:0,high:600)))
+    ])
+}
+
+fn count(field: Field) -> Result[Int,String] {
+    match field.value { Whole(n) => Ok(n), _ => Err("Expected a validated number.") }
+}
+
+fn summary(data: Submission) -> Result[String,String] {
+    if not data.sent { return Ok("<p>Include setup time once for the whole session.</p>") }
+    if data.errors > 0 { return Ok("<p role=\"alert\">Check the highlighted fields.</p>") }
+    let title = match data.fields.first().value {
+        Letters(scalars) => character_refs(scalars)
+        _ => { return Err("Expected a validated title.") }
+    }
+    let total = count(data.fields.at(1))? * count(data.fields.at(2))? + count(data.fields.at(3))?
+    Ok(f"<p role=\"status\"><bdi>{title}</bdi> · <strong>{total/60} h {total%60} min</strong></p>")
+}
+
+fn sheet() -> String {
+    [
+        ".estimate{max-width:50rem}.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1.25rem}",
+        ".fields>div:first-child{grid-column:1/-1}.estimate form{background:white;margin-top:1.25rem;border-radius:1.5rem;padding:clamp(1rem,4vw,2rem)}",
+        "label,input{display:block;width:100%;min-width:0;font:inherit}label{font-weight:600}",
+        ".fields p{color:#395b54;font-size:.9rem}.fields strong{color:#9c2505}",
+        "input{margin:.55rem 0 .4rem;padding:.78rem;border-radius:.55rem;border:1px solid #53736c;color:#163c38}",
+        "input[aria-invalid=true]{border:2px solid #9c2505}input:focus-visible,a:focus-visible{outline:3px solid #9e4212;outline-offset:3px}",
+        ".estimate button{background:#163c38;color:white;padding:.8rem 1.45rem;margin:1.5rem 1rem 0 0}",
+        ".estimate a,footer a{color:#16453f}header p{font-size:1.1rem}",
+        "@media(max-width:46rem){.fields{grid-template-columns:1fr;gap:1rem}}"
+    ].join("")
+}
+
+pub fn planner(query: String) -> Result[String,String] {
+    let schema = estimate()
+    let data = read_form(schema,query)?
+    let result = summary(data)?
+    let controls = form_controls(data)
+    let title = if data.errors > 0 { "Fix the form" } else { "Session estimate" }
+    Ok([
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">",
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'\">",
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\">",
+        f"<title>{title}</title><style>{styles()}{sheet()}</style></head><body><main class=\"estimate\">",
+        f"<header>{skyline()}<div><small>Field notes / Estimator</small><h1>Plan a session</h1>{result}</div></header>",
+        "<form method=\"get\" accept-charset=\"UTF-8\" novalidate aria-label=\"Session details\">",
+        f"<input type=\"hidden\" name=\"form\" value=\"{schema.version}\"><div class=\"fields\">{controls}</div>",
+        "<button type=\"submit\">Calculate</button><a href=\"?form=1\">Clear</a></form>",
+        "<footer><a href=\"?\">Shot list</a> · The estimate is saved in the URL. Use a public title.</footer></main></body></html>"
+    ].join("\n"))
+}
+
+test "typed estimates reject stale forms and ambiguous fields" {
+    for q in ["form=2","form=1&name=x","form=1&name=n&shots=2&shots=2&setup=3",
+        "form=1&name=x&shots=2&minutes=2&setup=3&setup=4"] {
+        assert match planner(q) { Ok(_) => false, Err(_) => true }
+    }
+    let prefix = "form=1&name="
+    let end = "&shots=2&minutes=30&setup=3"
+    for bad in ["%","%0g","%00","%0d","%c0%80","%ff","%c2","%ed%a0%80","%e0%80%80","%f4%90%80%80","%e2%80%ae"] {
+        assert match planner([prefix,bad,end].join("")) { Ok(_) => false, Err(_) => true }
+    }
+    let q = [prefix,"%22%3E%3Cscript%3E%C3%A9+%F0%90%80%80",end].join("")
+    let result = match planner(q) { Ok(body) => body, Err(_) => "" }
+    assert result.split("1 h 3 min").len() == 2
+    assert result.split("&#233;&#32;&#65536;").len() == 3
+    assert result.split("<script>").len() == 1
+}
+
+test "all field errors are retained and only the first error takes focus" {
+    for number in ["1.5","-1","01","1e2","NaN","999999999999999999999999999","0",""] {
+        let q = f"form=1&name=+&shots={number}&minutes=1&setup=0"
+        let body = match planner(q) { Ok(html) => html, Err(_) => "" }
+        assert body.split("aria-invalid=\"true\"").len() == 3
+        assert body.split(" autofocus").len() == 2
+        assert body.split("role=\"status\"").len() == 1
+    }
+}

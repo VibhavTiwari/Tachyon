@@ -1,0 +1,200 @@
+module fields
+from browser import encoded
+
+fn hex(c: Int) -> Result[Int,String] {
+    if c >= 48 and c <= 57 { return Ok(c-48) }
+    if c >= 65 and c <= 70 { return Ok(c-55) }
+    if c >= 97 and c <= 102 { return Ok(c-87) }
+    Err("Incomplete or invalid percent escape.")
+}
+
+fn unpack(raw: String) -> Result[List[Int],String] {
+    var bytes: List[Int] = []
+    var i = 0
+    while i < textlen(raw) {
+        let c = textbyte(raw,i)
+        if c == 37 {
+            let high = hex(textbyte(raw,i+1))?
+            bytes = bytes.push(16*high+hex(textbyte(raw,i+2))?)
+            i = i+3
+        } else {
+            bytes = bytes.push(if c == 43 { 32 } else { c })
+            i = i+1
+        }
+    }
+    Ok(bytes)
+}
+
+// Decode UTF-8 exactly once. Do not reinterpret a decoded percent or plus
+// as another encoding. A scalar counts as one unit, even in a combining pair.
+fn scalars(raw: String) -> Result[List[Int],String] {
+    let bytes = unpack(raw)?
+    var i = 0
+    var text: List[Int] = []
+    while i < bytes.len() {
+        let c = bytes.at(i)
+        i = i+1
+        var cp = c
+        if c >= 128 {
+            if c < 194 or c > 244 { return Err("Invalid UTF-8.") }
+            let extra = if c <= 223 { 1 } else if c <= 239 { 2 } else { 3 }
+            cp = band(c,shr(63,extra))
+            for j in 0 until extra {
+                if i == bytes.len() { return Err("Truncated UTF-8.") }
+                let tail = bytes.at(i)
+                if tail < 128 or tail > 191 { return Err("Invalid UTF-8 continuation.") }
+                cp = 64*cp+tail-128
+                i = i+1
+            }
+            if (extra == 2 and cp < 2048) or (extra == 3 and cp < 65536) or
+               (cp >= 55296 and cp <= 57343) or cp > 1114111 { return Err("Invalid UTF-8 scalar.") }
+        }
+        if cp < 32 or (cp >= 127 and cp <= 159) or (cp >= 8232 and cp <= 8238) or
+            (cp >= 8294 and cp <= 8297) { return Err("Unexpected control character.") }
+        if text.len() >= 256 { return Err("Field too large.") }
+        text = text.push(cp)
+    }
+    Ok(text)
+}
+
+fn classify(rule: Rule, text: List[Int]) -> Value {
+    if text.len() == 0 { return Problem(Missing) }
+    match rule {
+        ShortText(limit) => {
+            if text.len() > limit { return Problem(TooLong) }
+            var visible = false
+            for c in text {
+                if c != 32 and c != 160 and not (c >= 8192 and c <= 8207) and c != 65279 { visible = true }
+            }
+            if visible { Letters(text) } else { Problem(Missing) }
+        }
+        Integer(range) => {
+            if text.len() > 1 and text.first() == 48 { return Problem(BadNumber) }
+            var n = 0
+            for c in text {
+                if c < 48 or c > 57 { return Problem(BadNumber) }
+                n = n*10 + c-48
+                if n > range.high { return Problem(Outside) }
+            }
+            if n < range.low { Problem(Outside) } else { Whole(n) }
+        }
+    }
+}
+
+fn check(schema: Form) -> Result[Int,String] {
+    if schema.version < 1 or schema.fields.len() < 1 or schema.fields.len() > 8 {
+        return Err("A form needs a positive version and 1 to 8 fields.")
+    }
+    var keys = ["form"]
+    for control in schema.fields {
+        let key = control.key
+        if textlen(key) < 1 or textlen(key) > 24 or keys.contains(key) { return Err("Invalid or duplicate key.") }
+        for i in 0 until textlen(key) {
+            let c = textbyte(key,i)
+            if c != 95 and (c < 97 or c > 122) { return Err("Use lowercase letters or underscores.") }
+        }
+        keys = keys.push(key)
+        if control.label.trim() == "" or textlen(control.label) > 128 { return Err("Give each field a short label.") }
+        let valid = match control.rule {
+            ShortText(n) => n >= 1 and n <= 128
+            Integer(span) => span.low >= 0 and span.high <= 1000000 and span.low <= span.high
+        }
+        if not valid { return Err("Invalid field bounds.") }
+    }
+    Ok(0)
+}
+
+pub fn read_form(schema: Form, query: String) -> Result[Submission,String] {
+    check(schema)?
+    if textlen(query) > 2048 { return Err("Form too large.") }
+    let parts = query.split("&")
+    if parts.first() != f"form={schema.version}" { return Err("This form has changed. Start again.") }
+    let sent = parts.len() > 1
+    if sent and parts.len() != schema.fields.len()+1 { return Err("Unexpected field count.") }
+    var fields: List[Field] = []
+    var errors = 0
+    for i in 0 until schema.fields.len() {
+        let control = schema.fields.at(i)
+        var text: List[Int] = []
+        if sent {
+            let pair = parts.at(i+1).split("=")
+            if pair.len() != 2 or pair.first() != control.key { return Err("Unexpected form key.") }
+            text = scalars(pair.last())?
+        }
+        let value = classify(control.rule,text)
+        if sent and match value { Problem(_) => true, _ => false } { errors = errors+1 }
+        fields = fields.push(Field(control:control,raw:text,value:value))
+    }
+    Ok(Submission(fields:fields,errors:errors,sent:sent))
+}
+
+// Numeric references are safe in text and quoted attributes, even when
+// the submitted characters spell markup or a pre-existing HTML entity.
+pub fn character_refs(text: List[Int]) -> String {
+    var pieces: List[String] = []
+    for c in text { pieces = pieces.push(f"&#{c};") }
+    pieces.join("")
+}
+
+fn hint(rule: Rule) -> String {
+    match rule {
+        ShortText(n) => f"Up to {n} characters."
+        Integer(span) => f"Whole number from {span.low} to {span.high}."
+    }
+}
+
+fn message(issue: Issue) -> String {
+    match issue {
+        Missing => "Fill in this field."
+        TooLong => "Shorten this text."
+        BadNumber => "Use digits with no extra leading zero."
+        Outside => "Choose a value in the allowed range."
+    }
+}
+
+pub fn form_controls(data: Submission) -> String {
+    var parts: List[String] = []
+    var focus = true
+    for i in 0 until data.fields.len() {
+        let f = data.fields.at(i)
+        let key = encoded(f.control.key)
+        let input = match f.control.rule { Integer(_) => " inputmode=\"numeric\"", _ => "" }
+        let issue = match f.value { Problem(problem) => message(problem), _ => "" }
+        let text = if data.sent { issue } else { "" }
+        let active = if focus and text != "" { " autofocus" } else { "" }
+        if text != "" { focus = false }
+        let invalid = if text == "" { "false" } else { "true" }
+        let id = f"f{i}"
+        let label = encoded(f.control.label)
+        let value = character_refs(f.raw)
+        let help = hint(f.control.rule)
+        parts = parts.push(f"<div><label for=\"{id}\">{label}</label>")
+        parts = parts.push(f"<input type=\"text\" id=\"{id}\" name=\"{key}\" value=\"{value}\" aria-invalid=\"{invalid}\" aria-describedby=\"h{i}\" required{input}{active}>")
+        parts = parts.push(f"<p id=\"h{i}\"><strong>{text}</strong> {help}</p></div>")
+    }
+    parts.join("\n")
+}
+
+test "reusable controls validate labels, keys, field order and distinct Unicode scalars" {
+    let text = Control(key:"topic",label:"A < B",rule:ShortText(2))
+    let n = Control(key:"count",label:"Count",rule:Integer(Limits(low:0,high:1000000)))
+    let schema = Form(version:7,fields:[text,n])
+    let query = "form=7&topic=%C3%89%2B&count=1000000"
+    assert match read_form(schema,query) {
+        Ok(data) => {
+            let label = match data.fields.first().value {
+                Letters(chars) => chars.len() == 2 and chars.first() == 201 and chars.last() == 43
+                _ => false
+            }
+            let valid = match data.fields.last().value { Whole(value) => value == 1000000, _ => false }
+            label and valid and data.errors == 0 and form_controls(data).split("A &lt; B").len() == 2
+        }
+        Err(_) => false
+    }
+    let longer = "form=7&topic=abc&count=1000001"
+    assert match read_form(schema,longer) { Ok(data) => data.errors == 2, Err(_) => false }
+    for bad in [Control(..text,key:"count"),Control(..text,key:"form"),Control(..text,key:"x y"),
+        Control(..text,rule:ShortText(0)),Control(..text,rule:Integer(Limits(low:5,high:3)))] {
+        assert match read_form(Form(version:7,fields:[bad,n]),"form=7") { Err(_) => true, Ok(_) => false }
+    }
+}

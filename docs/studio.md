@@ -63,3 +63,26 @@ The [raster renderer](../experimental/studio/src/raster.ty) draws the board dire
 The second command clicks the first row and then the Open filter. It produces an 800 × 566 image with four items and 50 minutes remaining. The first coordinate measures pixels from the left, the second from the top. Supply at most 64 pairs. A miss or an incomplete pair returns status 1 before sending any image.
 
 To embed the renderer, send pointer coordinates to `hit(view, x, y)`. A hit returns `Some(event)`. Apply it to the model and rebuild the view. A miss returns `None`. Call `paint(view)` to get the byte count of a complete uncompressed BMP in the workspace. The 54-byte header is followed by top-down BGRX rows of 3,200 bytes each. Painting overwrites this region, including the unused byte of every pixel. Reserve 610,407 words for the largest frame, or start with an empty workspace and let `paint` reserve it once. Use separate storage for network I/O. This backend supplies pixels and hit testing. It does not create operating-system windows or connect to a device event loop.
+
+## Create a typed form
+
+Choose **Plan a session** below the board in the local preview. Enter a public title, two shots, 30 minutes per shot and three minutes of setup. The [estimator](../experimental/studio/src/estimate.ty) displays **1 h 3 min**. Enter `02` as the number of shots. The browser focuses that field, explains how to fix it and keeps the other values.
+
+The [fields module](../experimental/studio/src/fields.ty) checks and renders a form from the same schema. Here is a different two-field form.
+
+```tachyon
+let schema = Form(version:7,fields:[
+    Control(key:"topic",label:"Workshop",rule:ShortText(40)),
+    Control(key:"count",label:"Seats",rule:Integer(Limits(low:1,high:20)))
+])
+let data = read_form(schema,"form=7&topic=Design&count=12")?
+let controls = form_controls(data)
+```
+
+Use the entry module's field declarations and call this inside a function returning a `Result`. Place the controls inside a GET form, with a hidden `form` field carrying `schema.version` before the controls, then add a submit button. Use `novalidate` if you want Tachyon to report all issues in one response. `form=7` alone requests the initial blank controls. Change the version when you change the schema.
+
+- `data.sent` distinguishes an initial view from a submission. Use the data only when it has been submitted and `data.errors == 0`. Match each value as `Whole(n)`, `Letters(scalars)` or `Problem(issue)`.
+- `Letters` stores Unicode scalar values. Use `character_refs` to display them safely in HTML text or quoted text attributes. Combining marks count separately. Decoding rejects malformed UTF-8, control bytes and directional overrides. It decodes percent escapes only once.
+- `Problem` distinguishes `Missing`, `TooLong`, `BadNumber` and `Outside`. A number must use ASCII digits and no extra leading zero. No implicit conversion of decimals, exponents, blanks or special floating-point values occurs.
+- A form accepts 1 to 8 fields, up to 2,048 encoded query bytes total, labels up to 128 bytes, text limits of 1 to 128 scalars and whole numbers from 0 to 1,000,000. A single raw field can decode to at most 256 scalars before validation. The query limit applies even when each field meets its individual limit.
+- Duplicate, missing, reordered or extra keys and a mismatched schema version are request errors. These examples calculate results without writing anything. Reloading the same valid URL repeats a calculation. They do not provide authenticated mutations or persistent conflict resolution.
