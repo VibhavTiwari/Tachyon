@@ -625,6 +625,28 @@ fn main() {
 5000000000
 ```
 
+### Add a sequence safely
+
+Use the ordinary loop. Here `to` includes 5. The result is 2 + 4 + 6 + 8 + 10.
+
+```tachyon
+fn twice_sum(n: Int) {
+    var total = 0
+    for i in 1 to n { total = total + 2 * i }
+    total
+}
+
+fn main() { twice_sum(5) }
+```
+
+**Output**
+
+```text
+30
+```
+
+In production, [Vulcan](vulcan.md) can replace some loops with a short calculation, even when it learns the count at runtime. It checks the input range first. It keeps the checked loop when a shortcut could change the answer or skip an error. A short expression like `a * b + c * d` can keep both products in processor registers.
+
 ### Unsigned whole numbers
 
 Unsigned numbers start at zero. Each line shows the largest value allowed for that type. Going outside the range causes an error.
@@ -2651,6 +2673,24 @@ fn main() {
 39
 ```
 
+In production, `matmul` can calculate several columns at once on Arm64 and x86-64. It handles leftover columns separately. For integer matrices, it first checks that the inputs fit the fast path. Larger values still work with the ordinary overflow checks. See [CPU matrix products](numerics.md#native-floating-point-matrix-products).
+
+### Request a Metal matrix product
+
+This experimental example needs an Apple Silicon Mac. Each row has three values. Multiplying one row by the column gives 2 × 3 + 2 × 3 + 2 × 3, or 18.
+
+```text
+permissions { accelerator }
+
+fn main() {
+    let a = fill(Float32(2), [2, 3])
+    let b = fill(Float32(3), [3, 1])
+    print(a.metal_matmul(b).at(0, 0))
+}
+```
+
+Use two contiguous, two-dimensional `Float32` tensors. Each dimension must be between 1 and 4,096. A missing device, failed command or non-finite output stops the operation. GPU rounding may differ from the CPU. Use `matmul` for the CPU and see [device checks](accelerators.md#metal-matrix-products) before relying on this path.
+
 ### Score two inputs
 
 This small model gives 2 a weight of 0.5 and 3 a weight of 0.25. Multiply and add to get 1 + 0.75. You can choose different inputs or weights and run it again.
@@ -3276,7 +3316,7 @@ fn main() {
 3
 ```
 
-The first edit preserves the original list. Later edits can reuse the new list's storage because nobody else needs its old contents. The compiler also checks whether a borrowed view can still be used. See [ownership](ownership.md) for the rules on loops and early exits.
+The first edit preserves the original list. If a chain of edits uses each temporary for the last time, the next edit can take over its buffer. Small, immutable pairs and records whose fields stay local can also avoid a heap allocation in production. Later edits can reuse the new list's storage because nobody else needs its old contents. The compiler also checks whether a borrowed view can still be used. See [ownership](ownership.md) for the rules on loops and early exits.
 
 ### Run independent batches on several cores
 
@@ -3326,7 +3366,7 @@ permissions {
 }
 ```
 
-`args` permits program arguments, `clock` the elapsed-time clock, and `workers` worker and shared-memory calls. A restricted program cannot start an external executable. File permissions check literal spellings only. Use a trusted working directory. A symbolic link can point somewhere else.
+`args` permits program arguments, `clock` the elapsed-time clock, and `workers` worker and shared-memory calls. `metal_matmul` always requires an explicit `accelerator` grant. A restricted program cannot start an external executable. File permissions check literal spellings only. Use a trusted working directory. A symbolic link can point somewhere else.
 
 Use `./bin/tachyon --permissions examples/report` to inspect an older project. A source file with no block keeps its old behaviour unless you pass a restrictive flag. See [security](security.md) for enforcement, limits and examples.
 
@@ -3574,6 +3614,6 @@ The third command also runs the trusted local [proof checker](proofs.md) on sele
 - Try the [local TLS client and device monitor](files.md). The client checks the peer's name and certificate. The monitor can withhold samples that miss a deadline.
 - [Upgrade a counter](live.md) while it serves requests. Request IDs let a client retry an update safely within the documented history.
 - [Train a tiny transformer](training.md), resume from a checkpoint and try a versioned prediction endpoint.
-- [Multiply matrices](accelerators.md) using `./bin/tachyon accelerators run cpu matmul --workers 2` with a JSON request on standard input. Choose 1 to 8 local workers, up to the number of output rows. A device request fails unless you explicitly allow CPU fallback.
+- [Multiply matrices](accelerators.md) using `./bin/tachyon accelerators run cpu matmul --workers 2` with a JSON request on standard input. Choose 1 to 8 local workers, up to the number of output rows. Use `run metal matmul` for an opt-in Apple Silicon device request.
 
 These tools have separate commands and dependencies. None changes the syntax of an ordinary function.

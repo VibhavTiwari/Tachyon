@@ -128,7 +128,7 @@ Run [actor batches](docs/actors.md) across four processes, check [Vulcan's integ
 ./bin/tachyon run experimental/data -- group experimental/data/countries.csv <experimental/data/transactions.csv
 ```
 
-The [experimental guide](docs/syntax.md#experimental-contracts-and-services) also covers checked slice contracts, live upgrades, columnar data, transformer training and accelerator experiments. Accelerator tests currently exercise the CPU implementation.
+The [experimental guide](docs/syntax.md#experimental-contracts-and-services) also covers checked slice contracts, live upgrades, columnar data, transformer training and accelerator experiments. The default accelerator tests run on the CPU. Apple Silicon users can opt in to [experimental Metal matrix checks](docs/accelerators.md#metal-matrix-products).
 
 ## Development
 
