@@ -1,0 +1,21 @@
+fn main() {
+    let n = input[Int]()
+    let seed = input[Int]()
+    if n < 1 or n > 512 or seed < 1 or seed > 10000 { return -1 }
+    var x: List[Int] = []
+    var y: List[Int] = []
+    for i in 0 until n*n {
+        x = x.push((i*13+seed)%17-8)
+        y = y.push((i*7+seed)%19-9)
+    }
+    let a = tensor(x).reshape(n,n)
+    let b = tensor(y).reshape(n,n)
+    let c = a.matmul(b)
+    var result = 0
+    for i in 0 until n {
+        for j in 0 until n {
+            result = result + c.at(i,j) * (i*n+j+1)
+        }
+    }
+    result
+}

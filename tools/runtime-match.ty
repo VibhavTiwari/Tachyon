@@ -11,11 +11,35 @@ fn measure(exe: String, input: String, log: String, expected: String) -> Result[
     Ok(elapsed)
 }
 
+// Independently sum (i*n+j+1)*A[i,k]*B[k,j] for each k. Splitting the
+// weight into a row term and a column term costs O(n*n), so the reference
+// neither computes nor reads the output matrix of the timed implementation.
+fn expected_product(n: Int, seed: Int) -> Int {
+    var total = 0
+    for k in 0 until n {
+        var a = 0
+        var aw = 0
+        var b = 0
+        var bw = 0
+        for r in 0 until n {
+            let left = ((r*n+k)*13+seed)%17-8
+            let right = ((k*n+r)*7+seed)%19-9
+            a = a + left
+            aw = aw + left*(r*n+1)
+            b = b + right
+            bw = bw + right*r
+        }
+        total = total + aw*b + a*bw
+    }
+    total
+}
+
 fn compare(dir: String, name: String, n: Int, sample: String, labels: List[String], roots: List[String]) -> Result[Int,String] {
-    let src = f"benchmarks/integer/{name}.ty"
-    let ref = f"{dir}/{name}"
+    let matrix = name == "product"
+    let src = if matrix { "benchmarks/matrix/product.ty" } else { f"benchmarks/integer/{name}.ty" }
+    let ref = if matrix { f"{dir}/product{n}" } else { f"{dir}/{name}" }
     let quick = labels.len() == 1
-    let rounds = if quick { 1 } else { 33 }
+    let rounds = if quick { 1 } else if matrix { 13 } else { 33 }
     if run_process(["./bin/tachyon",src,"--production","-o",ref]) != 0 { return Err(f"Could not build {name}.") }
     let probe = f"{ref}.probe"
     write_scratch(probe,"17\n65\n")?
@@ -26,16 +50,20 @@ fn compare(dir: String, name: String, n: Int, sample: String, labels: List[Strin
     }
     for round in 0 until rounds {
         let input = f"{ref}.in{round}"
-        let count = if quick { 17 } else { n-17*round }
+        let count = if quick { 17 } else if matrix { n } else { n-17*round }
         let seed = 65+round
         write_scratch(input,f"{count}\n{seed}\n")?
         let expected = f"{ref}.expected{round}"
         if run_files([ref],input,expected,"") != 0 { return Err("Could not compute the reference answer.") }
         let answer = read_line(open_file(expected)?)?
+        if matrix {
+            let value = expected_product(count,seed)
+            if answer != f"{value}" { return Err(f"Matrix checksum mismatch at size {count} and seed {seed}.") }
+        }
         if quick and answer != sample { return Err(f"Unexpected reference result for {name}.") }
         for i in 0 until labels.len() {
             let j = (i+round)%labels.len()
-            let exe = f"{roots.at(j)}/{name}"
+            let exe = if j == 0 { ref } else { f"{roots.at(j)}/{name}" }
             let time = measure(exe,input,f"{ref}.out{round}-{j}",answer)?
             if round >= 2 {
                 let tag = labels.at(j)
@@ -47,11 +75,12 @@ fn compare(dir: String, name: String, n: Int, sample: String, labels: List[Strin
 }
 
 fn run() -> Result[Int,String] {
-    let dir = arg(0)?
+    let matrix = arg(0)? == "--matrix"
+    let dir = arg(if matrix { 1 } else { 0 })?
     if textlen(dir) == 0 or textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Choose a new absolute output directory.") }
     var labels = ["Tachyon"]
     var roots = [dir]
-    var i = 1
+    var i = if matrix { 2 } else { 1 }
     while true {
         match arg(i) {
             Ok(tag) => {
@@ -70,6 +99,15 @@ fn run() -> Result[Int,String] {
         }
     }
     if labels.len() > 1 { print("workload,iterations,seed,compiler,child_cpu_us,result") }
+    if matrix {
+        if labels.len() == 1 {
+            compare(dir,"product",17,"678606",labels,roots)?
+            print("Checked matrix control passed.")
+        } else {
+            for size in [128,193,256] { compare(dir,"product",size,"678606",labels,roots)? }
+        }
+        return Ok(0)
+    }
     compare(dir,"modular",10000000,"1678550821",labels,roots)?
     compare(dir,"quadratic",10000000,"85019550",labels,roots)?
     compare(dir,"coupled",10000000,"1187",labels,roots)?
