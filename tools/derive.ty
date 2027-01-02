@@ -16,11 +16,18 @@ fn tokens(file: File) -> Result[List[String],String] {
         bytes = bytes+textlen(line)+1
         if bytes > 8192 { return Err("Limit the declaration to 8 KiB.") }
         var i = 0
+        var first = true
         while i < textlen(line) {
             let start = i
             let c = textbyte(line,i)
             i = i+1
             if c == 32 or c == 9 or c == 13 { continue }
+            // Match record declarations that use a newline instead of
+            // a comma. A same-line missing comma remains an error.
+            if first and letter(c) and out.len() >= 6 and (out.len()-6)%4 == 0 {
+                out = out.push(",")
+            }
+            first = false
             if letter(c) {
                 while i < textlen(line) {
                     let d = textbyte(line,i)
@@ -186,18 +193,47 @@ fn verify(dir: String, source: String) -> Result[Int,String] {
     Ok(0)
 }
 
+// Compare bytes, including all line endings, without executing the output.
+fn verify_saved(path: String, text: String) -> Result[Int,String] {
+    let saved = open_file(path)?
+    let changed = "The output differs. Generate a new file and compare the changes."
+    var at = 0
+    while true {
+        let n = read_block(saved,0,workspace_size())
+        if n < 0 { return Err("Cannot read the output.") }
+        if n == 0 { break }
+        if n > textlen(text)-at { return Err(changed) }
+        for i in 0 until n {
+            if octet(i) != textbyte(text,at+i) { return Err(changed) }
+        }
+        at = at+n
+    }
+    if at != textlen(text) { return Err(changed) }
+    Ok(0)
+}
+
 fn run() -> Result[Int,String] {
     let path = arg(0)?
     let dest = arg(1)?
-    match arg(2) {
-        Ok(_) => { return Err("Give a declaration and an output file.") }
-        Err(problem) => { if problem != "argument" { return Err(problem) } }
+    let check = match arg(2) {
+        Ok(flag) => {
+            if flag != "--check" { return Err("The only extra option is --check.") }
+            match arg(3) {
+                Ok(_) => { return Err("Give one input, one output and optionally --check.") }
+                Err(problem) => { if problem != "argument" { return Err(problem) } }
+            }
+            true
+        }
+        Err(problem) => { if problem != "argument" { return Err(problem) }; false }
     }
     let n = textlen(dest)
-    if n < 4 or textbyte(dest,n-3) != 46 or textbyte(dest,n-2) != 116 or textbyte(dest,n-1) != 121 or path_kind(dest) != 0 {
-        return Err("Choose a new .ty output file.")
+    if n < 4 or textbyte(dest,n-3) != 46 or textbyte(dest,n-2) != 116 or textbyte(dest,n-1) != 121 {
+        return Err("Choose a .ty output file.")
     }
-    if path_kind(path) != 1 { return Err("Choose a regular declaration file.") }
+    if check {
+        if path_kind(dest) != 1 { return Err("Point --check at an existing regular file.") }
+    } else if path_kind(dest) != 0 { return Err("Choose a new output file.") }
+    if path_kind(path) != 1 or lane_size(path) > 8192 { return Err("Choose a regular declaration file of at most 8 KiB.") }
     let file = open_file(path)?
     let model = schema(tokens(file)?)?
     let source = generate(model)
@@ -207,10 +243,11 @@ fn run() -> Result[Int,String] {
     let checked = verify(dir,source)
     if run_process(["/bin/rm","-rf",dir]) != 0 { return Err("Could not clean the build directory.") }
     let status = checked?
-    write_file(dest,source,file)
+    if check { verify_saved(dest,source) } else { create_file(dest,source) }
 }
 
 fn main() {
+    workspace(1024)
     match run() {
         Ok(_) => quit(0)
         Err(problem) => { print(problem); quit(1) }
