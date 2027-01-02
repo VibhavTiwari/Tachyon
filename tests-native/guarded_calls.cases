@@ -1,0 +1,44 @@
+// case inline-input-order pass 17\n98\n1\n
+fn read_or(index,default,stamp) {
+    if octet(index) == 0 { return default }
+    setbyte(index,stamp)
+    octet(index)
+}
+fn take(x) { poke(0,mem(0)+1); x }
+fn main() {
+    workspace(2)
+    print(read_or(8,take(17),4))
+    setbyte(8,99)
+    print(read_or(8,0,98))
+    mem(0)
+}
+
+// case inline-early-result-local pass 72\n
+fn simple(a,b,c) {
+    if a < b { return a }
+    a+c
+}
+fn main() {
+    var i = 0
+    var t = 0
+    while i < 8 { t = t+simple(i,4,11); i=i+1 }
+    t
+}
+
+// case inline-guard-eager overflow
+fn test_guard(a,b) {
+    if a == 0 { return 55 }
+    a+b
+}
+fn main() { test_guard(0,9223372036854775807+1) }
+
+// case inline-guard-branch pass 55\n
+fn checked(a,b) {
+    if a == 0 { return 55 }
+    b/a
+}
+fn main() { checked(0,8) }
+
+// case inline-scalar-nested pass 53\n
+fn plus_or(x,y) { if x > y { return x }; x+y }
+fn main() { plus_or(plus_or(13,40),plus_or(42,3)) }
