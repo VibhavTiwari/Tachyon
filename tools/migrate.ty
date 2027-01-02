@@ -1,0 +1,107 @@
+// Upgrade the early loop spelling. Match a simple loop header before
+// any string or comment on its line and preserve the rest of that line.
+fn skip(s: String, pos: Int) -> Int {
+    var i = pos
+    while i < textlen(s) and (textbyte(s,i) == 32 or textbyte(s,i) == 9) { i = i+1 }
+    i
+}
+
+fn part(c: Int) -> Bool {
+    c == 95 or (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+}
+
+fn word_end(s: String, pos: Int) -> Int {
+    var i = pos
+    while i < textlen(s) and part(textbyte(s,i)) { i = i+1 }
+    i
+}
+
+fn header(s: String, pos: Int) -> String {
+    let n = textlen(s)
+    let name = skip(s,pos)
+    let end = word_end(s,name)
+    let keyword = skip(s,end)
+    if end == name or keyword+2 >= n or textbyte(s,keyword) != 105 or textbyte(s,keyword+1) != 110 { return s }
+    let start = skip(s,keyword+2)
+    if start == keyword+2 or start >= n { return s }
+    let a = if textbyte(s,start) == 45 { start+1 } else { start }
+    let b = word_end(s,a)
+    let dots = skip(s,b)
+    if a == b or dots+2 >= n or textbyte(s,dots) != 46 or textbyte(s,dots+1) != 46 { return s }
+    let inclusive = textbyte(s,dots+2) == 61
+    let next = skip(s,if inclusive { dots+3 } else { dots+2 })
+    if next >= n or (not part(textbyte(s,next)) and textbyte(s,next) != 45) { return s }
+    let connector = if inclusive { " to " } else { " until " }
+    [text_slice(s,0,b),connector,text_slice(s,next,n)].join("")
+}
+
+fn upgrade(s: String) -> String {
+    var i = skip(s,0)
+    let n = textlen(s)
+    while i < n {
+        if i+3 < n and textbyte(s,i) == 102 and textbyte(s,i+1) == 111 and textbyte(s,i+2) == 114 and skip(s,i+3) > i+3 {
+            return header(s,i+3)
+        }
+        while i < n and textbyte(s,i) != 123 and textbyte(s,i) != 59 {
+            if textbyte(s,i) == 34 or textbyte(s,i) == 47 { return s }
+            i = i+1
+        }
+        i = skip(s,i+1)
+    }
+    s
+}
+
+fn migrate(input: File) -> Result[String,String] {
+    var rows: List[String] = []
+    var size = 0
+    while true {
+        match read_line(input) {
+            Ok(line) => {
+                size = size+textlen(line)+1
+                if size > 4194304 or rows.len() >= 100000 { return Err("Use at most 4 MiB and 100000 lines.") }
+                rows = rows.push(upgrade(line))
+            }
+            Err(problem) => {
+                if problem != "eof" { return Err(problem) }
+                break
+            }
+        }
+    }
+    Ok(rows.push("").join("\n"))
+}
+
+fn checked(dir: String, text: String) -> Result[Int,String] {
+    let scratch = f"{dir}/updated.ty"
+    write_scratch(scratch,text)?
+    if run_process(["./bin/tachyon",scratch,"--check"]) != 0 {
+        return Err("The updated file failed to compile. No output was saved.")
+    }
+    Ok(0)
+}
+
+fn run() -> Result[Int,String] {
+    let path = arg(0)?
+    let out = arg(1)?
+    match arg(2) {
+        Ok(_) => { return Err("Give one source and one new file.") }
+        Err(problem) => { if problem != "argument" { return Err(problem) } }
+    }
+    if path_kind(path) != 1 or path_kind(out) != 0 { return Err("Choose a regular input and an unused destination.") }
+    let file = open_file(path)?
+    let updated = migrate(file)?
+    let pid = process_id()
+    let dir = f"./build/.upgrade-{pid}-{monotonic_us()}"
+    if pid <= 0 or not make_directory(dir) { return Err("Cannot reserve a private directory.") }
+    let result = checked(dir,updated)
+    if run_process(["/bin/rm","-rf",dir]) != 0 { return Err("Cannot clean the staging directory.") }
+    let status = result?
+    if path_kind(out) != 0 { return Err("This file exists. Choose a new destination.") }
+    write_file(out,updated,file)
+}
+
+fn main() {
+    match run() {
+        Ok(_) => quit(0)
+        Err(reason) => { print(reason); quit(1) }
+    }
+}
