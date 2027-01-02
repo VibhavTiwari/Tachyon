@@ -150,8 +150,28 @@ fn scan_text(start, token, formatted: Bool) {
 }
 
 fn lexnumber(start, token) {
-    var i = start
-    while digit(octet(i)) { i = i + 1 }
+    // Eighteen decimal digits always fit a signed Int. Read and decode
+    // the common prefix once. Beyond it keep checking the exact lower
+    // limit, but defer integer errors until the exponent and fraction
+    // tests rule out a decimal literal.
+    var i = start+1
+    var v = 48-octet(start)
+    var c = octet(i)
+    let limit = start+18
+    while c >= 48 and c <= 57 and i < limit {
+        v = v*10-(c-48)
+        i = i+1
+        c = octet(i)
+    }
+    var overflow = false
+    while c >= 48 and c <= 57 {
+        let d = c-48
+        if v < -922337203685477580 or (v == -922337203685477580 and d > 8) {
+            overflow = true
+        } else { v = v*10-d }
+        i = i+1
+        c = octet(i)
+    }
     let end = i
     if octet(i) == 46 and digit(octet(i+1)) {
         i = i + 1
@@ -167,14 +187,7 @@ fn lexnumber(start, token) {
         poke(token,272)
         poke(token+1,decimalbits(start,i))
     } else {
-        var v = 0
-        for j in start until end {
-            let d = octet(j) - 48
-            if v < -922337203685477580 or (v == -922337203685477580 and d > 8) {
-                fail("This whole number is outside the 64-bit range.")
-            }
-            v = v * 10 - d
-        }
+        if overflow { fail("This whole number is outside the 64-bit range.") }
         if v == -9223372036854775808 {
             poke(token,274)
             poke(token+1,v)
