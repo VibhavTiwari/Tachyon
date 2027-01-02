@@ -4,7 +4,7 @@
 //  1 bump pointer, 2 source base, 3 token cursor, 4 bindings, 5 frame slots,
 //  6 loop depth, 7 current definition, 8 functions, 9 symbols, 10 types,
 //  11 mode, 12 end of source, 13 end of tokens, 14 name scratch,
-//  15 first token, 17 main descriptor, 19 built-in type names.
+//  15 first token, 17 main descriptor, 18 lexer table, 19 built-in type names.
 // 20..39 linker and runtime, 40..99 targets and file writers,
 // 100..159 lowering and incremental builds, 160..255 diagnostic scratch.
 fn alloc(words) {
@@ -98,6 +98,12 @@ fn intern(p, n) {
         h = band(h * 131 + octet(p + i), 65535)
         i = i + 1
     }
+    intern_hashed(p,n,h)
+}
+
+// The lexer computes the same rolling hash while finding the end of
+// each identifier. Always check length and all bytes on a collision.
+fn intern_hashed(p,n,h) {
     let bucket = mem(9) + h
     var id = mem(bucket)
     while id != 0 {
@@ -111,7 +117,7 @@ fn intern(p, n) {
         var copy = p
         if p == mem(14) {
             copy = alloc((n + 7) / 8) * 8
-            i = 0
+            var i = 0
             while i < n {
                 setbyte(copy + i, octet(p + i))
                 i = i + 1
