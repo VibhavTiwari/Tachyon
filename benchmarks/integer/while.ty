@@ -1,0 +1,8 @@
+fn main() {
+    let count = input[Int]()
+    var x = input[Int]()
+    var y = 17
+    var i = 0
+    while i < count { x = x - y; y = y + i; i = i + 1 }
+    x+y
+}

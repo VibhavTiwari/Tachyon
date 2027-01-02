@@ -1,4 +1,10 @@
 README.md
+benchmarks/integer/coupled.ty
+benchmarks/integer/cubes.ty
+benchmarks/integer/modular.ty
+benchmarks/integer/quadratic.ty
+benchmarks/integer/walk.ty
+benchmarks/integer/while.ty
 bootstrap/README.md
 bootstrap/compat.ty
 bootstrap/driver.ty
@@ -436,6 +442,7 @@ tools/pre-push.ty
 tools/project.ty
 tools/replay.ty
 tools/retest.ty
+tools/runtime-match.ty
 tools/suite.ty
 tools/verify-linux.ty
 tools/verify-windows.ty

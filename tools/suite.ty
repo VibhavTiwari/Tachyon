@@ -109,6 +109,7 @@ fn main() {
         check(["./bin/tachyon", "test", "tools/dev-tools.ty", mode])
         check(["./bin/tachyon", "run", "tests-native/process.ty", mode])
     }
+    check(["./bin/tachyon","run","tools/runtime-match.ty","--production","--",f"{temp}/runtime-controls"])
     check(["./bin/tachyon","hosts"])
     check(["./bin/tachyon","mobile","check"])
     for group in ["bootstrap","actor_isolation","cache","profile","security","budgets","loans","receipts","buffers","projects","inference","collections","orders","stability"] {
