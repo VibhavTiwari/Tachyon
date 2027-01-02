@@ -231,3 +231,59 @@ strict fn main() budget(5, 1, 1) { 1 }
 
 // case budget-invalid-number reject
 fn main() budget(-1) { 1 }
+
+// case budget-fixed-range pass 10\n
+fn sum4() budget(28) {
+    var n = 0
+    for i in 1 to 4 { n = n+i }
+    n
+}
+fn main() { sum4() }
+
+// case budget-fixed-range-one-short reject
+fn sum4() budget(27) {
+    var n = 0
+    for i in 1 to 4 { n = n+i }
+    n
+}
+fn main() { sum4() }
+
+// case budget-reverse-stride pass 9\n
+fn sum() budget(24) {
+    var n = 0
+    for i in 5 until 0 step -2 { n = n+i }
+    n
+}
+fn main() { sum() }
+
+// case budget-fixed-copies reject
+fn change(xs: List[Int]) budget(100, 4, 3) {
+    var v = xs
+    for i in 0 until 4 { v = v.update(0,i) }
+    v
+}
+fn main() { change([0]).at(0) }
+
+// case budget-nested-range reject
+fn many() budget(900) {
+    var n = 0
+    for i in 1 to 100 { for j in 1 to 100 { n = n+1 } }
+    n
+}
+fn main() { many() }
+
+// case budget-reject-overflow reject
+fn many() budget(9223372036854775807) {
+    var n = 0
+    for i in -9223372036854775808 to 9223372036854775807 { n = n+1 }
+    n
+}
+fn main() { many() }
+
+// case budget-dynamic-range reject
+fn count(n) budget(90) {
+    var a = 0
+    for i in 1 to n { a = a+i }
+    a
+}
+fn main() { count(1) }
