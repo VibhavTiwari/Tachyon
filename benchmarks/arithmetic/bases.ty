@@ -1,0 +1,125 @@
+// Compare operations on identical, runtime-generated inputs. All values
+// in the timed loops fit Int, including every intermediate and the sum.
+const B = 65536
+const D = 65535
+
+fn near_product(a,b) {
+    let u = a-B
+    let v = b-B
+    (a+v)*B+u*v
+}
+
+fn cross_product(a,b) {
+    let lo = band(a,255)
+    let hi = shr(a,8)
+    let low = band(b,255)
+    let high = shr(b,8)
+    (hi*high*256 + hi*low + lo*high)*256 + lo*low
+}
+
+fn near_square(a) {
+    let delta = a-B
+    (a+delta)*B+delta*delta
+}
+
+// A positive word below D*D has two base-B digits. Replacing B by D+1
+// moves the upper digit into the remainder. At most one carry remains.
+fn folded_quotient(a) {
+    let hi = shr(a,16)
+    let lo = band(a,D)
+    if hi+lo >= D { hi+1 } else { hi }
+}
+
+fn check() {
+    for i in 0 until 256 {
+        for j in 0 until 256 {
+            let a = B+i-128
+            let b = B+j-128
+            let n = (i*256+j)*65534
+            if near_product(a,b) != a*b or cross_product(a,b) != a*b { quit(3) }
+            if near_square(a) != a*a { quit(4) }
+            let q = folded_quotient(n)
+            let r = n-q*D
+            if q != n/D or r < 0 or r >= D { quit(5) }
+        }
+    }
+    if folded_quotient(0) != 0 or folded_quotient(D*D-1) != D-1 { quit(6) }
+    65536
+}
+
+// Each run dispatches once. Direct and transformed methods use the same
+// operands and reduction. A full input page fits in 32 KiB.
+fn run(method,n,seed) {
+    if n < 1 or n > 100000000 or seed < 1 or seed >= 2147483647 { quit(2) }
+    var state = seed
+    for i in 0 until 2048 {
+        state = (state*48271+1)%2147483647
+        let a = B+band(state,255)-128
+        let b = B+band(shr(state,8),255)-128
+        poke(i,if method >= 6 { state } else { a })
+        poke(i+2048,b)
+    }
+    var total = 0
+    if method == 1 {
+        for i in 0 until n { let j = band(i,2047); total = total+mem(j)*mem(j+2048) }
+    } else if method == 2 {
+        for i in 0 until n {
+            let j = band(i,2047)
+            let a = mem(j)
+            let b = mem(j+2048)
+            let u = a-B
+            let v = b-B
+            total = total+((a+v)*B+u*v)
+        }
+    } else if method == 3 {
+        for i in 0 until n {
+            let j = band(i,2047)
+            let a = mem(j)
+            let b = mem(j+2048)
+            let lo = band(a,255)
+            let hi = shr(a,8)
+            let low = band(b,255)
+            let high = shr(b,8)
+            total = total+((hi*high*256+hi*low+lo*high)*256+lo*low)
+        }
+    } else if method == 4 {
+        for i in 0 until n { let a = mem(band(i,2047)); total = total+a*a }
+    } else if method == 5 {
+        for i in 0 until n {
+            let a = mem(band(i,2047))
+            let delta = a-B
+            total = total+((a+delta)*B+delta*delta)
+        }
+    } else if method == 6 {
+        for i in 0 until n { let a = mem(band(i,2047)); total = total+a/D }
+    } else if method == 7 {
+        for i in 0 until n {
+            let a = mem(band(i,2047))
+            let hi = shr(a,16)
+            let lo = band(a,D)
+            total = total+(if hi+lo >= D { hi+1 } else { hi })
+        }
+    } else if method == 8 {
+        for i in 0 until n { total = (total*9973+i)/10000 }
+    } else { quit(2) }
+    total
+}
+
+fn main() {
+    workspace(4096)
+    let method = input[Int]()
+    if method == 0 { check() } else { run(method,input[Int](),input[Int]()) }
+}
+
+test "binary base, crosswise product and folded division agree" {
+    workspace(4096)
+    assert check() == 65536
+    for count in [1,2047,2048,2049,10000] {
+        let seed = count+87
+        let product = run(1,count,seed)
+        assert run(2,count,seed) == product
+        assert run(3,count,seed) == product
+        assert run(4,count,seed) == run(5,count,seed)
+        assert run(6,count,seed) == run(7,count,seed)
+    }
+}
