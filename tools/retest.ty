@@ -1,0 +1,114 @@
+// Recompile each named test through the normal project reader and permission
+// checker. Only a successful run creates a receipt. Never execute cache data.
+fn copy_source(file: String, at: Int) -> Result[Int, String] {
+    if path_kind(file) != 1 { return Err(f"Expected a regular file at {file}.") }
+    let source = open_file(file)?
+    var cursor = at
+    while true {
+        let space = workspace_size()-cursor
+        if space <= 0 { return Err("This source exceeds the build driver's 64 MiB input budget.") }
+        let n = read_block(source,cursor,space)
+        if n < 0 { return Err(f"Could not read {file}.") }
+        if n == 0 { break }
+        cursor = cursor+n
+    }
+    Ok(cursor)
+}
+
+fn digest(path: String, record: String) -> Result[String,String] {
+    let mac = target_id() == 0
+    let command = if mac { ["/usr/bin/openssl","dgst","-sha256",path] }
+        else { ["/usr/bin/sha256sum",path] }
+    if run_files(command,"-",record,"") != 0 { return Err("Could not calculate the file digest.") }
+    let source = open_file(record)?
+    let row = read_line(source)?
+    if textlen(row) < 64 { return Err("Incomplete digest.") }
+    let start = if mac { textlen(row)-64 } else { 0 }
+    let hash = text_slice(row,start,start+64)
+    for i in 0 until 64 {
+        let c = textbyte(hash,i)
+        if not ((c >= 48 and c <= 57) or (c >= 97 and c <= 102)) { return Err("Invalid digest.") }
+    }
+    Ok(hash)
+}
+
+fn one(loader: String, tmp: String, project: String, name: String, cache: String, mode: Int) -> Result[Int,String] {
+    if not make_directory(tmp) or textlen(name) == 0 { return Err("Choose a nonempty test name and a fresh working directory.") }
+    let frames = f"{tmp}/frames"
+    let input = f"{tmp}/input"
+    let app = f"{tmp}/run"
+    let kind = if path_kind(project) == 2 { "T" } else { "U" }
+    let s = run_files([loader,kind,project,name,"",tmp,"./bin/tachyon"],"-",frames,"")
+    if s != 0 { return Err(f"Could not prepare the test (exit {s}).") }
+    // % selects the compiler's stdio-only policy. Supply EOF on every run.
+    setbyte(0,37)
+    setbyte(1,mode)
+    let n = copy_source(frames,2)?
+    write_scratch_block(input,0,n)?
+    if run_files(["./build/tachyon"],input,app,"") != 0 or lane_size(app) <= 0 {
+        return Err(f"Could not build {name}.")
+    }
+    let key = digest(app,f"{tmp}/digest")?
+    let receipt = f"{cache}/{key}.pass"
+    if path_kind(receipt) == 1 {
+        if lane_size(receipt) == 65 {
+            let prior = open_file(receipt)?
+            if read_line(prior)? == key {
+                print(f"Reused {name}")
+                return Ok(0)
+            }
+        }
+        return Err("Damaged test receipt. Use a new cache directory.")
+    }
+    if path_kind(receipt) != 0 { return Err("Invalid test receipt.") }
+    if run_process(["/bin/chmod","700",app]) != 0 or run_files([app],"-","","") != 0 {
+        return Err(f"Failed {name}.")
+    }
+    write_scratch(receipt,f"{key}\n")?
+    Ok(1)
+}
+
+fn run(tmp: String) -> Result[Int,String] {
+    let project = arg(0)?
+    let cache = arg(1)?
+    let build = arg(2)?
+    if not ["--dev","--production"].contains(build) or textlen(cache) == 0 { return Err("Choose a mode and a private cache.") }
+    if path_kind(cache) != 2 and not make_directory(cache) { return Err("Cannot create cache.") }
+    let loader = f"{tmp}/project"
+    if run_process(["./bin/tachyon","tools/project.ty","--production","-o",loader]) != 0 { return Err("Cannot build the project reader.") }
+    let offset = if build == "--production" { 1 } else { 0 }
+    let mode = if target_id() == 0 { 100+offset*12 } else { 120+offset }
+    var count = 0
+    var runs = 0
+    while true {
+        match arg(count+3) {
+            Ok(name) => {
+                let ran = one(loader,f"{tmp}/test{count}",project,name,cache,mode)?
+                runs = runs+ran
+                count = count+1
+            }
+            Err(problem) => {
+                if problem != "argument" { return Err(problem) }
+                break
+            }
+        }
+    }
+    if count == 0 { return Err("Provide at least one exact test name.") }
+    let skipped = count-runs
+    print(f"Ran {runs}, reused {skipped}.")
+    Ok(0)
+}
+
+fn main() {
+    workspace(8388608)
+    let pid = process_id()
+    let clock = monotonic_us()
+    let tmp = f"./build/.retest-{pid}-{clock}"
+    if not make_directory(tmp) { quit(1) }
+    let result = run(tmp)
+    if run_process(["/bin/rm","-rf",tmp]) != 0 { quit(1) }
+    match result {
+        Ok(_) => quit(0)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}
