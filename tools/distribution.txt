@@ -448,6 +448,7 @@ tests-native/tensors.cases
 tests-native/text.cases
 tests-native/traits.cases
 tests-native/traps.tsv
+tests-native/tune.ty
 tests-native/vulcan.cases
 tests-native/vulcan_p4.cases
 tests-native/wasm.ty
@@ -482,6 +483,7 @@ tools/replay.ty
 tools/retest.ty
 tools/runtime-match.ty
 tools/suite.ty
+tools/tune.ty
 tools/verify-linux.ty
 tools/verify-windows.ty
 tools/wasm.ty

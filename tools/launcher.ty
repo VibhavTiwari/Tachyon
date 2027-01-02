@@ -59,7 +59,7 @@ fn argument(i: Int) -> String {
 }
 
 
-fn usage() { print("Usage: tachyon SOURCE.ty [-o OUTPUT] [--target TARGET] [--dev | --production | --check]\n       tachyon run SOURCE.ty|PROJECT [--dev | --production] [-- ARGS...]\n       tachyon test PROJECT [--filter NAME] [--dev | --production]\n       tachyon test [--check]\n       tachyon bootstrap [--verify]\n       tachyon new | fmt | resolve | doc | publish | withdraw | history\n       tachyon lsp | explain | trace | debug | profile | native-check | native-call | edges\n       tachyon tasks PROJECT WORKER.ty [--dev | --production]\n       tachyon theorem GOAL PROOF\n       tachyon prove SOURCE NEW_PROOF [TIMEOUT_MS] | proof-check SOURCE PROOF\n       tachyon contracts SOURCE CALLER [--dev | --production] [--proof PROOF] -o OUTPUT\n       tachyon --list-targets\n       tachyon --permissions SOURCE.ty|PROJECT\n       choose --require-permissions, --stdio-only or --isolate\nBuild options: --stats, --incremental, --jobs N (1 to 16)") }
+fn usage() { print("Usage: tachyon SOURCE.ty [-o OUTPUT] [--target TARGET] [--dev | --production | --check]\n       tachyon run SOURCE.ty|PROJECT [--dev | --production] [-- ARGS...]\n       tachyon test PROJECT [--filter NAME] [--dev | --production]\n       tachyon test [--check]\n       tachyon bootstrap [--verify]\n       tachyon new | fmt | resolve | doc | publish | withdraw | history\n       tachyon lsp | explain | trace | debug | profile | native-check | native-call | edges\n       tachyon tune SOURCE.ty SAMPLE NEW_DIRECTORY\n       tachyon tasks PROJECT WORKER.ty [--dev | --production]\n       tachyon theorem GOAL PROOF\n       tachyon prove SOURCE NEW_PROOF [TIMEOUT_MS] | proof-check SOURCE PROOF\n       tachyon contracts SOURCE CALLER [--dev | --production] [--proof PROOF] -o OUTPUT\n       tachyon --list-targets\n       tachyon --permissions SOURCE.ty|PROJECT\n       choose --require-permissions, --stdio-only or --isolate\nBuild options: --stats, --incremental, --jobs N (1 to 16)") }
 
 fn forward(prefix: List[String], start: Int) -> Int {
     var cmd = prefix
@@ -324,6 +324,7 @@ fn launch() -> Result[Int,String] {
     }
     if stale(root,f"{root}/build/tachyon")? { boot(root,host,false)? }
     let cli = f"{root}/bin/tachyon"
+    if action == "tune" { return Ok(forward([helper(root,"tune")?,root],1)) }
     if ["new","fmt","resolve","doc","publish","withdraw","history","lsp","explain","trace","debug","profile","native-check","native-call","edges","diagnose","package-files"].contains(action) {
         return Ok(forward([helper(root,"developer")?,root],0))
     }
