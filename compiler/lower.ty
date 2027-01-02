@@ -456,6 +456,39 @@ fn cg_edit_result(slot, free, borrowed: Bool) {
     skip
 }
 
+// In a loop, avoid a runtime call for a unique scalar list with room.
+// Borrowing guarantees that evaluating x1 cannot rebind the x0 receiver.
+// Keep all owner, layout, inline-storage and capacity checks. Any failure
+// returns to the normal grow/copy call without touching either argument.
+fn cg_append_space() {
+    r_sub_imm(9,0,32)
+    r_ldr(10,9,0)
+    r_mov_imm(11,1)
+    r_cmp(10,11)
+    let shared = emit(0)
+    r_ldr(10,9,8)
+    r_cmp(10,31)
+    let view = emit(0)
+    r_ldr(11,0,8)
+    r_add_imm(10,0,24)
+    r_cmp(11,10)
+    let separate = emit(0)
+    r_ldr(2,0,0)
+    r_ldr(10,9,16)
+    r_cmp(2,10)
+    let full = emit(0)
+    emit(2332167529) // add x9,x11,x2,lsl #3
+    r_str(1,9,0)
+    r_add_imm(2,2,1)
+    r_str(2,0,0)
+    let done = emit(0)
+    cg_when(shared,pos(),1)
+    cg_when(view,pos(),1)
+    cg_when(separate,pos(),1)
+    cg_when(full,pos(),2)
+    done
+}
+
 fn cg_call(n, free, tail, update, stop, replacement) {
     let native = mem(n) == 13
     let target = if native { native_target(mem(n + 1)) } else { mem(n + 1) }
@@ -532,10 +565,12 @@ fn cg_call(n, free, tail, update, stop, replacement) {
     if native {
         let action = cg_intrinsic(target)
         if update >= 0 and mem(n+3) == 11 {
+            let fast = if borrowed and mem(11) == 112 and cg_wide_ops() and mem(104) != 0 { cg_append_space() } else { 0 }
             cg_immediate(2,if borrowed {1} else {2})
             cg_load(3,31,update)
             cg_call_native(rt("rt_grow_push"))
             skip = cg_edit_result(update,free,borrowed)
+            if fast != 0 { patch(fast,cg_jump_word(335544320,fast,skip)) }
         } else if update >= 0 and (mem(n+3) == 8 or mem(n+3) == 9) {
             cg_immediate(3,if borrowed {1} else {2})
             cg_load(4,31,update)
