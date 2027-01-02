@@ -17,3 +17,11 @@ let second = save_sample(later, "counter")?
 - `replace_line(env, key, text)` writes one UTF-8 line. Retain its returned environment. Live files use the normal replacement rules and are visible to all live readers. Only simulated environments preserve previous versions.
 
 Run `./bin/tachyon test experimental/simulation --production` from the repository root. To reuse the operations, copy [providers.ty](../experimental/simulation/src/providers.ty) into your project’s `src`, declare the four provider types in the entry file and import the required functions. This library only substitutes calls through its own API. It does not intercept direct host access.
+
+## Interrupt a checkpoint update
+
+[cut_sweep](../experimental/simulation/src/cuts.ty) checks one sequence of atomic line replacements, renames and removals. Supply a simulated initial image, a list of edits, and the expected values before and after the update. It rejects live storage, invalid operations, and an uninterrupted run that fails to commit. Start with at most 512 files and supply 1 to 512 edits.
+
+The [application recovery rule](../experimental/simulation/src/recovery.ty) runs on a fresh view of the files before and after every edit. It must be deterministic and use only the supplied map. No application state, clock or tape is passed in. An error or unexpected value at any cut fails the check. Inspect `first_bad` on every successful return. Zero means all cuts passed. Otherwise `image_at(disk, edits, first_bad)` reconstructs the first failing disk.
+
+The test stages a new generation, publishes its pointer, then deletes the old generation. It recovers the old or new value at all eight cuts. Deleting the old file just before switching the pointer breaks recovery at cut six. This models interruptions between application operations, excluding torn sectors, cached writes, storage reordering or actual power loss.
