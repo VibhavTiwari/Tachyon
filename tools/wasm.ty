@@ -37,7 +37,8 @@ fn run() -> Result[Int,String] {
         Err(reason) => { if reason != "argument" { return Err(reason) } }
     }
     let len = textlen(dest)
-    if len < 6 or text_slice(dest,len-5,len) != ".wasm" {
+    // The start of a five-byte suffix need not be a UTF-8 boundary.
+    if len < 6 or textbyte(dest,len-5) != 46 or text_slice(dest,len-5,len) != ".wasm" {
         return Err("Use a .wasm output filename.")
     }
     if path_kind("./build/tachyon") != 1 { return Err("Run this command from the Tachyon checkout root.") }

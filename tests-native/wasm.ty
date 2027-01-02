@@ -1,4 +1,15 @@
 // Keep ordinary tests independent of a browser or third-party Wasm engine.
+fn has_guard(size: Int, slot: Int, low: Int, high: Int) -> Bool {
+    // local.tee, signed comparison with each end, i32.or, trap, reload.
+    let code = [34,slot,66,low,83,32,slot,66,high,85,114,4,64,0,11,32,slot]
+    for start in 0 to size-code.len() {
+        var i = 0
+        while i < code.len() and octet(start+i) == code.at(i) { i = i+1 }
+        if i == code.len() { return true }
+    }
+    false
+}
+
 fn check() -> Result[Int,String] {
     let dir = arg(0)?
     if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Use a fresh absolute directory.") }
@@ -13,7 +24,8 @@ fn check() -> Result[Int,String] {
     if run_process(app) != 0 { return Err("Constant function rejected.") }
     let bad = ["fn main() { input[Int]() }","fn main() { 1.0 }","fn main() { \"abc\" }",
         "fn unused(x: Int) { print(x); x } fn main() { 1 }","fn main() { true + 1 }",
-        "fn main() { while true { break }; 0 }"]
+        "fn main() { while true { break }; 0 }",
+        "fn month(x: Int[1 to 12]) { x } fn main() { month(13) }"]
     for code in bad {
         write_scratch(src,code)?
         if run_files(app,"-","-","-") != 1 { return Err(f"Accepted {code}.") }
@@ -36,6 +48,17 @@ fn check() -> Result[Int,String] {
     let body = "fn calc(x: Int, y: Int, z: Bool) { if z and x > 0 { return (x*y-x)/y }; -x%y }\n"
     write_scratch(src,concat(body,"fn main() { var n = 0; while n < 4 { n = n+1 }; calc(n,2,true) }"))?
     if run_process(app) != 0 { return Err("Checked arithmetic rejected.") }
+    let month = "strict fn month(x: Int[1 to 12]) { x }\n"
+    let assign = "fn change(x: Int) { var n: Int[-3 to 3] = 0; n = x; n }\n"
+    write_scratch(src,concat(month,concat(assign,"fn main() { month(change(2)) }")))?
+    if run_process(app) != 0 { return Err("Range checks rejected.") }
+    let module_file = open_file(dest)?
+    let size = read_block(module_file,0,1024)
+    // -3 uses the single signed LEB byte 125.
+    if not has_guard(size,1,1,12) or not has_guard(size,2,125,3) {
+        return Err("Missing a parameter or assignment range check.")
+    }
+    if run_files([tool,src,f"{dir}/éabcd"],"-","-","-") != 1 { return Err("Invalid suffix mishandled.") }
     if run_files([tool,src,src],"-","-","-") != 1 { return Err("Accepted a .ty destination.") }
     write_scratch(second,"fn main() { 1 }")?
     if run_files([tool,second,second],"-","-","-") != 1 { return Err("Overwrote source.") }

@@ -184,6 +184,21 @@ fn wasm_node(n,t,depth) -> Int {
             arg = mem(arg+5)
         }
         wasm_byte(16); wasm_unsigned(mem(a))
+    } else if op == 13 and isname(a,"rt_refine") {
+        // Check at the binding site, including the exported function's
+        // entry point. Keep the value once, even for a nested call.
+        let low = mem(b+5)
+        let high = mem(low+5)
+        if mem(low) != 1 or mem(high) != 1 or mem(high+5) != 0 {
+            fail("Expected constant Int range endpoints.")
+        }
+        wasm_node(b,t,depth+1)
+        wasm_byte(34); wasm_unsigned(t) // local.tee
+        wasm_const(mem(low+1)); wasm_byte(83) // i64.lt_s
+        wasm_get(t); wasm_const(mem(high+1)); wasm_byte(85) // i64.gt_s
+        wasm_byte(114) // i32.or
+        wasm_trap_if()
+        wasm_get(t)
     } else if op == 17 or op == 18 { wasm_range(n,t,depth+1) }
     else if op == 23 { wasm_node(a,t,depth+1); wasm_byte(15) }
     else { fail("This operation needs the native target. Use scalar code without I/O, break or continue.") }
