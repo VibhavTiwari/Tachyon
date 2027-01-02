@@ -1,0 +1,51 @@
+fn check(dir: String, mode: String, index: String, result: String) -> Result[Int,String] {
+    let log = f"{dir}/log{index}"
+    let tool = f"{dir}/runner"
+    let code = run_files([tool,f"{dir}/t.ty",f"{dir}/cache",mode,"first","second"],"-",log,"-")
+    if result == "" {
+        if code == 0 { return Err("Unexpected test success.") }
+    } else {
+        if code != 0 { return Err(f"Failed to run {index}.") }
+        let file = open_file(log)?
+        var last = ""
+        while true {
+            match read_line(file) {
+                Ok(row) => { last = row }
+                Err(reason) => { if reason != "eof" { return Err(reason) }; break }
+            }
+        }
+        if last != result { return Err(f"Run {index} expected '{result}' and got '{last}'.") }
+    }
+    Ok(0)
+}
+
+fn test_runner() -> Result[Int,String] {
+    let dir = arg(0)?
+    let src = f"{dir}/t.ty"
+    if not make_directory(dir) or run_process(["./bin/tachyon","tools/retest.ty","--production","-o",f"{dir}/runner"]) != 0 { return Err("Cannot build the test runner.") }
+    let cases = "\ntest \"first\" { assert value() >= 3 }\ntest \"second\" { assert 1 == 1 }\n"
+    let mode = "--production"
+    write_scratch(src,concat("fn value() { 3 }",cases))?
+    check(dir,mode,"a","Ran 2, reused 0.")?
+    check(dir,mode,"b","Ran 0, reused 2.")?
+    write_scratch(src,concat("fn value() { 4 }",cases))?
+    check(dir,mode,"c","Ran 1, reused 1.")?
+    check(dir,"--dev","d","Ran 2, reused 0.")?
+    check(dir,"--dev","e","Ran 0, reused 2.")?
+    write_scratch(src,concat("fn value() { 2 }",cases))?
+    check(dir,mode,"f","")?
+    check(dir,mode,"g","")?
+    write_scratch(src,concat("fn value() { monotonic_us() }",cases))?
+    check(dir,mode,"h","")?
+    write_scratch(src,"test \"renamed\" { assert true }\n")?
+    check(dir,mode,"i","")?
+    print("Changed tests reran, unrelated production tests reused, failures and clock access refused.")
+    Ok(0)
+}
+
+fn main() {
+    match test_runner() {
+        Ok(_) => quit(0)
+        Err(reason) => { print(reason); quit(1) }
+    }
+}

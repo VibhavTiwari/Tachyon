@@ -96,6 +96,7 @@ docs/proofs.md
 docs/proposals.md
 docs/queries.md
 docs/releasing.md
+docs/retest.md
 docs/safety.md
 docs/security.md
 docs/simulation.md
@@ -365,6 +366,7 @@ tests-native/receipts.ty
 tests-native/refinements.cases
 tests-native/requests.ty
 tests-native/results.cases
+tests-native/retest.ty
 tests-native/safety.cases
 tests-native/security.ty
 tests-native/stability.ty
@@ -401,6 +403,7 @@ tools/platform/src/phone.ty
 tools/pre-push.ty
 tools/project.ty
 tools/replay.ty
+tools/retest.ty
 tools/suite.ty
 tools/verify-linux.ty
 tools/verify-windows.ty
