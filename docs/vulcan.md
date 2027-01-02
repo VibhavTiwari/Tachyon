@@ -117,3 +117,7 @@ For a forward range starting at zero, or a while loop with a final unit incremen
 The [finite difference pass](../compiler/differences.ty) represents one iteration by a matrix on two values, a constant and the first three powers of the index. It tries one step and two steps. For a step matrix M it computes D = M − I and requires a power of D through degree five to vanish exactly. The binomial expansion then gives the final values in a bounded number of operations. A two-step summary has a separate odd tail.
 
 Before emitting this path the compiler bounds every source intermediate, including subexpressions that cancel later. Entry checks guard the initial values, counter and trip count. The original checked loop handles other inputs. Empty loops preserve both original values. A separate rule permits nonnegative updates reduced by the same power of two. Only the generated binomial calculation may shorten its counter by whole periods.
+
+### Delay remainder correction
+
+For a polynomial such as `x = (x*x+i)%d`, the compiler checks nonnegative coefficients and every intermediate over the wider interval from zero through `2*d-1`. A high product using a constant reciprocal gives a quotient at most one too small. Each iteration can retain that wider representative because addition and multiplication preserve the remainder. The final subtraction restores the ordinary result. Other inputs take the checked path. A data-dependent chain of squares still requires one step per iteration.
