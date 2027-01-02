@@ -29,6 +29,20 @@ fn expect_bytes(base, expected: String) {
     0
 }
 
+fn check_x86_fragments() {
+    let base = alloc(2)*8
+    poke(70, base)
+    poke(73, 1)
+    poke(74, 10)
+    setbyte(base, 170)
+    setbyte(base+10, 187)
+    x86_2(1,2)
+    x86_3(3,4,5)
+    x86_u32(-2)
+    expect_int(mem(73), 10)
+    expect_bytes(base, "aa0102030405feffffffbb")
+}
+
 fn check_x86_products() {
     let base = alloc(12)*8
     poke(70, base)
@@ -46,6 +60,7 @@ fn check_x86_products() {
 }
 
 fn check_instructions() {
+    check_x86_fragments()
     check_x86_products()
     let base = mem(21) * 8 + pos() * 4
     r_stp_pre(29, 30, 31, -16)
