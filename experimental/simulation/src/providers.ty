@@ -1,0 +1,98 @@
+module providers
+
+// Provider selection is explicit. Missing simulated input never falls
+// back to the host. A process can hold several independent snapshots.
+pub fn live(seed: Int) -> Services {
+    Services(storage: Host, random: Seed(seed))
+}
+
+pub fn simulated(micros: Int, values: List[Int]) -> Services {
+    let files: Map[String,String] = {}
+    Services(storage: Virtual(Image(files: files, micros: micros)), random: Tape(values))
+}
+
+pub fn tick(s: Services) -> Result[Int,String] {
+    let t = match s.storage { Virtual(image) => image.micros, Host => monotonic_us() }
+    if t < 0 { return Err("Clock unavailable.") }
+    Ok(t)
+}
+
+pub fn advance(s: Services, delta: Int) -> Result[Services,String] {
+    match s.storage {
+        Host => Err("A live clock cannot be advanced.")
+        Virtual(image) => {
+            if image.micros < 0 or delta < 0 or image.micros > 9223372036854775807 - delta {
+                return Err("Invalid virtual clock advance.")
+            }
+            Ok(Services(..s, storage: Virtual(Image(..image, micros: image.micros + delta))))
+        }
+    }
+}
+
+// Indexing a draw makes independent tasks reproducible in any order.
+// The deterministic generator is for experiments only.
+pub fn draw(s: Services, index: Int) -> Result[Int,String] {
+    if index < 0 or index >= 2147483646 { return Err("Draw index outside the sequence.") }
+    match s.random {
+        Tape(values) => {
+            if index >= values.len() { return Err("Random tape exhausted.") }
+            Ok(values.at(index))
+        }
+        Seed(seed) => {
+            if seed < 1 or seed >= 2147483647 { return Err("Seed must be between 1 and 2147483646.") }
+            var bits = index + 1
+            var factor = 48271
+            var value = seed
+            while bits > 0 {
+                if bits % 2 == 1 { value = value * factor % 2147483647 }
+                factor = factor * factor % 2147483647
+                bits = bits / 2
+            }
+            Ok(value)
+        }
+    }
+}
+
+fn valid(path: String) -> Bool {
+    if textlen(path) == 0 or textlen(path) > 1024 { return false }
+    for i in 0 until textlen(path) { if textbyte(path,i) == 0 { return false } }
+    true
+}
+
+fn single(text: String) -> Bool {
+    for i in 0 until textlen(text) {
+        let b = textbyte(text,i)
+        if b == 10 or b == 13 { return false }
+    }
+    true
+}
+
+pub fn load_line(s: Services, path: String) -> Result[String,String] {
+    if not valid(path) { return Err("path") }
+    match s.storage {
+        Virtual(image) => {
+            match image.files.get(path) { Some(text) => Ok(text), None => Err("open") }
+        }
+        Host => {
+            let file = open_file(path)?
+            let line = read_line(file)?
+            if not single(line) { return Err("Expected one line.") }
+            match read_line(file) {
+                Ok(_) => Err("Expected one line.")
+                Err(e) => { if e == "eof" { return Ok(line) }; Err(e) }
+            }
+        }
+    }
+}
+
+pub fn replace_line(s: Services, path: String, text: String) -> Result[Services,String] {
+    if not valid(path) { return Err("path") }
+    if not single(text) { return Err("Expected one line.") }
+    match s.storage {
+        Host => { write_file(path,concat(text,"\n"))?; Ok(s) }
+        Virtual(image) => {
+            let files = image.files.put(path,text)
+            Ok(Services(..s, storage: Virtual(Image(..image, files: files))))
+        }
+    }
+}
