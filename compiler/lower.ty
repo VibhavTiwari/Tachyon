@@ -731,6 +731,11 @@ fn cg_if(n, free, tail) {
 }
 
 fn cg_while(test, body, free) {
+    if mem(11) == 112 and mem(157) <= 15 and cg_wide_ops() and loop_while(test,body) { 0 }
+    else { cg_general_while(test,body,free) }
+}
+
+fn cg_general_while(test,body,free) {
     let start = pos()
     cg_expr(test, free, 0)
     cg_compare(0, 31)
@@ -1337,7 +1342,7 @@ fn cg_reduce_range(n, free) -> Bool {
 }
 
 fn cg_range(n, free) {
-    if mem(11) == 112 and mem(157) <= 15 and cg_wide_ops() and cg_reduce_range(n, free) { 0 }
+    if mem(11) == 112 and mem(157) <= 15 and cg_wide_ops() and (cg_reduce_range(n, free) or loop_range(n)) { 0 }
     else { cg_checked_range(n, free) }
 }
 
