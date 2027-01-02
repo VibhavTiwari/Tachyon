@@ -1560,6 +1560,7 @@ fn cg_checked_range(n, free) -> Int {
         overflow = emit(0)
     }
     if cached == 0 { cg_save(reg,counter) }
+    if exact and stride == 1 { cg_list_segment(n,free,start) }
     cg_jump(start)
     if overflow != 0 { cg_when(overflow, pos(), 6) }
     if over != 0 { cg_when(over, pos(), if inclusive { 12 } else { 10 }) }
