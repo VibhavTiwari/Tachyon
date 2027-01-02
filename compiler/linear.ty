@@ -8,7 +8,7 @@ fn linear_end(b, paths) {
     0
 }
 
-fn linear_call(b, node, paths, loop: Bool) -> Int {
+fn linear_call(b, node, paths, repeated: Bool, inner: Bool) -> Int {
     var state = paths
     var arg = mem(node+2)
     var index = 0
@@ -18,11 +18,11 @@ fn linear_call(b, node, paths, loop: Bool) -> Int {
             if mem(node) != 12 or readparam(mem(node+1),index) {
                 namederror(mem(b+1),"needs a function that takes ownership of this argument.")
             }
-            if loop { namederror(mem(b+1),"could be consumed repeatedly. Create it inside the loop.") }
+            if repeated { namederror(mem(b+1),"could be consumed repeatedly. Create it inside the loop.") }
             if take { namederror(mem(b+1),"is used twice in this call.") }
             take = true
         } else {
-            state = linear_visit(b,arg,state,loop)
+            state = linear_visit(b,arg,state,repeated,inner)
         }
         arg = mem(arg+5)
         index = index+1
@@ -35,22 +35,22 @@ fn linear_call(b, node, paths, loop: Bool) -> Int {
     state
 }
 
-fn linear_steps(b, head, paths, loop: Bool) -> Int {
+fn linear_steps(b, head, paths, repeated: Bool, inner: Bool) -> Int {
     var n = head
     var state = paths
     while n != 0 and state != 0 {
-        state = linear_visit(b,n,state,loop)
+        state = linear_visit(b,n,state,repeated,inner)
         n = mem(n+5)
     }
     state
 }
 
-fn linear_visit(b, n, paths, loop: Bool) -> Int {
+fn linear_visit(b, n, paths, repeated: Bool, inner: Bool) -> Int {
     if n == 0 or paths == 0 { paths }
-    else { linear_node(b,n,paths,loop) }
+    else { linear_node(b,n,paths,repeated,inner) }
 }
 
-fn linear_node(b, n, paths, loop: Bool) -> Int {
+fn linear_node(b, n, paths, repeated: Bool, inner: Bool) -> Int {
     let op = mem(n)
     let a = mem(n+1)
     let x = mem(n+2)
@@ -59,33 +59,41 @@ fn linear_node(b, n, paths, loop: Bool) -> Int {
     else if op == 2 {
         if a == mem(b+4) { namederror(mem(b+1),"must be passed directly to a consuming function.") }
         paths
-    } else if op == 3 { linear_visit(b,x,paths,loop) }
-    else if op == 4 or op == 15 { linear_steps(b,a,paths,loop) }
+    } else if op == 3 { linear_visit(b,x,paths,repeated,inner) }
+    else if op == 4 or op == 15 { linear_steps(b,a,paths,repeated,inner) }
     else if op == 5 {
-        let next = linear_visit(b,a,paths,loop)
-        bor(linear_visit(b,x,next,loop),linear_visit(b,y,next,loop))
+        let next = linear_visit(b,a,paths,repeated,inner)
+        bor(linear_visit(b,x,next,repeated,inner),linear_visit(b,y,next,repeated,inner))
     } else if op == 7 or op == 8 {
-        if loop { 0 } else { linear_end(b,paths) }
-    } else if op == 6 or (op >= 17 and op <= 19) {
-        // No outer obligation can be discharged in a repeated expression.
-        // Still inspect explicit returns and error propagation inside it.
-        if op == 6 { linear_visit(b,a,paths,true) }
-        linear_visit(b,x,paths,true)
-        if op != 6 { linear_visit(b,y,paths,true) }
-        if op == 17 or op == 18 {
-            linear_visit(b,mem(n+4),paths,true)
-            linear_visit(b,mem(n+7),paths,true)
+        if inner { 0 } else { linear_end(b,paths) }
+    } else if op == 6 {
+        // The test may repeat, but a break or continue inside it still
+        // targets the enclosing loop. Only the body opens a new loop.
+        let next = linear_visit(b,a,paths,true,inner)
+        linear_visit(b,x,next,true,true)
+        next
+    } else if op >= 17 and op <= 19 {
+        // Evaluate the collection or range operands once, in source
+        // order, before any control transfer can target the new loop.
+        let first = linear_visit(b,x,paths,repeated,inner)
+        if op == 19 {
+            linear_visit(b,y,first,true,true)
+            first
+        } else {
+            let bound = linear_visit(b,y,first,repeated,inner)
+            let step = linear_visit(b,mem(n+4),bound,repeated,inner)
+            linear_visit(b,mem(n+7),step,true,true)
+            step
         }
-        paths
     } else if op == 9 {
-        let next = linear_visit(b,x,paths,loop)
-        let both = linear_visit(b,y,next,loop)
+        let next = linear_visit(b,x,paths,repeated,inner)
+        let both = linear_visit(b,y,next,repeated,inner)
         if a == 260 or a == 261 { bor(next,both) } else { both }
-    } else if op == 10 or op == 11 or op == 16 { linear_visit(b,a,paths,loop) }
-    else if op == 12 or op == 13 { linear_call(b,n,paths,loop) }
-    else if op >= 20 and op <= 22 { linear_steps(b,y,linear_visit(b,x,paths,loop),loop) }
+    } else if op == 10 or op == 11 or op == 16 { linear_visit(b,a,paths,repeated,inner) }
+    else if op == 12 or op == 13 { linear_call(b,n,paths,repeated,inner) }
+    else if op >= 20 and op <= 22 { linear_steps(b,y,linear_visit(b,x,paths,repeated,inner),repeated,inner) }
     else if op == 23 or op == 24 {
-        let next = linear_visit(b,a,paths,loop)
+        let next = linear_visit(b,a,paths,repeated,inner)
         linear_end(b,next)
         if op == 23 { 0 } else { next }
     } else { fail("This operation cannot yet be checked with a linear value."); 0 }
@@ -115,7 +123,7 @@ fn linear_check(first) {
     var item = first
     while item != 0 {
         let b = mem(item+1)
-        linear_end(b,linear_steps(b,mem(mem(item+2)+5),1,false))
+        linear_end(b,linear_steps(b,mem(mem(item+2)+5),1,false,false))
         item = mem(item)
     }
     0
