@@ -35,6 +35,7 @@ compiler/decimal.ty
 compiler/declarations.ty
 compiler/diagnostics.ty
 compiler/differences.ty
+compiler/divisor.ty
 compiler/encoding.ty
 compiler/files.ty
 compiler/generic.ty
@@ -363,6 +364,7 @@ tests-native/cache.ty
 tests-native/collections.cases
 tests-native/collections.ty
 tests-native/const_functions.cases
+tests-native/constant_division.cases
 tests-native/control.cases
 tests-native/core-language.cases
 tests-native/derive.ty

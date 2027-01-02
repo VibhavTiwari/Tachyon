@@ -199,7 +199,10 @@ fn cg_binary(op, right) {
             cg_compare(0, 31)
             cg_test(0, rt("err_divzero"))
         }
-        if op == 47 {
+        if known and divisor > 1 and mem(104) != 0 and mem(11) == 112 and
+            cg_wide_ops() and cg_loop_divide(divisor,op) {
+            0
+        } else if op == 47 {
             // SDIV does not trap on INT64_MIN divided by -1.
             if not known or divisor == -1 {
                 cg_immediate(10, shl(1, 63))

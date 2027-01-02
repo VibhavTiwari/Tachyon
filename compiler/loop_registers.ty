@@ -98,7 +98,10 @@ fn loop_arithmetic(p,n,temp) -> Int {
     } else {
         if left != 9 { cg_move(9,left) }
         if right != 0 { cg_move(0,right) }
-        cg_binary(op,r)
+        if (op != 47 and op != 37) or mem(r) != 1 or mem(r+1) <= 1 or
+            not cg_loop_divide(mem(r+1),op) {
+            cg_binary(op,r)
+        }
     }
     0
 }
