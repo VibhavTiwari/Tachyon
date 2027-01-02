@@ -93,6 +93,7 @@ docs/accelerators.md
 docs/actors.md
 docs/application-benchmarks.md
 docs/audit.md
+docs/binary-arithmetic.md
 docs/buffers.md
 docs/catalog.md
 docs/compatibility.md

@@ -148,3 +148,5 @@ This function reads a signed 16-bit sample at a byte offset. The caller supplies
 For absolute values, the last subtraction still checks for overflow at the minimum integer. For a counter that increments when two integers have different signs, an exclusive OR gives a high bit of exactly zero or one. Adding this bit preserves the overflow check and leaves an unchanged counter at its maximum value when the signs match.
 
 Loop additions, subtractions and comparisons against nonnegative literals through 4,095 can encode the literal directly in the instruction. Signed overflow still follows the same error path. Other expressions retain ordinary evaluation and branch ordering.
+
+See [the binary arithmetic experiment](binary-arithmetic.md) for signed division by positive literal constants inside loops and the [paired measurements](application-benchmarks.md#paired-compiler-and-runtime-follow-up) for build and runtime comparisons.

@@ -120,3 +120,50 @@ We also rotated the three Tachyon compilers, discarding one warmup per cell and 
 | 4,096 | 107.049 | 119.378 | 116.204 |
 
 See the [integer and matrix comparison](runtime-comparison.md#repeated-comparisons) for shorter loops and specialised matrix controls.
+
+## Paired compiler and runtime follow-up
+
+This comparison builds the same fixtures with [the previous compiler](https://github.com/VibhavTiwari/Tachyon/commit/a47434200ecbf67fb2e95557c9cd2baca96c6c11) and [the updated compiler](https://github.com/VibhavTiwari/Tachyon/commit/bacb4bae0437e43e29f88fbac574a70faaa125a5). The shared host reported an Intel Xeon Platinum 8573C. Use only these paired results when comparing those two versions. Earlier sections used different hardware.
+
+Client order rotated each round after three warmups. The second run reversed the client list and used a different logical CPU. Each cell gives the median child CPU time in milliseconds. The generated programs include startup and file I/O where applicable. GCC and G++ 14.2 used `-O3 -march=native`. Rust 1.85.1 used `-C opt-level=3 -C overflow-checks=no -C target-cpu=native` on bounded application inputs. All timed clients agreed on each answer. The Rust 4,096-rule build exceeded the 300-second elapsed limit, so there is no Rust runtime for that row.
+
+| Workload | Earlier, run 1 | Updated, run 1 | Earlier, run 2 | Updated, run 2 | C, run 1 | C++, run 1 | Rust, run 1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Order replay | 39.728 | 38.456 | 47.211 | 45.827 | 26.929 | 29.179 | 27.740 |
+| Speech features | 20.866 | 12.193 | 20.297 | 11.318 | 5.029 | 6.834 | 4.270 |
+| Grid routes | 18.330 | 17.640 | 21.883 | 19.726 | 11.247 | 11.605 | 14.022 |
+| Grid frontiers | 14.646 | 14.332 | 16.910 | 16.464 | 10.314 | 11.354 | 11.421 |
+| 512 rules | 0.965 | 0.981 | 1.089 | 1.011 | 1.308 | 2.332 | 1.358 |
+| 2,048 rules | 3.666 | 3.561 | 4.399 | 4.527 | 2.575 | 3.650 | 2.816 |
+| 4,096 rules | 8.083 | 8.203 | 9.143 | 10.141 | 4.180 | 5.093 | unavailable |
+
+There were 21 and 17 timed launches per application and client. The updated compiler reproduced all 14 timed integer, matrix and application binaries from the first run after the last change to literal parsing. Speech processing was faster in both runs. The large fee program took more CPU time in both, and the gap varied by run.
+
+### Same-source clean compilation
+
+We fed both compiler executables identical preframed production inputs with a fresh output file per invocation. This includes parsing, optimising, linking and writing the binary. It excludes source framing and the bootstrap driver. The compiler workload contains 63 source files and 22,003 lines from the previous revision. Each compiler produced deterministic output over 25 and 31 measured builds per input, respectively.
+
+| Program | Earlier, run 1 | Updated, run 1 | Earlier, run 2 | Updated, run 2 |
+| --- | ---: | ---: | ---: | ---: |
+| Compiler | 107.238 | 85.593 | 114.296 | 89.139 |
+| 512 rules | 9.689 | 8.001 | 10.236 | 9.487 |
+| 2,048 rules | 29.760 | 25.995 | 39.851 | 33.182 |
+| 4,096 rules | 62.981 | 54.429 | 74.434 | 71.569 |
+| Orders | 1.004 | 0.936 | 1.113 | 0.998 |
+| Speech | 0.845 | 0.958 | 1.032 | 1.074 |
+| Routes | 0.971 | 0.868 | 1.323 | 1.143 |
+
+The compiler workload used 20–22% less CPU time. Speech compilation took longer in both runs. Small inputs spend a larger fraction of their time on startup.
+
+### Loops and integer matrices
+
+The [six checked loops](runtime-comparison.md) had the lowest median with Tachyon in both runs, with 21 and 17 timed rounds. Checked Rust used `-C overflow-checks=yes`. The source loops benefit from specialised arithmetic rules already present in the previous release. See the [separate arithmetic experiment](binary-arithmetic.md) for the effect of the new loop rule alone.
+
+The integer [matrix protocol](runtime-comparison.md#integer-products-and-specialised-controls) used 13 and 11 measured rounds per executable and size with three warmups, starting at seed 65. The ordinary matrix clients retained their original flags. The packed clients enable native CPU features. At side 512 the updated program was faster than the ordinary clients but slower than both specialised implementations.
+
+| Side | Earlier, run 1 | Updated, run 1 | Earlier, run 2 | Updated, run 2 | Bounded Rust, run 1 | Packed C, run 1 | Packed C++, run 1 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 0.863 | 0.864 | 1.256 | 1.062 | 2.077 | 0.801 | 1.881 |
+| 193 | 1.920 | 1.818 | 2.416 | 2.497 | 5.604 | 1.108 | 2.186 |
+| 256 | 3.897 | 3.305 | 4.528 | 4.310 | 13.645 | 1.651 | 2.719 |
+| 512 | 24.315 | 17.824 | 26.349 | 18.928 | 99.306 | 5.168 | 7.242 |
