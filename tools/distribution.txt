@@ -421,6 +421,7 @@ tests-native/traps.tsv
 tests-native/vulcan.cases
 tests-native/vulcan_p4.cases
 tests-native/wasm.ty
+tools/application-match.ty
 tools/compare-rust.ty
 tools/derive.ty
 tools/dev-edges.txt
