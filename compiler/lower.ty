@@ -766,6 +766,14 @@ fn cg_block(n, free, tail) {
     let unit = mem(n + 6) == 0
     var child = mem(n + 1)
     while child != 0 {
+        if mem(child) == 3 and mem(104) != 0 and mem(11) == 112 and mem(157) <= 15 and
+            cg_wide_ops() and mem(mem(child+2)) == 13 {
+            let run = cg_byte_run(child)
+            if run != 0 {
+                for i in 0 until run { child = mem(child+5) }
+                continue
+            }
+        }
         let next = mem(child + 5)
         if next == 0 and not unit {
             if mem(child) == 2 and cg_owned(child) and cg_take(marker,child) {

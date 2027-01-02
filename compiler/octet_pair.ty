@@ -32,3 +32,61 @@ fn cg_octet_pair(low,high) -> Bool {
         }
     }
 }
+
+// Recognise a consecutive prefix of immutable byte bindings. All reads
+// use the same unmodified Int slot. A small constant bias is safe for
+// every unsigned byte and cannot introduce an intervening overflow.
+fn cg_byte_binding(stmt,slot,delta) -> Bool {
+    if mem(stmt) != 3 or mem(stmt+3) != 0 or mem(stmt+4) != 0 { false }
+    else {
+        var load = mem(stmt+2)
+        if mem(load) == 9 and mem(load+1) == 43 {
+            let bias = mem(load+3)
+            if mem(bias) == 1 and mem(bias+1) >= 0 and mem(bias+1) < 4096 { load = mem(load+2) }
+        }
+        if mem(load) != 13 or cg_intrinsic(native_target(mem(load+1))) != 8 { false }
+        else {
+            let index = mem(load+2)
+            let add = mem(index+3)
+            mem(index) == 9 and mem(index+1) == 43 and cg_range_slot(mem(index+2),slot) and
+                mem(add) == 1 and mem(add+1) == delta
+        }
+    }
+}
+
+// After checking the first byte, index < capacity < 2^61, so adding
+// at most 15 is exact. The last byte dominates all intermediate bounds.
+// No writes, calls or other observable effects are moved past a guard.
+fn cg_byte_run(first) {
+    let load = mem(first+2)
+    let index = mem(load+2)
+    if mem(first+3) != 0 or mem(first+4) != 0 or mem(load) != 13 or mem(index) != 2 or
+        cg_intrinsic(native_target(mem(load+1))) != 8 { 0 }
+    else {
+        var count = 1
+        var next = mem(first+5)
+        while next != 0 and count < 16 and cg_byte_binding(next,mem(index+1),count) {
+            count = count+1
+            next = mem(next+5)
+        }
+        if count < 3 { 0 }
+        else {
+            cg_direct(index,0)
+            r_cmp(0,23)
+            cg_test(2,rt("err_bounds"))
+            r_add_imm(10,0,count-1)
+            r_cmp(10,23)
+            cg_test(2,rt("err_bounds"))
+            r_add(9,26,0)
+            var stmt = first
+            for i in 0 until count {
+                r_ldrb(0,9,i)
+                let rhs = mem(stmt+2)
+                if mem(rhs) == 9 { r_add_imm(0,0,mem(mem(rhs+3)+1)) }
+                cg_save(0,mem(stmt+1))
+                stmt = mem(stmt+5)
+            }
+            count
+        }
+    }
+}

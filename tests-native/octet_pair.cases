@@ -38,3 +38,72 @@ fn main() {
     print(pair(0,1))
     stride(0)
 }
+
+// case byte-run-unaligned pass 4495\n
+fn decode(i) {
+    var sum = 0
+    for round in 0 until 1 {
+        let a = octet(i)
+        let b = octet(i+1)
+        let c = octet(i+2)+4095
+        let d = octet(i+3)+1
+        sum = a+b+c+d
+    }
+    sum
+}
+fn main() {
+    workspace(2)
+    setbyte(7,255)
+    setbyte(8,100)
+    setbyte(9,44)
+    decode(7)
+}
+
+// case byte-run-truncated bounds
+fn decode(i) {
+    for round in 0 until 1 {
+        let a = octet(i)
+        let b = octet(i+1)
+        let c = octet(i+2)
+        print(a+b+c)
+    }
+    0
+}
+fn main() { workspace(1); decode(6) }
+
+// case byte-run-bounds-before-overflow bounds
+fn decode(i) {
+    for round in 0 until 1 {
+        let a = octet(i)
+        let b = octet(i+1)
+        let c = octet(i+2)
+        print(a+b+c)
+    }
+    0
+}
+fn main() { workspace(1); decode(9223372036854775807) }
+
+// case byte-run-earlier-overflow overflow
+fn decode(i) {
+    for round in 0 until 1 {
+        let a = octet(i)
+        let b = octet(i+1)+9223372036854775807
+        let c = octet(i+2)
+        print(a+b+c)
+    }
+    0
+}
+fn main() { workspace(1); setbyte(7,1); decode(6) }
+
+// case byte-run-intervening-write pass 99\n0\n
+fn decode(i) {
+    for round in 0 until 1 {
+        let a = octet(i)
+        setbyte(i+1,99)
+        let b = octet(i+1)
+        let c = octet(i+2)
+        print(a+b+c)
+    }
+    0
+}
+fn main() { workspace(1); decode(0) }
