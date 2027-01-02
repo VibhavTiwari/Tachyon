@@ -32,7 +32,51 @@ fn digest(path: String, record: String) -> Result[String,String] {
     Ok(hash)
 }
 
-fn one(loader: String, tmp: String, project: String, name: String, cache: String, mode: Int) -> Result[Int,String] {
+// Check a fixed number of bytes including the final LF and EOF. A duplicate
+// writer may win the publication race, but must have saved the same record.
+fn verify(receipt: String, contents: String) -> Result[Int,String] {
+    if path_kind(receipt) != 1 { return Err("Expected a regular test receipt. Choose a fresh private cache.") }
+    let input = open_file(receipt)?
+    let end = textlen(contents)
+    var pos = 0
+    while pos <= end {
+        let n = read_block(input,pos,end+1-pos)
+        if n < 0 { return Err("Could not read the test receipt.") }
+        if n == 0 { break }
+        pos = pos+n
+    }
+    let damaged = "Damaged test receipt. Choose a fresh private cache."
+    if pos != end { return Err(damaged) }
+    for i in 0 until end {
+        if octet(i) != textbyte(contents,i) { return Err(damaged) }
+    }
+    Ok(0)
+}
+
+// An early quit(0) can skip subsequent assertions. Replay the output and
+// retain just enough bytes to check the test driver's final message.
+fn completed(path: String) -> Result[Bool,String] {
+    let file = open_file(path)?
+    let marker = "Tests passed.\n"
+    let size = textlen(marker)
+    var kept = 0
+    while true {
+        let n = read_block(file,kept,65536)
+        if n < 0 { return Err("Cannot read test output.") }
+        if n == 0 { break }
+        if send(kept,n) != 0 { return Err("Cannot replay test output.") }
+        let end = kept+n
+        kept = if end < size { end } else { size }
+        for i in 0 until kept { setbyte(i,octet(end-kept+i)) }
+    }
+    if kept != size { return Ok(false) }
+    for i in 0 until kept {
+        if octet(i) != textbyte(marker,i) { return Ok(false) }
+    }
+    Ok(true)
+}
+
+fn one(loader: String, tmp: String, project: String, name: String, prefix: String, mode: Int) -> Result[Int,String] {
     if not make_directory(tmp) or textlen(name) == 0 { return Err("Choose a nonempty test name and a fresh working directory.") }
     let frames = f"{tmp}/frames"
     let input = f"{tmp}/input"
@@ -49,43 +93,37 @@ fn one(loader: String, tmp: String, project: String, name: String, cache: String
         return Err(f"Could not build {name}.")
     }
     let key = digest(app,f"{tmp}/digest")?
-    let receipt = f"{cache}/{key}.pass"
-    if path_kind(receipt) == 1 {
-        if lane_size(receipt) == 65 {
-            let prior = open_file(receipt)?
-            if read_line(prior)? == key {
-                print(f"Reused {name}")
-                return Ok(0)
-            }
+    let receipt = f"{prefix}-{key}.pass"
+    let contents = f"tachyon-retest-v2 {mode} {key}\n"
+    if path_kind(receipt) != 0 {
+        verify(receipt,contents)?
+        print(f"Reused {name}")
+        return Ok(0)
+    }
+    let output = f"{tmp}/output"
+    if run_process(["/bin/chmod","700",app]) != 0 { return Err(f"Cannot prepare {name}.") }
+    let status = run_files([app],"-",output,"")
+    let passed = completed(output)?
+    if status != 0 or not passed { return Err(f"Failed or incomplete test {name}.") }
+    match create_file(receipt,contents) {
+        Ok(_) => Ok(1)
+        Err(_) => {
+            if path_kind(receipt) == 0 { return Err("Could not publish a test receipt.") }
+            verify(receipt,contents)?
+            Ok(1)
         }
-        return Err("Damaged test receipt. Use a new cache directory.")
     }
-    if path_kind(receipt) != 0 { return Err("Invalid test receipt.") }
-    if run_process(["/bin/chmod","700",app]) != 0 or run_files([app],"-","","") != 0 {
-        return Err(f"Failed {name}.")
-    }
-    write_scratch(receipt,f"{key}\n")?
-    Ok(1)
 }
 
-fn run(tmp: String) -> Result[Int,String] {
-    let project = arg(0)?
-    let cache = arg(1)?
-    let build = arg(2)?
-    if not ["--dev","--production"].contains(build) or textlen(cache) == 0 { return Err("Choose a mode and a private cache.") }
-    if path_kind(cache) != 2 and not make_directory(cache) { return Err("Cannot create cache.") }
-    let loader = f"{tmp}/project"
-    if run_process(["./bin/tachyon","tools/project.ty","--production","-o",loader]) != 0 { return Err("Cannot build the project reader.") }
-    let offset = if build == "--production" { 1 } else { 0 }
-    let mode = if target_id() == 0 { 100+offset*12 } else { 120+offset }
-    var count = 0
-    var runs = 0
+fn selection() -> Result[List[String],String] {
+    var seen: Set[String] = set()
+    var names: List[String] = []
     while true {
-        match arg(count+3) {
+        match arg(names.len()+3) {
             Ok(name) => {
-                let ran = one(loader,f"{tmp}/test{count}",project,name,cache,mode)?
-                runs = runs+ran
-                count = count+1
+                if name == "" or seen.contains(name) { return Err("Choose distinct, nonempty test names.") }
+                seen = seen.insert(name)
+                names = names.push(name)
             }
             Err(problem) => {
                 if problem != "argument" { return Err(problem) }
@@ -93,7 +131,35 @@ fn run(tmp: String) -> Result[Int,String] {
             }
         }
     }
-    if count == 0 { return Err("Provide at least one exact test name.") }
+    if names.len() == 0 { return Err("Provide at least one exact test name.") }
+    Ok(names)
+}
+
+fn run(tmp: String) -> Result[Int,String] {
+    let project = arg(0)?
+    let raw = arg(1)?
+    let build = arg(2)?
+    var end = textlen(raw)
+    while end > 0 and textbyte(raw,end-1) == 47 { end = end-1 }
+    if not ["--dev","--production"].contains(build) or end == 0 { return Err("Choose a mode and a private cache.") }
+    let cache = text_slice(raw,0,end)
+    let last = cache.split("/").last()
+    if last == "." or last == ".." { return Err("Name a dedicated cache directory.") }
+    let names = selection()?
+    if path_kind(cache) == 0 { make_directory(cache) }
+    if path_kind(cache) != 2 { return Err("Choose a private cache directory without a symbolic link.") }
+    let loader = f"{tmp}/project"
+    if run_process(["./bin/tachyon","tools/project.ty","--production","-o",loader]) != 0 { return Err("Cannot build the project reader.") }
+    let offset = if build == "--production" { 1 } else { 0 }
+    let mode = if target_id() == 0 { 100+offset*12 } else { 120+offset }
+    let compiler = digest("./build/tachyon",f"{tmp}/compiler")?
+    let prefix = f"{cache}/v2-{mode}-{compiler}"
+    let count = names.len()
+    var runs = 0
+    for index in 0 until count {
+        let ran = one(loader,f"{tmp}/test{index}",project,names.at(index),prefix,mode)?
+        runs = runs+ran
+    }
     let skipped = count-runs
     print(f"Ran {runs}, reused {skipped}.")
     Ok(0)
