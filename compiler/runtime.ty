@@ -774,6 +774,25 @@ fn runtime_collections_4() {
     r_ret()
 
     r_label(".seq.copy")
+    if mem(11) == 112 and (machine_arm() or machine_x86()) {
+        // The callers copy into newly allocated or disjoint storage.
+        // Keep the same advanced cursors even for unaligned slices.
+        r_mov_imm(7,8)
+        r_cmp(6,7)
+        r_b_cond(3,".seq.words")
+        r_label(".seq.vectors")
+        if machine_x86() { r_bits(1808) }
+        else {
+            for v in 0 until 4 { r_bits(1035993216+v*1025) } // ldr qN,[x4,16*N]
+            for v in 0 until 4 { r_bits(1031798944+v*1025) } // str qN,[x5,16*N]
+        }
+        r_add_imm(4,4,64)
+        r_add_imm(5,5,64)
+        r_sub_imm(6,6,8)
+        r_cmp(6,7)
+        r_b_cond(2,".seq.vectors")
+    }
+    r_label(".seq.words")
     r_cmp(6, 31)
     r_b_cond(0, ".seq.copied")
     r_ldr(7, 4, 0)
@@ -781,7 +800,7 @@ fn runtime_collections_4() {
     r_add_imm(4, 4, 8)
     r_add_imm(5, 5, 8)
     r_sub_imm(6, 6, 1)
-    r_b(".seq.copy")
+    r_b(".seq.words")
 
     r_label(".seq.copied")
     r_ret()
