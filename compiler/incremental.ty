@@ -352,8 +352,13 @@ fn incremental_lower(f) {
         let prev = mem(mem(123)+inc_id(f))
         if prev != 0 and mem(prev+2) == n and inc_equal(prev+5,key,n) and
             mem(prev+3) >= mem(120) and mem(prev+3) <= 262144-mem(prev+4) and pos() <= 262144-mem(prev+4) {
-            inc_restore(prev,pos())
-            poke(128,mem(128)+1)
+            // The linker already holds the validated previous bundle.
+            // Workers can omit hits. Only the linker knows the final code
+            // position and must recheck the key and every relocation.
+            if mem(117) == 0 {
+                inc_restore(prev,pos())
+                poke(128,mem(128)+1)
+            }
         } else {
             let calls = mem(23)
             let pool = mem(24)
@@ -442,9 +447,30 @@ fn inc_snapshot(start,mode) {
     }
     0
 }
+// Every worker opens one immutable request with an independent offset.
+// Only the private linker request may use slot zero.
+fn inc_worker(jobs) {
+    match arg(0) {
+        Ok(value) => {
+            let n = textlen(value)
+            if n < 1 or n > 2 or textbyte(value,0) == 48 { inc_bad() }
+            var slot = 0
+            for i in 0 until n {
+                let d = textbyte(value,i)-48
+                if d < 0 or d > 9 { inc_bad() }
+                slot = slot*10+d
+            }
+            if slot < 1 or slot > jobs { inc_bad() }
+            slot
+        }
+        Err(_) => { inc_bad(); 0 }
+    }
+}
 fn inc_resume(start) {
-    let worker = inc_digits(start+2,2)
+    let tag = inc_digits(start+2,2)
+    if tag != 0 and tag != 99 { inc_bad() }
     let jobs = inc_digits(start+4,2)
+    let worker = if tag == 99 { inc_worker(jobs) } else {0}
     let bytes = inc_digits(start+6,10)
     let header = (mem(21)-512)*8
     let body = bytes-header

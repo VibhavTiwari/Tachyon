@@ -19,7 +19,7 @@ From a trusted checkout, run `./bootstrap/native-macos-arm64 --verify` on Apple 
 
 1. The driver copies the host seed to a fresh directory and checks its digest. On macOS it also verifies the ad hoc signature of the seed and each compiler build.
 2. The pinned seeds accept one source file. Only for this first step, the driver combines `compiler/*.ty` in bytewise filename order under `LC_ALL=C`. The first input byte selects the native production target.
-3. The seed builds stage one. Only the original Mac seed needs [compat.ty](compat.ty) appended to its input. This selects portable hashing until the new compiler can recognise the hardware instruction.
+3. The seed builds stage one. Both seeds receive [compat.ty](compat.ty) for this step alone. Stage one uses portable hashing and cannot start parallel builds. Later stages use the real argument reader for worker selection.
 4. Stage one builds stage two from individual compiler modules in a shared namespace. The [driver](driver.ty) sends a separate frame for each file. Each file has its own lexer boundaries and source locations. With `--verify`, stage two builds stage three from the same frames. The driver compares stages two and three byte for byte, including signatures, and logs their hashes before installing stage two in `build/tachyon`.
 
 The launcher rebuilds when a compiler source, seed, driver or launcher source is newer than the cached compiler. After deleting a module or switching to an older checkout, run `./bin/tachyon bootstrap --verify` explicitly. The bundled seeds stay pinned across source changes.

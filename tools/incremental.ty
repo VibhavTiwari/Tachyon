@@ -203,14 +203,6 @@ fn serial(b: Build, prior: Int) -> Result[Int,String] {
     Ok(0)
 }
 
-fn launch(b: Build, length: Int, job: Int) -> Result[Int,String] {
-    number(OLD+2,2,job)
-    let path = f"{b.temp}/request{job}"
-    write_scratch_block(path,OLD,length)?
-    if spawn_files([b.compiler],path,f"{b.temp}/worker{job}","-",job) <= 0 { return Err("launch") }
-    Ok(0)
-}
-
 fn parallel(b: Build, prior: Int) -> Result[Int,String] {
     let front = f"{b.temp}/front"
     setbyte(BASE-2,0)
@@ -240,17 +232,22 @@ fn parallel(b: Build, prior: Int) -> Result[Int,String] {
     number(OLD+6,10,size)
     let end = OLD+16+size
     if prior > 0 and load(f"{b.temp}/prior",end,prior)? != prior { return Err("prior") }
+    // A separate open per child gives it an independent read cursor.
+    // The request stays immutable until every child has been reaped.
+    let request = f"{b.temp}/workers"
+    number(OLD+2,2,99)
+    write_scratch_block(request,OLD,16+size+prior)?
     var live = 0
     for i in 1 to b.jobs {
-        match launch(b,16+size+prior,i) {
-            Ok(_) => { live = i }
-            Err(_) => { break }
-        }
+        if spawn_files([b.compiler,f"{i}"],request,f"{b.temp}/worker{i}","-",i) <= 0 { break }
+        live = i
     }
     var ok = live == b.jobs
     for i in 1 to live { if worker_join(i) != 0 { ok = false } }
     if not ok { return Err("worker") }
-    var cursor = end
+    // The linker indexes the prior bundle first. Fresh records override
+    // earlier records by ordinal and must still pass exact key comparison.
+    var cursor = end+prior
     for i in 1 to b.jobs {
         cursor = cursor+load(f"{b.temp}/worker{i}",cursor,LIMIT-(cursor-end))?
     }

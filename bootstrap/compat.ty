@@ -1,3 +1,4 @@
-// The first compiler seed only knows the portable signing path.
-// Compiler sources built from this seed recognise the hardware intrinsic.
+// Pinned seeds build stage one without workers. Later stages use the
+// host's argument reader and can select the hardware hashing path.
+fn arg(i) -> Result[String,String] { Err("No worker during bootstrap.") }
 fn sha256block(k, block) { 0 }
