@@ -145,11 +145,58 @@ fn contract_node(n,rule,depth) -> Int {
     if n == 0 { 0 } else { contract_operation(n,rule,depth) }
 }
 
+fn contract_integer(n) {
+    if mem(n) == 1 { mem(n+1) }
+    else if mem(n) == 10 and mem(mem(n+1)) == 1 and mem(mem(n+1)+1) != -9223372036854775808 {
+        0-mem(mem(n+1)+1)
+    } else { fail("Use literal loop bounds and a literal step inside a budget.") }
+}
+
+// Charge at least one body even for an empty range. This checks all
+// operations for admissibility. Avoid expanding a large range into IR.
+fn contract_visits(n) {
+    let start = contract_integer(mem(n+2))
+    let end = contract_integer(mem(n+3))
+    let step = contract_integer(mem(n+4))
+    if step == 0 or step == -9223372036854775808 { fail("Use a nonzero step with a representable magnitude.") }
+    let lo = if step > 0 { start } else { end }
+    let hi = if step > 0 { end } else { start }
+    let stride = if step < 0 { 0-step } else { step }
+    if hi <= lo { 1 }
+    else {
+        if lo < 0 and hi > 9223372036854775807+lo { fail("This range is too wide to budget.") }
+        let distance = hi-lo
+        let span = if mem(n) == 17 { distance } else { distance-1 }
+        let hops = span/stride
+        if hops == 9223372036854775807 { fail("This range exceeds the largest budget.") }
+        hops+1
+    }
+}
+
+fn contract_body(n,rule,depth) {
+    let visits = if mem(rule+1) == 2 { contract_visits(n) } else { 1 }
+    let left = mem(rule+2)
+    let allocs = mem(rule+3)
+    let copies = mem(rule+4)
+    contract_node(mem(n+7),rule,depth+1)
+    if visits > 1 {
+        let more = visits-1
+        let used = left-mem(rule+2)
+        let created = allocs-mem(rule+3)
+        let copied = copies-mem(rule+4)
+        if used > mem(rule+2)/more or created > mem(rule+3)/more or copied > mem(rule+4)/more {
+            fail("The repeated loop body exceeds its budget. Count every iteration.")
+        }
+        contract_cost(rule,more*used,more*created,more*copied)
+    }
+    0
+}
+
 fn contract_operation(n,rule,depth) -> Int {
     if depth > 192 { fail("Break this expression into smaller checked functions.") }
     contract_cost(rule,1,0,0)
     let op = mem(n)
-    if mem(rule+1) == 2 and (op == 6 or op == 17 or op == 18) {
+    if mem(rule+1) == 2 and op == 6 {
         fail("A loop can repeat the work. Move it outside the budgeted function.")
     }
     let a = mem(n+1)
@@ -187,7 +234,7 @@ fn contract_operation(n,rule,depth) -> Int {
         contract_node(b,rule,depth+1)
         contract_node(c,rule,depth+1)
         contract_node(mem(n+4),rule,depth+1)
-        contract_node(mem(n+7),rule,depth+1)
+        contract_body(n,rule,depth)
     } else { fail("I cannot verify this operation under the function's guarantees yet.") }
     0
 }

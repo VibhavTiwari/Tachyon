@@ -60,7 +60,9 @@ This prints `9` and `1`. `budget(steps)` also requires zero allocations and zero
 
 A step is one operation in the compiler's resolved expression tree. For `square`, count the block, the multiplication and both reads of `x`. `replace` has a block, a call and three arguments. Updating a shared list of integers may allocate a new list and copy the old buffer once. The compiler charges both costs even if it can reuse storage. Constructing a list literal costs one allocation in addition to any work done by its elements.
 
-The compiler counts both branches and charges each call the full declared budget of its target in addition to the call and argument evaluation. It rejects unbudgeted callees, loops, recursion and unsupported operations in budgeted bodies. Each specialisation is checked independently.
+The compiler counts both branches and charges each call the full declared budget of its target in addition to the call and argument evaluation. It rejects unbudgeted callees, dynamic loops, recursion and unsupported operations in budgeted bodies.
+
+For a range with literal endpoints and step, the checker counts the body for each iteration. It counts at least one body, even when the range is empty, so an unreachable operation cannot hide a missing guarantee. Nested ranges multiply their costs. Limits are checked before multiplication to avoid overflow. For example, `fn sum4() budget(28) { var n = 0; for i in 1 to 4 { n = n+i }; n }` passes with 28 steps and fails with 27. Each specialisation is checked independently.
 
 Steps measure work in this compiler's representation. They do not bound machine instructions, time, bytes, or the internal work of a primitive such as copying a long list. There are no runtime counters.
 
