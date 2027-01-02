@@ -1,0 +1,169 @@
+module preview
+from board import request
+from board import screen
+from browser import page
+
+// A private, read-only preview. One request per connection with explicit
+// limits for idle time, bytes, total request duration and connections.
+fn remaining(end: Int) -> Result[Int,String] {
+    let now = monotonic_us()
+    if now < 0 or now >= end { return Err("Preview timed out.") }
+    Ok((end-now+999)/1000)
+}
+
+fn read_head(end: Int) -> Result[Int,String] {
+    var used = 0
+    while used < 8192 {
+        if lane_ready(26,remaining(end)?) != 1 { return Err("Incomplete request.") }
+        let size = lane_read(26,used,8192-used)
+        if size <= 0 { return Err("Incomplete request.") }
+        for i in used until used+size {
+            if i >= 3 and octet(i-3) == 13 and octet(i-2) == 10 and octet(i-1) == 13 and octet(i) == 10 {
+                if i+1 != used+size { return Err("Unexpected data.") }
+                return Ok(i+1)
+            }
+        }
+        used = used+size
+    }
+    Err("Headers too large.")
+}
+
+fn ascii(start: Int, stop: Int) -> String {
+    let chars = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_"
+    let alphabet = concat(chars,"`abcdefghijklmnopqrstuvwxyz{|}~")
+    var out: List[String] = []
+    for i in start until stop {
+        let k = octet(i)-32
+        out = out.push(text_slice(alphabet,k,k+1))
+    }
+    out.join("")
+}
+
+fn named(start: Int, stop: Int, key: String) -> Bool {
+    if stop-start != textlen(key) { return false }
+    for i in start until stop {
+        let c = octet(i)
+        let lower = if c >= 65 and c <= 90 { c+32 } else { c }
+        if lower != textbyte(key,i-start) { return false }
+    }
+    true
+}
+
+fn parse(size: Int, port: Int) -> Result[String,String] {
+    var query = ""
+    var host = false
+    var start = 0
+    var count = 0
+    while start < size {
+        var stop = start
+        var colon = -1
+        while stop < size and octet(stop) != 13 {
+            let c = octet(stop)
+            if c < 32 or c > 126 { return Err("Invalid header byte.") }
+            if colon < 0 and start > 0 {
+                if c == 58 { colon = stop }
+                else if not (c == 45 or (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)) {
+                    return Err("Invalid header name.")
+                }
+            }
+            stop = stop+1
+        }
+        if stop+1 >= size or octet(stop+1) != 10 { return Err("Invalid line ending.") }
+        if start == 0 {
+            if stop > 64 { return Err("Target too long.") }
+            let parts = ascii(0,stop).split(" ")
+            if parts.len() != 3 or parts.first() != "GET" or parts.last() != "HTTP/1.1" { return Err("Expected a GET request.") }
+            let target = parts.at(1)
+            if target != "/" {
+                if textlen(target) < 3 or text_slice(target,0,2) != "/?" { return Err("Unknown page.") }
+                query = text_slice(target,2,textlen(target))
+            }
+        } else if start == stop {
+            if not host or stop+2 != size { return Err("Missing host or extra data.") }
+            return Ok(query)
+        } else {
+            count = count+1
+            if count > 64 or colon <= start { return Err("Invalid header.") }
+            if named(start,colon,"host") {
+                if host or stop-colon > 20 or ascii(colon+1,stop) != f" 127.0.0.1:{port}" { return Err("Invalid host.") }
+                host = true
+            } else if named(start,colon,"content-length") or named(start,colon,"transfer-encoding") {
+                return Err("Requests cannot include bodies.")
+            }
+        }
+        start = stop+2
+    }
+    Err("Unfinished request.")
+}
+
+fn render(model: Board, port: Int, end: Int) -> Result[String,String] {
+    let q = parse(read_head(end)?,port)?
+    let state = request(model,q)?
+    Ok(page(screen(model,state)?))
+}
+
+fn reply(model: Board, port: Int) -> Result[Int,String] {
+    let end = monotonic_us()+2000000
+    let response = render(model,port,end)
+    let status = match response { Ok(_) => "200 OK", Err(_) => "400 Bad Request" }
+    let body = match response { Ok(data) => data, Err(_) => "Invalid preview request." }
+    let data = [
+        f"HTTP/1.1 {status}\r\nContent-Length: {textlen(body)}\r\n",
+        "Content-Type: text/html; charset=utf-8\r\nConnection: close\r\n",
+        "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n",
+        "X-Frame-Options: DENY\r\n\r\n",body
+    ].join("")
+    if textlen(data) > workspace_size() { return Err("Preview output too large.") }
+    for i in 0 until textlen(data) { setbyte(i,textbyte(data,i)) }
+    var sent = 0
+    while sent < textlen(data) {
+        if lane_writable(26,remaining(end)?) != 1 { return Err("Client timed out.") }
+        let n = lane_send(26,sent,textlen(data)-sent)
+        if n <= 0 { return Err("Client disconnected.") }
+        sent = sent+n
+    }
+    Ok(sent)
+}
+
+pub fn serve(model: Board) -> Result[Int,String] {
+    workspace(8192)
+    let port = lane_listen(25,0)
+    if port <= 0 { return Err("Could not bind a private loopback port.") }
+    print(f"http://127.0.0.1:{port}/")
+    let end = monotonic_us()+300000000
+    for i in 0 until 128 {
+        let left = end-monotonic_us()
+        if left <= 0 { break }
+        let idle = if left > 60000000 { 60000 } else { (left+999)/1000 }
+        if lane_ready(25,idle) != 1 or lane_accept(25,26) != 0 { break }
+        reply(model,port)
+        lane_close(26)
+    }
+    lane_close(25)
+    Ok(0)
+}
+
+fn accepted(data: String) -> Bool {
+    for i in 0 until textlen(data) { setbyte(i,textbyte(data,i)) }
+    match parse(textlen(data),9999) { Ok(_) => true, Err(_) => false }
+}
+
+test "preview accepts only a single local GET request" {
+    workspace(1024)
+    let start = "GET / HTTP/1.1\r\n"
+    let host = "Host: 127.0.0.1:9999\r\n"
+    assert accepted([start,host,"\r\n"].join(""))
+    assert accepted(["GET /?s=1&v=0&e=open HTTP/1.1\r\n",host,"Accept: text/html\r\n\r\n"].join(""))
+    for bad in ["", "Host: bad\r\n", "Host: 127.0.0.1:9998\r\n","Host: localhost:9999\r\n"] {
+        assert not accepted([start,bad,"\r\n"].join(""))
+    }
+    for bad in ["HOST: another","content-length: 3","Transfer-Encoding: chunked","Host : 1"," malformed","X: \t"] {
+        assert not accepted([start,host,bad,"\r\n\r\n"].join(""))
+    }
+    assert not accepted([start,host,"\r\n",start,host,"\r\n"].join(""))
+    assert not accepted(["POST / HTTP/1.1\r\n",host,"\r\n"].join(""))
+    // The query must survive ASCII decoding byte-for-byte.
+    let data = "GET /?s=1&v=0&e=open HTTP/1.1\r\nHost: 127.0.0.1:9999\r\n\r\n"
+    assert accepted(data)
+    assert match parse(textlen(data),9999) { Ok(query) => query == "s=1&v=0&e=open", Err(_) => false }
+}

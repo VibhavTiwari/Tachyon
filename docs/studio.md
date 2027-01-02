@@ -44,3 +44,9 @@ The generated form sends the previous selection as a decimal bit mask, the filte
 ```
 
 The tests enumerate the 32 possible selections and three filters in the demo. They check the resulting state after every toggle and exercise invalid input and HTML escaping.
+
+## Try it locally
+
+Run `./build/studio serve` after building the project. Open the printed address on this computer. Press Tab to reach an item and Enter to toggle it. Choose Open to hide completed items, Done to review them, or Reset to start again.
+
+The [preview](../experimental/studio/src/preview.ty) listens only on 127.0.0.1 on a system-selected port. It uses one connection per HTTP/1.1 GET, reads at most 8 KiB of headers, checks the host and port, and rejects request bodies. A peer gets two seconds. The preview stops once it has handled 128 connections, been idle for one minute or spent five minutes accepting connections. The user can stop it earlier with Ctrl+C. Reserve the workspace and lanes 25 and 26 for this call. The preview is for local public sample data only. It has no authentication, encryption or shared storage.
