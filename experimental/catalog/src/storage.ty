@@ -101,9 +101,13 @@ fn acquire(dir: String) -> Result[Int,String] {
     Ok(0)
 }
 
-fn publish(dir: String, next: Revision) -> Result[Revision,String] {
+fn replace_snapshot(dir: String, next: Revision) -> Result[Int,String] {
     let bytes = encode(next)
-    write_block(f"{dir}/prices",0,bytes)?
+    write_block(f"{dir}/prices",0,bytes)
+}
+
+fn publish(dir: String, next: Revision) -> Result[Revision,String] {
+    replace_snapshot(dir,next)?
     // Only acknowledge after the new directory entry has been synced.
     if lane_sync_directory(dir) != 0 { return Err("Uncertain commit. Reopen the catalog before retrying.") }
     Ok(next)
@@ -221,4 +225,64 @@ pub fn mirror(source: String, dest: String) -> Result[Revision,String] {
     let result = install(dest,image)
     if lane_close(24) != 0 { return Err("Cannot confirm replica unlock.") }
     result
+}
+
+// Hold the real writer lock at each test boundary. A separate connection
+// signals the exact cut so machine speed cannot change the failure point.
+fn await_kill(dir: String, port: Int, stage: Int) -> Result[Int,String] {
+    acquire(dir)?
+    let old = read_latest(dir)?
+    let first = SetPrice(Price(item:4,cents:100+stage))
+    let second = SetPrice(Price(item:7,cents:200+stage))
+    let next = edited(old,[first,second])?
+    if stage == 1 { replace_snapshot(dir,next)? }
+    if stage == 2 { publish(dir,next)? }
+    if lane_connect(31,port) != 0 { return Err("Cannot signal the supervisor.") }
+    setbyte(0,stage)
+    if lane_send(31,0,1) != 1 { return Err("Cannot signal a write boundary.") }
+    lane_sleep(10000)
+    Err("Supervisor missed the boundary.")
+}
+
+fn interrupt_write(dir: String, stage: Int) -> Result[Bool,String] {
+    let port = lane_listen(30,0)
+    if port <= 0 { return Err("Could not listen for a test writer.") }
+    let pid = worker_fork(30)
+    if pid == 0 {
+        lane_close(30)
+        match await_kill(dir,port,stage) {
+            Ok(_) => quit(1)
+            Err(e) => { print(e); quit(2) }
+        }
+    }
+    if pid < 0 { lane_close(30); return Err("Cannot start writer.") }
+    let accepted = lane_ready(30,3000) == 1 and lane_accept(30,31) == 0
+    lane_close(30)
+    let signalled = accepted and lane_ready(31,3000) == 1 and lane_read(31,0,1) == 1 and octet(0) == stage
+    let held = rejected(database(dir,OpenCatalog))
+    let status = worker_cancel(30)
+    if accepted { lane_close(31) }
+    if not signalled or not held or status != -2 or worker_poll(30) != -1 {
+        return Err("Could not stop a writer at its requested boundary.")
+    }
+    let next = database(dir,OpenCatalog)?
+    if stage == 0 { return Ok(next.number == 0 and next.data.prices.len() == 0) }
+    let retry = UpdateCatalog(Batch(expected:stage-1,changes:[DropItem(4)]))
+    Ok(next.number == stage and next.data.prices.len() == 2 and next.data.prices.at(4) == 100+stage and
+        next.data.prices.at(7) == 200+stage and rejected(database(dir,retry)))
+}
+
+test "writer death before replacement, after rename and after sync leaves one complete revision" {
+    if workspace_size() == 0 { workspace(4099) }
+    let dir = f"build/writer-{process_id()}-{monotonic_us()}"
+    assert make_directory(dir)
+    assert not rejected(database(dir,CreateCatalog))
+    for stage in 0 to 2 {
+        match interrupt_write(dir,stage) {
+            Ok(ok) => { assert ok }
+            Err(e) => { print(e); assert false }
+        }
+    }
+    assert run_process(["/bin/rm","-f",f"{dir}/prices",f"{dir}/lock"]) == 0
+    assert run_process(["/bin/rmdir",dir]) == 0
 }
