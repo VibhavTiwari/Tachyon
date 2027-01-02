@@ -1,0 +1,163 @@
+module coordinator
+from storage import apply
+from storage import parse_frame
+from storage import encode
+
+fn matches(q: Frame, r: Frame) -> Bool {
+    if q.cluster != r.cluster or q.node != r.node or q.ballot != r.ballot { return false }
+    if r.op == 5 { return r.value == 0 }
+    if q.op == 1 {
+        return r.op == 3 and r.prior <= q.ballot and (r.prior != 0 or r.value == 0)
+    }
+    q.op == 2 and r.op == 4 and r.prior == q.ballot and q.value == r.value
+}
+
+fn read_reply(path: String, q: Frame) -> Result[Frame,String] {
+    let size = lane_size(path)
+    if size < 1 or size > 65 { return Err("Missing or oversized response.") }
+    let file = open_file(path)?
+    let line = read_line(file)?
+    if textlen(line)+1 != size { return Err("Expected one LF-terminated frame.") }
+    let r = parse_frame(line)?
+    if not matches(q,r) { return Err("Unrelated or malformed reply.") }
+    Ok(r)
+}
+
+fn output(dir: String, q: Frame) -> String {
+    f"{dir}/reply-{process_id()}-{q.ballot}-{q.op}-{q.node}"
+}
+
+// One authenticated adapter per route, invoked directly. All three run in
+// parallel under one shared time budget. Reap every child on every path.
+fn exchange(dir: String, adapter: String, routes: List[String], requests: List[Frame]) -> Result[List[Frame],String] {
+    var active: List[Frame] = []
+    var remove = ["/bin/rm","-f"]
+    var replies: List[Frame] = []
+    let start = monotonic_us()
+    if start < 0 { return Err("Clock unavailable.") }
+    for q in requests {
+        let path = output(dir,q)
+        if path_kind(path) != 0 { continue }
+        let cmd = [adapter,"acceptor",routes.at(q.node-1),encode(q)]
+        if spawn_files(cmd,"-",path,"-",q.node) > 0 {
+            active = active.push(q)
+            remove = remove.push(path)
+        }
+    }
+    var failed = false
+    for q in active {
+        var rc = worker_poll(q.node)
+        while rc == -3 {
+            let now = monotonic_us()
+            if now < start or now-start >= 2000000 {
+                if worker_cancel(q.node) == -1 { failed = true }
+                break
+            }
+            lane_sleep(1)
+            rc = worker_poll(q.node)
+        }
+        if rc == -1 { failed = true }
+        if rc != 0 { continue }
+        match read_reply(output(dir,q),q) {
+            Ok(reply) => { replies = replies.push(reply) }
+            Err(_) => { continue }
+        }
+    }
+    if active.len() > 0 and run_process(remove) != 0 { return Err("Reply cleanup failed.") }
+    if failed { return Err("Adapter exit uncertain.") }
+    Ok(replies)
+}
+
+fn select_value(promises: List[Frame], candidate: Option[Int]) -> Result[Int,String] {
+    if promises.len() < 2 { return Err("No prepare quorum.") }
+    var highest = 0
+    var value = 0
+    for response in promises {
+        if response.prior > highest {
+            highest = response.prior
+            value = response.value
+        }
+        for other in promises {
+            if response.prior == other.prior and response.value != other.value {
+                return Err("Inconsistent accepted values. Check ballot and identity history.")
+            }
+        }
+    }
+    if highest > 0 { return Ok(value) }
+    match candidate {
+        Some(v) => Ok(v)
+        None => Err("No accepted value in this quorum.")
+    }
+}
+
+fn attempt(dir: String, adapter: String, routes: List[String], candidate: Option[Int], ballot: Frame) -> Result[Round,String] {
+    var higher = 0
+    var promises: List[Frame] = []
+    var prepares: List[Frame] = []
+    for node in 1 to 3 { prepares = prepares.push(Frame(..ballot,op:1,node:node)) }
+    let phase1 = exchange(dir,adapter,routes,prepares)?
+    for r in phase1 {
+        if r.op == 3 {
+            // The ballot was durably reserved by this invocation.
+            if r.prior == ballot.ballot { return Err("Ballot reused. Check proposer history.") }
+            promises = promises.push(r)
+        } else if r.prior > higher { higher = r.prior }
+    }
+    if promises.len() < 2 and higher > ballot.ballot { return Ok(Round(above:higher,value:0)) }
+    let value = select_value(promises,candidate)?
+    var accepted = 0
+    var accepts: List[Frame] = []
+    for voter in promises {
+        accepts = accepts.push(Frame(..ballot,op:2,node:voter.node,value:value))
+    }
+    let phase2 = exchange(dir,adapter,routes,accepts)?
+    for r in phase2 {
+        if r.op == 4 { accepted = accepted+1 }
+        else if r.prior == ballot.ballot { return Err("Ballot conflict. Check proposer history.") }
+        else if r.prior > higher { higher = r.prior }
+    }
+    if accepted >= 2 { return Ok(Round(above:0,value:value)) }
+    if higher > ballot.ballot { return Ok(Round(above:higher,value:0)) }
+    Err("No acceptance quorum. Outcome uncertain. Retry recovery.")
+}
+
+pub fn decide(dir: String, adapter: String, routes: List[String], candidate: Option[Int]) -> Result[Int,String] {
+    if textlen(dir) == 0 or textbyte(dir,0) != 47 or textlen(adapter) == 0 or textbyte(adapter,0) != 47 or routes.len() != 3 {
+        return Err("Use absolute proposer and adapter paths, and three voter routes.")
+    }
+    var above = 0
+    for retry in 0 until 3 {
+        let ballot = apply(dir,Reserve(above))?
+        let result = attempt(dir,adapter,routes,candidate,ballot)?
+        if result.above == 0 { return Ok(result.value) }
+        above = result.above
+    }
+    Err("Repeated preemption. Retry recovery after competing proposals stop.")
+}
+
+test "only correctly addressed and matching votes count" {
+    let q = Frame(op:2,cluster:9,node:1,ballot:4,prior:0,value:0)
+    let ack = Frame(..q,op:4,prior:4)
+    assert matches(q,ack)
+    for other in [Frame(..ack,op:3),Frame(..ack,cluster:8),Frame(..ack,node:2),
+        Frame(..ack,ballot:1),Frame(..ack,prior:1),Frame(..ack,value:1)] {
+        assert not matches(q,other)
+    }
+    let prepare = Frame(..q,op:1)
+    let promise = Frame(..q,op:3)
+    assert matches(prepare,promise)
+    assert not matches(prepare,Frame(..promise,prior:5))
+    assert not matches(prepare,Frame(..promise,value:1))
+}
+
+test "adopt the highest accepted ballot including zero and never invent a recovery value" {
+    let a = Frame(op:3,cluster:9,node:1,ballot:5,prior:0,value:0)
+    let b = Frame(..a,node:2,prior:2,value:44)
+    let c = Frame(..a,node:3,prior:4,value:0)
+    let no_vote = Frame(..a,node:2)
+    assert match select_value([a,no_vote],None) { Ok(_) => false, Err(_) => true }
+    assert match select_value([a,no_vote],Some(55)) { Ok(v) => v == 55, Err(_) => false }
+    assert match select_value([a,b],None) { Ok(v) => v == 44, Err(_) => false }
+    assert match select_value([c,a,b],Some(55)) { Ok(v) => v == 0, Err(_) => false }
+    assert match select_value([a,b,Frame(..c,prior:2)],None) { Ok(_) => false, Err(_) => true }
+}
