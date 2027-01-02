@@ -287,3 +287,32 @@ fn count(n) budget(90) {
     a
 }
 fn main() { count(1) }
+
+// case needs-callback-chain pass 12\n
+fn twice(n) needs() { n*2 }
+fn big(n) needs() { n >= 4 }
+fn plus(a,b) needs() { a+b }
+fn main() needs() { [1,2,4].map(twice).filter(big).fold(0,plus) }
+
+// case needs-traversal pass 1\n2\n
+fn main() needs(output) { for i in [1,2] { print(i) } }
+
+// case needs-leaking-callback reject
+fn loud(n) needs(output) { print(n); n }
+fn main() needs() { [1,2].map(loud).len() }
+
+// case needs-undeclared-fold reject
+fn plus(a,b) { a+b }
+fn main() needs() { [1,2].fold(0,plus) }
+
+// case needs-bad-fold-seed reject
+fn plus(a,b) needs() { a+b }
+fn main() needs() { [1,2].fold(input[Int](),plus) }
+
+// case needs-bad-source reject
+fn main() needs() { for i in [input[Int]()] { let v = i } }
+
+// case strict-collect-allocates reject
+strict fn twice(n) { n*2 }
+strict fn convert(nums: List[Int]) { nums.map(twice) }
+fn main() { convert([1]).len() }

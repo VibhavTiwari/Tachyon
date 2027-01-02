@@ -228,6 +228,18 @@ fn contract_operation(n,rule,depth) -> Int {
             if mem(rule+1) != 0 { fail("Text may require storage. Pass existing text as an input instead.") }
         } else { contract_allow(rule,contract_builtin(a,b)) }
         contract_nodes(b,rule,depth+1)
+    } else if op >= 19 and op <= 22 {
+        if mem(rule+1) != 0 {
+            fail("Use needs(...) for collection traversal. A fixed budget needs a known amount of work.")
+        }
+        contract_node(b,rule,depth+1)
+        if op == 19 { contract_node(c,rule,depth+1) }
+        else {
+            // Check the callback even for an empty input. For a fold
+            // the first linked argument is the initial accumulator.
+            contract_call(rule,a)
+            contract_nodes(c,rule,depth+1)
+        }
     } else if op == 14 {
         if mem(rule+1) != 0 { fail("Pass text as an input instead of creating it here.") }
     } else if op == 17 or op == 18 {
