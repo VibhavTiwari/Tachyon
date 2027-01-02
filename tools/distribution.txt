@@ -34,6 +34,7 @@ compiler/input.ty
 compiler/ios.ty
 compiler/isolated.ty
 compiler/lex.ty
+compiler/linear.ty
 compiler/link.ty
 compiler/literals.ty
 compiler/lower.ty
@@ -318,6 +319,7 @@ tests-native/internals.ty
 tests-native/language.cases
 tests-native/laws.ty
 tests-native/limits.ty
+tests-native/linear.cases
 tests-native/loans.ty
 tests-native/meaning.cases
 tests-native/metrics.ty

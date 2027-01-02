@@ -1,0 +1,122 @@
+// A linear local must enter exactly one owned argument of a named call on
+// each path that leaves its block. Bit 0 means pending, bit 1 consumed,
+// zero unreachable. Check the resolved tree before any branch is folded.
+fn linear_end(b, paths) {
+    if band(paths,1) != 0 {
+        namederror(mem(b+1),"still needs a consumer. Pass it to one function on every path.")
+    }
+    0
+}
+
+fn linear_call(b, node, paths, loop: Bool) -> Int {
+    var state = paths
+    var arg = mem(node+2)
+    var index = 0
+    var take = false
+    while arg != 0 {
+        if mem(arg) == 2 and mem(arg+1) == mem(b+4) {
+            if mem(node) != 12 or readparam(mem(node+1),index) {
+                namederror(mem(b+1),"needs a function that takes ownership of this argument.")
+            }
+            if loop { namederror(mem(b+1),"could be consumed repeatedly. Create it inside the loop.") }
+            if take { namederror(mem(b+1),"is used twice in this call.") }
+            take = true
+        } else {
+            state = linear_visit(b,arg,state,loop)
+        }
+        arg = mem(arg+5)
+        index = index+1
+    }
+    // Arguments may propagate an error or return before the call starts.
+    if take and state != 0 {
+        if state != 1 { namederror(mem(b+1),"has already been consumed on at least one path.") }
+        state = 2
+    }
+    state
+}
+
+fn linear_steps(b, head, paths, loop: Bool) -> Int {
+    var n = head
+    var state = paths
+    while n != 0 and state != 0 {
+        state = linear_visit(b,n,state,loop)
+        n = mem(n+5)
+    }
+    state
+}
+
+fn linear_visit(b, n, paths, loop: Bool) -> Int {
+    if n == 0 or paths == 0 { paths }
+    else { linear_node(b,n,paths,loop) }
+}
+
+fn linear_node(b, n, paths, loop: Bool) -> Int {
+    let op = mem(n)
+    let a = mem(n+1)
+    let x = mem(n+2)
+    let y = mem(n+3)
+    if op == 1 or op == 14 { paths }
+    else if op == 2 {
+        if a == mem(b+4) { namederror(mem(b+1),"must be passed directly to a consuming function.") }
+        paths
+    } else if op == 3 { linear_visit(b,x,paths,loop) }
+    else if op == 4 or op == 15 { linear_steps(b,a,paths,loop) }
+    else if op == 5 {
+        let next = linear_visit(b,a,paths,loop)
+        bor(linear_visit(b,x,next,loop),linear_visit(b,y,next,loop))
+    } else if op == 7 or op == 8 {
+        if loop { 0 } else { linear_end(b,paths) }
+    } else if op == 6 or (op >= 17 and op <= 19) {
+        // No outer obligation can be discharged in a repeated expression.
+        // Still inspect explicit returns and error propagation inside it.
+        if op == 6 { linear_visit(b,a,paths,true) }
+        linear_visit(b,x,paths,true)
+        if op != 6 { linear_visit(b,y,paths,true) }
+        if op == 17 or op == 18 {
+            linear_visit(b,mem(n+4),paths,true)
+            linear_visit(b,mem(n+7),paths,true)
+        }
+        paths
+    } else if op == 9 {
+        let next = linear_visit(b,x,paths,loop)
+        let both = linear_visit(b,y,next,loop)
+        if a == 260 or a == 261 { bor(next,both) } else { both }
+    } else if op == 10 or op == 11 or op == 16 { linear_visit(b,a,paths,loop) }
+    else if op == 12 or op == 13 { linear_call(b,n,paths,loop) }
+    else if op >= 20 and op <= 22 { linear_steps(b,y,linear_visit(b,x,paths,loop),loop) }
+    else if op == 23 or op == 24 {
+        let next = linear_visit(b,a,paths,loop)
+        linear_end(b,next)
+        if op == 23 { 0 } else { next }
+    } else { fail("This operation cannot yet be checked with a linear value."); 0 }
+}
+
+fn linear_declare() {
+    advance()
+    let id = name()
+    let hint = if accept(58) { readtype() } else { -1 }
+    let rhs = blk_value(id,hint)
+    if typ(rhs) == 0 { namederror(id,"needs a value.") }
+    let slot = bindname(id,typ(rhs),0)
+    let node = store(slot,rhs)
+    let b = mem(4)
+    poke(b+5,6)
+    // The private chain is local to this lexical block. Ordinary blocks
+    // do no tree traversal. A binding's mode rules out aliases or captures.
+    let task = alloc(3)
+    poke(task,mem(mem(154)+3))
+    poke(task+1,b)
+    poke(task+2,node)
+    poke(mem(154)+3,task)
+    node
+}
+
+fn linear_check(first) {
+    var item = first
+    while item != 0 {
+        let b = mem(item+1)
+        linear_end(b,linear_steps(b,mem(mem(item+2)+5),1,false))
+        item = mem(item)
+    }
+    0
+}
