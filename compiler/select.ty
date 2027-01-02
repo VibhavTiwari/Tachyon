@@ -86,3 +86,63 @@ fn cg_choice(n) -> Bool {
         true
     } else { typ(n) == 1 and op == 60 and cg_adjust(a,b,yes,no) }
 }
+
+// Clamp the difference to zero before scaling a piecewise linear Int.
+// At x >= k >= 0 the difference is representable. For x < k, signed
+// comparison flags (including V) select zero even if x-k wrapped. The
+// source would have skipped the product, and zero times m cannot trap.
+// For m >= 0 and d > 1 the checked product is in [0, Int.max]. Thus
+// its quotient is in [0, Int.max/d]. Prove the final addition as well.
+fn cg_clamped_scale(x,k,base,factor,d) {
+    cg_direct(x,9)
+    cg_direct(k,10)
+    cg_immediate(0,0)
+    r_subs(9,9,10)
+    cg_pick(10)
+    if factor > 1 {
+        cg_move(9,0)
+        cg_immediate(0,factor)
+        if 9223372036854775807-mem(k+1) <= 9223372036854775807/factor { r_mul(0,9,0) }
+        else { cg_binary(42,0) }
+    }
+    if band(d,d-1) == 0 {
+        var bits = 1
+        while shl(1,bits) != d { bits = bits+1 }
+        r_asr(0,0,bits)
+    } else {
+        cg_move(9,0)
+        cg_scaled_quotient(d,false,true)
+    }
+    if base >= 0 and base < 4096 { r_add_imm(0,0,base) }
+    else { cg_immediate(9,base); r_add(0,0,9) }
+    0
+}
+
+fn cg_ramp(n) -> Bool {
+    let test = mem(n+1)
+    let yes = guard_value(mem(n+2))
+    let no = guard_value(mem(n+3))
+    let x = mem(test+2)
+    let k = mem(test+3)
+    if typ(n) != 1 or mem(test) != 9 or mem(test+1) != 60 or mem(x) != 2 or typ(x) != 1 or
+        mem(k) != 1 or mem(k+1) < 0 or mem(yes) != 1 or mem(no) != 9 or mem(no+1) != 43 or
+        not same_int(yes,mem(no+2)) { false }
+    else {
+        let quotient = mem(no+3)
+        let divisor = mem(quotient+3)
+        let d = if mem(quotient) == 9 { mem(divisor+1) } else { 0 }
+        if mem(quotient) != 9 or mem(quotient+1) != 47 or mem(divisor) != 1 or d <= 1 or
+            mem(yes+1) > 9223372036854775807-9223372036854775807/d { false }
+        else {
+            var delta = mem(quotient+2)
+            var factor = 1
+            if mem(delta) == 9 and mem(delta+1) == 42 and mem(mem(delta+3)) == 1 {
+                factor = mem(mem(delta+3)+1)
+                delta = mem(delta+2)
+            }
+            if factor < 1 or mem(delta) != 9 or mem(delta+1) != 45 or
+                not same_int(x,mem(delta+2)) or not same_int(k,mem(delta+3)) { false }
+            else { cg_clamped_scale(x,k,mem(yes+1),factor,d); true }
+        }
+    }
+}
