@@ -53,6 +53,13 @@ fn cases(root: String, dir: String) -> Result[Int,String] {
     for mode in ["dev","production"] {
         let writer = f"./{mode}"
         let checker = if mode == "dev" { "./production" } else { "./dev" }
+        let goal = "A and (B or C) -> (A and B) or (A and C)"
+        let weaker = "A and (B or C) -> A and B"
+        let script = f"{mode}-cases.proof"
+        run([writer,"search",goal],script)?
+        run([checker,"theorem",goal,script],"-")?
+        reject([checker,"theorem",weaker,script],f"{mode}-wrong-cases")?
+        reject([writer,"search",weaker],f"{mode}-missing-case")?
         for i in 0 until entries.len() {
             let row = entries.at(i).split("\t")
             let file = f"{mode}-{i}.proof"

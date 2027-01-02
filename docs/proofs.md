@@ -158,6 +158,15 @@ This proof assumes well-formed compiler sources with unique declarations, correc
 
 The [search procedure](../experimental/proofs/kernel/src/search.ty) tries assumptions, implication, conjunction, disjunction, arithmetic simplification and induction. It prints ordinary proof steps only after the original parser and kernel accept them. Save those lines in a new file to use them with `tachyon theorem`. Failure means the tactic found no proof within its budget. A valid statement can still fail.
 
+When a rule needs several facts together, search can now build the missing premise. For example, it derives `C` from `A and B -> C`, `A` and `B` by pairing the last two facts. It can also split a disjunction inside a larger premise, prove both cases in separate scopes and combine the results.
+
+```text
+./bin/tachyon run experimental/proofs/kernel --production -- search 'A and (B or C) -> (A and B) or (A and C)'
+./bin/tachyon run experimental/proofs/kernel --production -- search '((A -> B) -> C) -> B -> C'
+```
+
+The fallback shares a limit of 384 search calls across all branches, stops at 24 active goals and avoids repeating an active goal in the same context. Exhausting this budget leaves the goal unresolved. Every generated step must still pass the same independent replay checks.
+
 If `a = b` and `c = d`, the prover can now derive `(a + c) * succ(a) = (b + d) * succ(b)`. It proves each changed argument equal, chooses a fresh substitution variable and constructs ordinary rewrite steps. The independent kernel still checks every step. This is called congruence. The search limits still apply, so a failure to find a proof leaves the question open.
 
 Search can also follow equality chains in both directions and lift them through up to 12 matching successors. Try `search 'x = y and z = y -> succ(x) = succ(z)'`. The search visits at most 96 distinct terms in a chain.

@@ -24,6 +24,7 @@ from notation import instruction
 
 // Never run user-supplied code while deciding a claim. These are all the
 // terms in this fragment. Source, caller and digest come from one snapshot.
+type Attempt { steps: List[String], left: Int }
 type Flow { sent: Int, prefix: Int, a: Int, b: Int, phase: Int }
 type Contract {
     name: String, minimum: Int, strict: Int, start: Int,
