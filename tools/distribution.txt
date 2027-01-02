@@ -74,6 +74,7 @@ docs/buffers.md
 docs/compatibility.md
 docs/compiler.md
 docs/data.md
+docs/derive.md
 docs/development.md
 docs/distributed.md
 docs/files.md
@@ -311,6 +312,7 @@ tests-native/collections.cases
 tests-native/collections.ty
 tests-native/control.cases
 tests-native/core-language.cases
+tests-native/derive.ty
 tests-native/diagnostics.cases
 tests-native/editor.ty
 tests-native/examples.tsv
@@ -379,6 +381,7 @@ tests-native/vulcan.cases
 tests-native/vulcan_p4.cases
 tests-native/wasm.ty
 tools/compare-rust.ty
+tools/derive.ty
 tools/dev-edges.txt
 tools/dev-lsp.ty
 tools/dev-probes.ty

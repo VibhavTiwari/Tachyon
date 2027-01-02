@@ -1,0 +1,56 @@
+fn check() -> Result[Int,String] {
+    let dir = arg(0)?
+    if textbyte(dir,0) != 47 or not make_directory(dir) { return Err("Use a fresh absolute directory.") }
+    let tool = f"{dir}/derive"
+    if run_process(["./bin/tachyon","tools/derive.ty","--production","-o",tool]) != 0 {
+        return Err("Could not compile the generator.")
+    }
+    let schema = f"{dir}/input.ty"
+    let source = f"{dir}/note.ty"
+    let build = [tool,schema,source]
+    let invalid = ["","type Empty {}","type X { key: Int, key: Bool }","type X { id: Float }",
+        "type X { id: Int } fn main() { quit(0) }","type X { id: Int, }","type X { if: Int }",
+        "type Int { id: Int }","type X { a: Int b: Int }","type X { a\": Int }",
+        "type X { x: Int } // comment","type X { naïve: String }","type X { x: Int; print(0) }"]
+    for text in invalid {
+        write_scratch(schema,text)?
+        if run_files(build,"-","-","-") != 1 or path_kind(source) != 0 {
+            return Err(f"Unexpected output for {text}.")
+        }
+    }
+    write_scratch(schema,"type Note {\n    id: Int, title: String,\n    done: Bool\n}\n")?
+    if run_process(build) != 0 { return Err("Valid record rejected.") }
+    if run_files(build,"-","-","-") != 1 or run_files([tool,schema,schema],"-","-","-") != 1 {
+        return Err("An existing file was overwritten.")
+    }
+    for mode in ["--dev","--production"] {
+        let app = f"{dir}/app-{mode}"
+        if run_process(["./bin/tachyon",source,mode,"-o",app]) != 0 { return Err("Generated source did not compile.") }
+        let result = f"{dir}/output-{mode}"
+        let min = "-9223372036854775808"
+        let max = "9223372036854775807"
+        let text = "零 \"\\\n\t\r"
+        if run_files([app,min,text,"true"],"-",result,"") != 0 { return Err("Valid CLI arguments rejected.") }
+        let output = open_file(result)?
+        let expected = "{\"id\":-9223372036854775808,\"title\":\"零 \\\"\\\\\\u000a\\u0009\\u000d\",\"done\":true}"
+        if read_line(output)? != expected { return Err(f"Unexpected JSON in {mode}.") }
+        if run_files([app,max,"","false"],"-","-","") != 0 { return Err("Maximum Int rejected.") }
+        for invalid_int in ["","-","1x","9223372036854775808","-9223372036854775809"] {
+            if run_files([app,invalid_int,"x","true"],"-","-","-") != 1 { return Err("Invalid Int accepted.") }
+        }
+        if run_files([app,"1","x","yes"],"-","-","-") != 1 or
+            run_files([app,"1","x"],"-","-","-") != 1 or
+            run_files([app,"1","x","true","extra"],"-","-","-") != 1 {
+            return Err("Invalid CLI arguments accepted.")
+        }
+    }
+    print("Record generator, escaped JSON and checked arguments passed in both modes.")
+    Ok(0)
+}
+
+fn main() {
+    match check() {
+        Ok(status) => quit(status)
+        Err(problem) => { print(problem); quit(1) }
+    }
+}
