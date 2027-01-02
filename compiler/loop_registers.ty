@@ -21,11 +21,19 @@ fn loop_slot(plan,slot,access) {
     else {
         let row = plan+2+count*3
         let reg = if mem(105) == 0 { count+13 } else { frame_register(slot) }
-        poke(row,slot)
-        poke(row+1,reg)
-        poke(row+2,access)
-        poke(plan,count+1)
-        reg
+        // A summarised loop treats all of its entries as simultaneously
+        // live. Decline it if ordinary lowering could reuse one register.
+        var unique = true
+        for i in 0 until count {
+            if mem(plan+3+3*i) == reg { unique = false }
+        }
+        if unique {
+            poke(row,slot)
+            poke(row+1,reg)
+            poke(row+2,access)
+            poke(plan,count+1)
+            reg
+        } else { 0 }
     }
 }
 

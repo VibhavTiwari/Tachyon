@@ -50,6 +50,7 @@ compiler/index.ty
 compiler/inference.ty
 compiler/inline_guard.ty
 compiler/input.ty
+compiler/intervals.ty
 compiler/ios.ty
 compiler/isolated.ty
 compiler/lex.ty
@@ -414,6 +415,7 @@ tests-native/inference.ty
 tests-native/inference_p4.cases
 tests-native/input.cases
 tests-native/internals.ty
+tests-native/intervals.cases
 tests-native/language.cases
 tests-native/laws.ty
 tests-native/limits.ty

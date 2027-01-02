@@ -130,7 +130,7 @@ fn frame_profile(p,n,w) -> Bool {
 // The same eligibility test governs lowering and incremental call keys.
 fn frame_slot_count_ok(locals) -> Bool { locals >= 1 and locals <= 128 }
 
-fn frame_select(body,locals) {
+fn frame_select(body,locals,params) {
     let p = alloc(13+locals)
     var used = 0
     poke(p,locals)
@@ -153,9 +153,13 @@ fn frame_select(body,locals) {
             poke(p+7+mem(row),0)
             used = used+1
         }
-        for i in 0 until locals { poke(p+8+i,0) }
-        for j in 0 until 5 {
-            if mem(p+3+j) != 0 { poke(p+7+mem(p+3+j),13+j) }
+        if used == 5 and locals > 5 and locals <= 48 and mem(p+1) <= 16 and mem(p+2) == 0 {
+            live_colour(p,body,locals,params)
+        } else {
+            for i in 0 until locals { poke(p+8+i,0) }
+            for j in 0 until 5 {
+                if mem(p+3+j) != 0 { poke(p+7+mem(p+3+j),13+j) }
+            }
         }
     }
     if used == 0 { 0 } else { p }
