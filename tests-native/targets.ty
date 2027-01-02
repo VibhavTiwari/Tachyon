@@ -221,6 +221,35 @@ fn emulated(dir: String, target: String, runner: String) -> Result[Int,String] {
     Ok(0)
 }
 
+fn metal_checks(dir: String) -> Result[Int, String] {
+    let src = f"{dir}/product.ty"
+    let app = f"{dir}/metal"
+    let grant = "permissions { accelerator }\n"
+    let body = "fn main() { let a = fill(Float32(2),[2,3]); a.metal_matmul(fill(Float32(3),[3,2])).flatten().sum() }\n"
+    write_file(src,concat(grant,body))?
+    for mode in ["--dev","--production"] {
+        command(["./bin/tachyon",src,"--target","macos-arm64",mode,"--require-permissions","-o",app])?
+        inspect("macos-arm64",app)?
+        let n = read_image(app)?
+        check(n,16,"11000000")?
+        check(n,264,"5f5f444154410000")?
+        check(n,664,"5f5f4c494e4b454449540000")?
+        check(n,word(344),"72005112405f6f626a635f676574436c6173730090")?
+        if word(648) != word(344)+640 or word(648)+word(652) != n {
+            return Err("Metal signature does not cover the import table.")
+        }
+    }
+    reject(["./bin/tachyon",src,"--target","linux-x86_64","-o",app])?
+    let build = ["./bin/tachyon",src,"--target","macos-arm64","-o",app]
+    reject(build.push("--stdio-only"))?
+    for bad in [body,concat("permissions { clock }\n",body),
+        concat(grant,"fn main() { let a = fill(1,[2,2]); a.metal_matmul(a).len() }\n")] {
+        write_file(src,bad)?
+        reject(build)?
+    }
+    Ok(0)
+}
+
 fn run() -> Result[Int, String] {
     let dir = arg(0)?
     if dir == "" or textbyte(dir, 0) != 47 or not make_directory(dir) {
@@ -248,6 +277,7 @@ fn run() -> Result[Int, String] {
             if not aligned(read_image(app)?) { return Err(f"Unaligned literal in {target} for {body}.") }
         }
     }
+    metal_checks(dir)?
     match arg(1) {
         Ok(target) => { emulated(dir,target,arg(2)?)? }
         Err(error) => { if error != "argument" { return Err(error) } }

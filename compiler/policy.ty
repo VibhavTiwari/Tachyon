@@ -93,8 +93,8 @@ fn policy_block(scope,groups: Bool) -> Int {
 fn policy_grant(scope) {
     let bit = if word("read") {1} else if word("write") {2}
         else if word("args") {4} else if word("clock") {8}
-        else if word("workers") {16} else {0}
-    if bit == 0 { fail("Choose read, write, args, clock or workers. External programs cannot be granted access here.") }
+        else if word("workers") {16} else if word("accelerator") {128} else {0}
+    if bit == 0 { fail("Choose read, write, args, clock, workers or accelerator. External programs cannot be granted access here.") }
     advance()
     if bit <= 2 {
         if token() != 273 { fail("Give read or write one exact file name in quotes.") }
@@ -149,6 +149,7 @@ fn policy_check(bit,path,state) {
         if bit == 4 { fail("Reading arguments needs args in the permissions block.") }
         if bit == 8 { fail("Reading the clock needs clock in the permissions block.") }
         if bit == 16 { fail("Starting or inspecting workers needs workers in the permissions block.") }
+        if bit == 128 { fail("Metal needs accelerator in the permissions block.") }
         fail("A restricted build cannot run other programs or change directories.")
     }
     if path != 0 {
@@ -162,7 +163,8 @@ fn policy_check(bit,path,state) {
 }
 
 fn policy_call(id,args,at) {
-    if isname(id,"get_env") or isname(id,"cwd") or isname(id,"executable_arg") or isname(id,"same_file") or isname(id,"newer_than") { policy_require(64,0,at) }
+    if isname(id,"metal_matmul") { policy_require(128,0,at) }
+    else if isname(id,"get_env") or isname(id,"cwd") or isname(id,"executable_arg") or isname(id,"same_file") or isname(id,"newer_than") { policy_require(64,0,at) }
     else if isname(id,"open_file") or isname(id,"path_kind") { policy_require(1,args,at) }
     else if isname(id,"read_line") or isname(id,"read_block") { policy_require(1,0,at) }
     else if isname(id,"write_file") or isname(id,"write_block") or isname(id,"write_scratch") or isname(id,"write_scratch_block") or isname(id,"make_directory") {
@@ -214,5 +216,6 @@ fn policy_mask(mask) {
     if band(mask,16) != 0 { report(" workers") }
     if band(mask,32) != 0 { report(" external-process") }
     if band(mask,64) != 0 { report(" change-directory") }
+    if band(mask,128) != 0 { report(" accelerator") }
     report("\n")
 }

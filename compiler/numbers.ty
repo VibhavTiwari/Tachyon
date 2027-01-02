@@ -282,6 +282,17 @@ fn tensor_operation(id, n) {
         native("rt_contiguous",n,2,0)
     } else if isname(id, "quantize") or isname(id, "dequantize") {
         tensor_quantize(id, n)
+    } else if isname(id, "metal_matmul") {
+        if mem(40) != 0 { fail("Metal matrix products require the macOS ARM64 target.") }
+        if mem(158) != 0 or not policy_has(1) { fail("Declare permissions { accelerator } before using Metal.") }
+        tensor_arity(n, 2)
+        let other = typ(mem(n + 5))
+        if item != 11 or kind(other) != 27 or itemtype(other) != 11 {
+            fail("Use two Float32 tensors for Metal matrix multiplication.")
+        }
+        if mem(7) == 0 { fail("Use Metal inside a function.") }
+        require_runtime(68)
+        native("rt_metal_matmul",n,type2(27,11,0),0)
     } else if isname(id, "add") or isname(id, "tensor_add") or isname(id, "matmul") {
         tensor_binary(id, n, item)
     } else if isname(id, "sum") {
