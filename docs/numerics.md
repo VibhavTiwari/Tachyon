@@ -105,6 +105,10 @@ For at least 16 rows, columns and terms, the same scan can prove a tighter bound
 
 Vulcan can then accumulate 16 columns in parallel. A 3,840-byte stack buffer holds up to 120 terms of the right matrix at a time. SSE2 combines two terms at once. NEON widens signed halfwords during multiplication. The final odd term reads only one input and a short final panel recomputes overlapping columns from zero. Stored results remain ordinary signed 64-bit integers. Insufficient stack space or an inconclusive bound keeps the four-column implementation.
 
+## Share a flat list
+
+For a flat list with word-sized elements, `tensor(values)` retains the list and stores only a one-axis descriptor. A later update sees that both the tensor and the list reference the same storage, so the original tensor keeps its values. The list lives until the last view goes away. Nested lists and conversions to packed cell widths still materialise a payload.
+
 ## Index a tensor without a temporary list
 
 The compiler passes up to six scalar indices directly to the runtime. For example, a `strict fn` can read `t.at(row, col)` without allocating a list. The reader checks rank and then bounds before accessing a cell. It preserves view mappings, narrow cell loads and ownership of a selected object. Longer index sequences and dynamic lists such as `t.at(indices)` still use the general path.

@@ -765,3 +765,25 @@ fn main() { fill(2,[1,1,1,1,1,1]).at(0,0,0,0,0,-1) }
 
 // case tensor-direct-indices-must-be-integers reject
 fn main() { tensor([[3]]).at(true,0) }
+
+// case tensor-word-owner-stays-alive pass 2\n7\n9\nkept\n
+fn choose() {
+    let words = ["first","kept","third","fourth"]
+    tensor(words).reshape(2,2).transpose()
+}
+fn main() {
+    var source = [2,3,4]
+    let before = tensor(source)
+    source = source.update(0,7)
+    source = source.push(9)
+    print(before.at(0))
+    print(source.at(0))
+    print(source.at(3))
+    print(choose().at(1,0))
+}
+
+// case tensor-word-empty-owner pass 0\n
+fn main() {
+    let xs: List[Int] = []
+    tensor(xs).len()
+}
